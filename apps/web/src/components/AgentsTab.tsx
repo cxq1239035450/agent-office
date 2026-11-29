@@ -8,6 +8,7 @@ import {
 import { api } from "../api/client";
 import { Character } from "./Character";
 import { Icon } from "./Icon";
+import { ModelSelector } from "./ModelSelector";
 import { resolveSpriteKey } from "../game/pixelSprites";
 
 interface Props {
@@ -16,6 +17,8 @@ interface Props {
   onSelectAgent: (agentId: string | null) => void;
   onRefreshRoom: () => Promise<void>;
   onConfigure: () => void;
+  onConfigureAgent?: (agentId: string) => void;
+  onOpenMemory?: (agentId: string) => void;
 }
 
 function CharacterPicker({
@@ -53,11 +56,14 @@ export function AgentsTab({
   onSelectAgent,
   onRefreshRoom,
   onConfigure,
+  onConfigureAgent,
+  onOpenMemory,
 }: Props) {
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [provider, setProvider] = useState<CliProvider>("codex");
+  const [model, setModel] = useState("");
   const [sprite, setSprite] = useState<string>("developer");
   const [instructions, setInstructions] = useState("");
 
@@ -79,6 +85,7 @@ export function AgentsTab({
       name: finalName,
       title: title.trim() || preset?.defaultTitle || "Worker",
       provider,
+      model: model.trim() || undefined,
       sprite,
       instructions:
         instructions.trim() ||
@@ -86,6 +93,7 @@ export function AgentsTab({
     });
     setName("");
     setTitle("");
+    setModel("");
     setInstructions("");
     setShowAdd(false);
     await onRefreshRoom();
@@ -123,7 +131,15 @@ export function AgentsTab({
     agent: AgentProfile,
     nextProvider: CliProvider,
   ) {
-    await api.updateAgent(room.id, agent.id, { provider: nextProvider });
+    await api.updateAgent(room.id, agent.id, {
+      provider: nextProvider,
+      model: "",
+    });
+    await onRefreshRoom();
+  }
+
+  async function handleSwitchModel(agent: AgentProfile, nextModel: string) {
+    await api.updateAgent(room.id, agent.id, { model: nextModel });
     await onRefreshRoom();
   }
 
@@ -194,11 +210,23 @@ export function AgentsTab({
             <select
               className="field-input"
               value={provider}
-              onChange={(e) => setProvider(e.target.value as CliProvider)}
+              onChange={(e) => {
+                setProvider(e.target.value as CliProvider);
+                setModel("");
+              }}
             >
               <option value="codex">Codex CLI</option>
               <option value="antigravity">Antigravity CLI</option>
             </select>
+          </label>
+          <label className="field-label">
+            指定模型
+            <ModelSelector
+              provider={provider}
+              value={model}
+              onChange={setModel}
+              ariaLabel="新专员指定模型"
+            />
           </label>
           <label className="field-label">
             职责
@@ -230,6 +258,8 @@ export function AgentsTab({
               type="button"
               className={`member-row ${isSelected ? "selected" : ""}`}
               onClick={() => onSelectAgent(agent.id)}
+              onDoubleClick={() => onConfigureAgent?.(agent.id)}
+              title="单击选中 · 双击打开成员完整配置弹窗"
               aria-pressed={isSelected}
               aria-label={`${agent.name} · ${agent.roleType === "lead" ? "主管" : "专员"}`}
             >
@@ -241,7 +271,11 @@ export function AgentsTab({
                     <span className="badge badge-neutral">主管</span>
                   )}
                 </strong>
-                <small>{agent.title}</small>
+                <small>
+                  {agent.title} ·{" "}
+                  {agent.provider === "codex" ? "Codex" : "Antigravity"} ·{" "}
+                  {agent.model?.trim() || "默认模型"}
+                </small>
               </span>
             </button>
           );
@@ -299,11 +333,47 @@ export function AgentsTab({
             </select>
           </label>
 
+          <label className="field-label">
+            指定模型
+            <ModelSelector
+              key={`${activeAgent.id}:${activeAgent.provider}`}
+              provider={activeAgent.provider}
+              value={activeAgent.model ?? ""}
+              commitCustomOnBlur
+              onChange={(nextModel) =>
+                void handleSwitchModel(activeAgent, nextModel)
+              }
+              ariaLabel={`${activeAgent.name} 指定模型`}
+            />
+          </label>
+
           <p className="muted">{activeAgent.instructions}</p>
-          <button className="btn btn-emerald full-width" onClick={onConfigure}>
-            <Icon name="settings" size={16} />
-            配置职责、Skills 与 MCP
-          </button>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-emerald"
+              style={{ flex: 1 }}
+              onClick={() =>
+                onConfigureAgent
+                  ? onConfigureAgent(activeAgent.id)
+                  : onConfigure()
+              }
+            >
+              <Icon name="settings" size={15} />
+              职责与 Skills
+            </button>
+            {onOpenMemory && (
+              <button
+                type="button"
+                className="btn"
+                style={{ flex: 1 }}
+                onClick={() => onOpenMemory(activeAgent.id)}
+              >
+                <Icon name="spark" size={15} />
+                长期记忆与 SOP
+              </button>
+            )}
+          </div>
 
           <form
             onSubmit={handleRun}

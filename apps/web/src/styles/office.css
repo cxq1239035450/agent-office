@@ -1,35 +1,43 @@
+/* Minimalist Linear × 2.5D Isometric Design System (single source of truth) */
 :root {
-  --bg-canvas: #f7f2ea;
-  --bg-panel: #fffcf7;
-  --bg-sidebar: #fbf7f0;
-  --bg-card: #f4eee4;
-  --bg-card-hover: #ece4d8;
+  --bg-canvas: #f8fafc;
+  --bg-panel: #ffffff;
+  --bg-sidebar: #ffffff;
+  --bg-card: #f8fafc;
+  --bg-card-hover: #f1f5f9;
   --bg-input: #ffffff;
-  --border-subtle: #e6ded2;
-  --border-strong: #cfc3b3;
-  --ink-primary: #25273a;
-  --ink-hover: #383b54;
-  --accent: #228672;
-  --accent-soft: #e2f1ec;
-  --accent-border: #9ad1c3;
-  --accent-violet: #6d5296;
-  --violet-soft: #efeaf7;
-  --accent-amber: #bd7c22;
-  --amber-soft: #fdf3df;
-  --amber-border: #e5be75;
-  --danger: #c0453f;
-  --danger-soft: #fcebe9;
-  --text-main: #25273a;
-  --text-secondary: #5c5650;
-  --text-muted: #847b72;
-  --text-dim: #9e9489;
-  --shadow-sm: 0 2px 6px rgba(42, 34, 24, 0.05);
-  --shadow-md: 0 10px 28px rgba(42, 34, 24, 0.08);
-  --shadow-lg: 0 20px 56px rgba(36, 30, 22, 0.14);
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --ink-primary: #0f172a;
+  --ink-hover: #1e293b;
+  --accent: #4644ce;
+  --accent-hover: #3b38b8;
+  --accent-soft: #eef0ff;
+  --accent-border: #c7d2fe;
+  --accent-violet: #6366f1;
+  --violet-soft: #eef2ff;
+  --accent-amber: #d97706;
+  --amber-soft: #fef3c7;
+  --amber-border: #fcd34d;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --text-main: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-dim: #94a3b8;
+  --wood-dark: #8b7355;
+  --wood-mid: #d9c3a5;
+  --wood-light: #f4e6d2;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.07);
+  --shadow-lg: 0 18px 44px rgba(15, 23, 42, 0.12);
   --font-sans: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  --left-w: 252px;
-  --right-w: 376px;
+  --left-w: 228px;
+  --right-w: 316px;
 }
 
 * {
@@ -101,12 +109,12 @@ p {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d3c7b8;
+  background: #cbd5e1;
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #b8aa99;
+  background: #94a3b8;
 }
 
 /* ==================== APP SHELL & COLLAPSIBLE GRID ==================== */
@@ -1646,7 +1654,7 @@ p {
 }
 
 .member-row:hover {
-  background: #f5f0e7;
+  background: var(--bg-card-hover);
   border-color: var(--border-strong);
 }
 

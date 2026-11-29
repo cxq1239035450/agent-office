@@ -3,6 +3,7 @@ import type { CliProvider } from "@agent-office/shared";
 import { api } from "../api/client";
 import { Character } from "./Character";
 import { Icon } from "./Icon";
+import { ModelSelector } from "./ModelSelector";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import type { EditorProps } from "./AbilityCenter";
 
@@ -24,6 +25,7 @@ export function MemberCapabilities({
     title: agent?.title ?? "",
     instructions: agent?.instructions ?? "",
     provider: agent?.provider ?? ("codex" as CliProvider),
+    model: agent?.model ?? "",
     skills: agent?.skills ?? [],
     mcpServers: agent?.mcpServers ?? [],
   };
@@ -114,6 +116,10 @@ export function MemberCapabilities({
           <h1>{agent.name}</h1>
           <p className="cap-member-identity">
             <span>{agent.title}</span>
+            <span>
+              {agent.provider === "codex" ? "Codex CLI" : "Antigravity CLI"}
+              {agent.model ? ` · ${agent.model}` : " · 默认模型"}
+            </span>
             {agent.title !== (agent.roleType === "lead" ? "主管" : "专员") && (
               <span>{agent.roleType === "lead" ? "主管" : "专员"}</span>
             )}
@@ -208,22 +214,37 @@ export function MemberCapabilities({
                 />
               </label>
             </div>
-            <label>
-              执行引擎
-              <select
-                className="field-input"
-                value={draft.provider}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    provider: e.target.value as CliProvider,
-                  })
-                }
-              >
-                <option value="codex">Codex CLI</option>
-                <option value="antigravity">Antigravity CLI</option>
-              </select>
-            </label>
+            <div className="form-columns">
+              <label>
+                执行引擎
+                <select
+                  className="field-input"
+                  value={draft.provider}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      provider: e.target.value as CliProvider,
+                      model: "",
+                    })
+                  }
+                >
+                  <option value="codex">Codex CLI</option>
+                  <option value="antigravity">Antigravity CLI</option>
+                </select>
+              </label>
+              <label>
+                指定模型
+                <ModelSelector
+                  provider={draft.provider}
+                  value={draft.model}
+                  disabled={busy || refreshFailed}
+                  onChange={(nextModel) =>
+                    setDraft({ ...draft, model: nextModel })
+                  }
+                  ariaLabel="指定模型"
+                />
+              </label>
+            </div>
             <label>
               职责说明
               <textarea

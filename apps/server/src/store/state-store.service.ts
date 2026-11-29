@@ -6,13 +6,16 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { mkdirSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync } from 'node:fs';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   ApprovalRequest,
   ApprovalStatus,
+  TaskDetailResponse,
+  TaskDetailStep,
   TaskLogRecallResult,
   TaskRecord,
   TaskStatus,
@@ -31,6 +34,17 @@ export interface AgentSessionRecord {
 @Injectable()
 export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   private db!: DatabaseSync;
+  private readonly stateEvents = new EventEmitter();
+  revision = 0;
+  onStateChange(listener: () => void): () => void {
+    this.stateEvents.on('change', listener);
+    return () => { this.stateEvents.off('change', listener); };
+  }
+  private changed(): void { this.revision++; this.stateEvents.emit('change'); }
+  snapshotTasks(): TaskRecord[] {
+    return (this.db.prepare(`WITH ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS room_rank, ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC) AS agent_rank FROM tasks) SELECT * FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR status IN ('queued','running','waiting_approval') ORDER BY created_at DESC`).all() as Record<string, unknown>[])
+      .map(row => this.mapTaskRow(row));
+  }
   private readonly approvalEvents = new EventEmitter();
   readonly dataDir: string;
   readonly dbPath: string;
@@ -126,6 +140,12 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       CREATE INDEX IF NOT EXISTS idx_approvals_room_status
         ON approvals(room_id, status, created_at DESC);
     `);
+
+    try {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN merged_at TEXT;');
+    } catch {
+      // Column already exists
+    }
   }
 
   /**
@@ -179,6 +199,15 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     this.db.prepare('DELETE FROM room_registry WHERE room_id = ?').run(roomId);
   }
 
+  clearAllData(): void {
+    this.db.exec(`
+      DELETE FROM approvals;
+      DELETE FROM tasks;
+      DELETE FROM agent_sessions;
+      DELETE FROM room_registry;
+    `);
+  }
+
   // -------------------- Tasks (CRUD + Heartbeat) --------------------
 
   createTask(task: TaskRecord): TaskRecord {
@@ -212,6 +241,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         task.createdAt,
         task.completedAt ?? null,
       );
+    this.changed();
     return task;
   }
 
@@ -226,6 +256,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         | 'worktreePath'
         | 'worktreeBranch'
         | 'sessionId'
+        | 'mergedAt'
         | 'error'
         | 'heartbeatAt'
         | 'completedAt'
@@ -234,6 +265,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   ): TaskRecord | undefined {
     const existing = this.getTask(taskId);
     if (!existing) return undefined;
+    const terminal = ['completed', 'failed', 'cancelled', 'stalled'];
+    if (patch.status && patch.status !== existing.status && terminal.includes(existing.status)) return existing;
     const next: TaskRecord = { ...existing, ...patch };
     this.db
       .prepare(
@@ -244,6 +277,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           worktree_path = ?,
           worktree_branch = ?,
           session_id = ?,
+          merged_at = ?,
           error = ?,
           heartbeat_at = ?,
           completed_at = ?
@@ -256,11 +290,13 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         next.worktreePath ?? null,
         next.worktreeBranch ?? null,
         next.sessionId ?? null,
+        next.mergedAt ?? null,
         next.error ?? null,
         next.heartbeatAt,
         next.completedAt ?? null,
         taskId,
       );
+    this.changed();
     return next;
   }
 
@@ -289,7 +325,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   listActiveTasks(): TaskRecord[] {
     const rows = this.db
-      .prepare(`SELECT * FROM tasks WHERE status IN ('queued', 'running')`)
+      .prepare(`SELECT * FROM tasks WHERE status IN ('queued', 'running', 'waiting_approval')`)
       .all() as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapTaskRow(r));
   }
@@ -344,6 +380,12 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       );
   }
 
+  clearAgentSession(roomId: string, agentId: string): void {
+    this.db
+      .prepare('DELETE FROM agent_sessions WHERE room_id = ? AND agent_id = ?')
+      .run(roomId, agentId);
+  }
+
   // -------------------- Approvals (Mandate / ask_user) --------------------
 
   createApproval(req: ApprovalRequest): ApprovalRequest {
@@ -366,6 +408,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         req.createdAt,
         req.resolvedAt ?? null,
       );
+    this.changed();
     return req;
   }
 
@@ -384,6 +427,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
          WHERE id = ?`,
       )
       .run(decision, responseText ?? null, resolvedAt, approvalId);
+    this.changed();
     const updated = this.getApproval(approvalId);
     if (updated) {
       this.approvalEvents.emit(`resolved:${approvalId}`, updated);
@@ -438,6 +482,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   async initTaskSpillLog(
     roomFolderPath: string,
     task: TaskRecord,
+    agentModel?: string,
   ): Promise<string> {
     const runsDir = join(roomFolderPath, '.agent-office', 'runs');
     await mkdir(runsDir, { recursive: true });
@@ -445,7 +490,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const header = [
       `# Agent Office Task Run Log (Spill Storage)`,
       `task_id: ${task.id}`,
-      `agent: ${task.agentName} (${task.agentId}) [${task.provider}]`,
+      `agent: ${task.agentName} (${task.agentId}) [${task.provider}${agentModel ? ` / ${agentModel}` : ''}]`,
       `route_mode: ${task.routeMode}`,
       ...(task.mandate ? [`mandate: ${task.mandate}`] : []),
       ...(task.worktreeBranch ? [`worktree_branch: ${task.worktreeBranch}`] : []),
@@ -499,8 +544,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
             (typeof obj.content === 'string' && obj.content) ||
             (typeof obj.message === 'string' && obj.message) ||
             (typeof obj.result === 'string' && obj.result) ||
-            (typeof (obj.item as Record<string, unknown> | undefined)?.text ===
-              'string' &&
+            ((obj.item as Record<string, unknown> | undefined)?.type !==
+              'reasoning' &&
+              typeof (obj.item as Record<string, unknown> | undefined)?.text ===
+                'string' &&
               String((obj.item as Record<string, unknown>).text));
           if (textCandidate) {
             extractedMessages.push(textCandidate.trim());
@@ -515,11 +562,17 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
     const combined =
       extractedMessages.length > 0
-        ? extractedMessages.join('\n')
+        ? extractedMessages[extractedMessages.length - 1]
         : plainLines.slice(-15).join('\n');
 
-    if (combined.length <= maxChars) return combined;
-    return `...${combined.slice(-(maxChars - 3))}`;
+    // Strip large fenced code blocks from inline card preview; full code stays in spill log
+    const concise = combined
+      .replace(/```[\s\S]*?```/g, '[完整代码已生成，点击「查看日志」或查看工作区文件]')
+      .trim();
+    const finalText = concise || combined;
+
+    if (finalText.length <= maxChars) return finalText;
+    return `${finalText.slice(0, maxChars - 1)}…`;
   }
 
   /**
@@ -529,38 +582,202 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     task: TaskRecord,
     opts?: { offsetLines?: number; limitLines?: number; grep?: string },
   ): Promise<TaskLogRecallResult> {
-    if (!task.logPath) {
+    const rawOffset = Number(opts?.offsetLines ?? 0);
+    const rawLimit = Number(opts?.limitLines ?? 80);
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(400, Math.max(1, Math.floor(rawLimit)))
+      : 80;
+
+    if (!task.logPath || !existsSync(task.logPath)) {
       return {
         taskId: task.id,
-        logPath: '',
+        logPath: task.logPath ?? '',
         totalLines: 0,
         matchedLines: 0,
-        offsetLines: 0,
-        limitLines: opts?.limitLines ?? 80,
+        offsetLines: offset,
+        limitLines: limit,
         lines: [],
       };
     }
 
-    const raw = await readFile(task.logPath, 'utf-8');
-    const allLines = raw.split(/\r?\n/);
-    const offset = Math.max(0, opts?.offsetLines ?? 0);
-    const limit = Math.min(400, Math.max(1, opts?.limitLines ?? 80));
     const needle = opts?.grep?.trim().toLowerCase();
+    const lines: string[] = [];
+    let totalLines = 0;
+    let matchedLines = 0;
 
-    const filtered = needle
-      ? allLines
-          .map((line, i) => `[L${i + 1}] ${line}`)
-          .filter((line) => line.toLowerCase().includes(needle))
-      : allLines.map((line, i) => `[L${i + 1}] ${line}`);
+    const stream = createReadStream(task.logPath, { encoding: 'utf-8' });
+    const rl = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const line of rl) {
+        totalLines += 1;
+        const formatted = `[L${totalLines}] ${line}`;
+        if (needle && !formatted.toLowerCase().includes(needle)) {
+          continue;
+        }
+        if (matchedLines >= offset && lines.length < limit) {
+          lines.push(
+            formatted.length > 2000 ? `${formatted.slice(0, 2000)}…` : formatted,
+          );
+        }
+        matchedLines += 1;
+      }
+    } finally {
+      rl.close();
+      stream.destroy();
+    }
 
     return {
       taskId: task.id,
       logPath: task.logPath,
-      totalLines: allLines.length,
-      matchedLines: filtered.length,
+      totalLines,
+      matchedLines,
       offsetLines: offset,
       limitLines: limit,
-      lines: filtered.slice(offset, offset + limit),
+      lines,
+    };
+  }
+
+  /**
+   * Reconstructs the complete, un-truncated assistant report, tool steps, and token usage
+   * by streaming `.agent-office/runs/<taskId>.log` via `readline`.
+   */
+  async extractTaskDetail(task: TaskRecord): Promise<TaskDetailResponse> {
+    if (!task.logPath || !existsSync(task.logPath)) {
+      const fallback = task.summary || task.error || '(暂无详细输出记录)';
+      return {
+        task,
+        fullResponse: fallback,
+        messages: task.summary ? [task.summary] : [],
+        steps: [],
+      };
+    }
+
+    const messages: string[] = [];
+    const plainOutLines: string[] = [];
+    const stepMap = new Map<string, TaskDetailStep>();
+    let usage: TaskDetailResponse['usage'];
+    let inStreamSection = false;
+
+    const stripReflectionComments = (txt: string) =>
+      txt
+        .replace(/<!--\s*(?:MEMORY_NOTE|SHARED_MEMORY|PLAYBOOK_RULE):[\s\S]*?-->/gi, '')
+        .trim();
+
+    const stream = createReadStream(task.logPath, { encoding: 'utf-8' });
+    const rl = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const rawLine of rl) {
+        if (!inStreamSection) {
+          if (rawLine.trim() === '--- STREAM ---') {
+            inStreamSection = true;
+          }
+          continue;
+        }
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith('[stderr]')) continue;
+
+        if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+          try {
+            const obj = JSON.parse(trimmed) as Record<string, unknown>;
+            const evType = String(obj.type ?? '');
+
+            if (evType === 'turn.completed' && obj.usage && typeof obj.usage === 'object') {
+              const u = obj.usage as Record<string, unknown>;
+              usage = {
+                inputTokens:
+                  typeof u.input_tokens === 'number' ? u.input_tokens : undefined,
+                cachedInputTokens:
+                  typeof u.cached_input_tokens === 'number'
+                    ? u.cached_input_tokens
+                    : undefined,
+                outputTokens:
+                  typeof u.output_tokens === 'number' ? u.output_tokens : undefined,
+              };
+              continue;
+            }
+
+            const item = obj.item as Record<string, unknown> | undefined;
+            if (item && typeof item === 'object') {
+              const itemId = String(item.id ?? `step-${stepMap.size + 1}`);
+              const itemType = String(item.type ?? '');
+
+              if (itemType === 'agent_message' && typeof item.text === 'string') {
+                if (evType === 'item.completed' || !evType.startsWith('item.')) {
+                  const cleanMsg = stripReflectionComments(item.text);
+                  if (cleanMsg) messages.push(cleanMsg);
+                }
+              } else if (itemType === 'command_execution') {
+                const cmdStr = String(item.command ?? '').trim();
+                const shortCmd = cmdStr
+                  .replace(/^"[^"]*powershell\.exe"\s+-Command\s+/i, '')
+                  .replace(/^\/bin\/(?:ba)?sh\s+-lc\s+/i, '')
+                  .slice(0, 140);
+                stepMap.set(itemId, {
+                  id: itemId,
+                  kind: 'command',
+                  title: shortCmd || '执行终端命令',
+                  status: evType === 'item.completed' ? 'done' : 'running',
+                });
+              } else if (itemType === 'mcp_tool_call') {
+                const srv = String(item.server ?? '');
+                const tool = String(item.tool ?? item.name ?? 'tool');
+                stepMap.set(itemId, {
+                  id: itemId,
+                  kind: 'mcp',
+                  title: srv ? `${srv} · ${tool}` : tool,
+                  status: evType === 'item.completed' ? 'done' : 'running',
+                });
+              }
+              continue;
+            }
+
+            // Antigravity / generic stream-json message fallback
+            const directText =
+              (typeof obj.result === 'string' && obj.result) ||
+              (typeof obj.text === 'string' && obj.text) ||
+              (typeof obj.content === 'string' && obj.content) ||
+              (typeof obj.message === 'string' && obj.message);
+            if (directText) {
+              const cleanMsg = stripReflectionComments(directText);
+              if (cleanMsg) messages.push(cleanMsg);
+            } else if (evType.includes('tool')) {
+              const id = `agy-tool-${stepMap.size + 1}`;
+              stepMap.set(id, {
+                id,
+                kind: 'mcp',
+                title: String(obj.name ?? '调用工具'),
+                status: 'done',
+              });
+            }
+            continue;
+          } catch {
+            // Non-JSON line
+          }
+        }
+
+        if (plainOutLines.length < 400) {
+          plainOutLines.push(rawLine);
+        }
+      }
+    } finally {
+      rl.close();
+      stream.destroy();
+    }
+
+    const fullResponse =
+      messages.length > 0
+        ? messages[messages.length - 1]
+        : plainOutLines.length > 0
+          ? stripReflectionComments(plainOutLines.join('\n'))
+          : task.summary || task.error || '(暂无输出内容)';
+
+    return {
+      task,
+      fullResponse,
+      messages,
+      steps: Array.from(stepMap.values()),
+      usage,
     };
   }
 
@@ -583,6 +800,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         ? String(row.worktree_branch)
         : undefined,
       sessionId: row.session_id ? String(row.session_id) : undefined,
+      mergedAt: row.merged_at ? String(row.merged_at) : undefined,
       error: row.error ? String(row.error) : undefined,
       heartbeatAt: String(row.heartbeat_at),
       createdAt: String(row.created_at),

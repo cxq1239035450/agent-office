@@ -5,21 +5,29 @@ import {
   Delete,
   Get,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import type {
   ApprovalStatus,
   DispatchTaskRequest,
+  LessonEntry,
   McpServerConfig,
 } from '@agent-office/shared';
+import { OfficeGateway } from '../gateway/office.gateway';
+import { MemoryService } from '../memory/memory.service';
 import { RuntimeService } from '../runtime/runtime.service';
 import { WorktreeService } from '../runtime/worktree.service';
+import { StateStoreService } from '../store/state-store.service';
 import {
   AddAgentDto,
   CreateRoomDto,
+  CreateStandaloneStudioDto,
   RoomsService,
   UpdateAgentDto,
   UpdateRoomDto,
@@ -28,11 +36,18 @@ import {
 
 @Controller('api')
 export class RoomsController {
+  private readonly memory: MemoryService;
+
   constructor(
     private readonly roomsService: RoomsService,
     private readonly runtimeService: RuntimeService,
     private readonly worktreeService: WorktreeService,
-  ) {}
+    @Optional() memoryService?: MemoryService,
+    @Optional() private readonly stateStore?: StateStoreService,
+    @Optional() private readonly gateway?: OfficeGateway,
+  ) {
+    this.memory = memoryService ?? new MemoryService();
+  }
 
   @Get('health')
   async health() {
@@ -48,6 +63,81 @@ export class RoomsController {
   @Post('rooms')
   createRoom(@Body() dto: CreateRoomDto) {
     return this.roomsService.createRoom(dto);
+  }
+
+  /**
+   * Re-initializes clean starter workspaces and clears stale test records.
+   */
+  @Post('rooms/init-defaults')
+  initDefaultRooms() {
+    return this.roomsService.resetToDefaultWorkspaces();
+  }
+
+  /**
+   * 1-click preset to create or update the Standalone Website Optimization Studio.
+   */
+  @Post('rooms/presets/standalone-site')
+  createStandaloneStudio(@Body() dto?: CreateStandaloneStudioDto) {
+    return this.roomsService.createStandaloneSiteStudio(dto);
+  }
+
+  /**
+   * Broadcasts a goal to the Lead agent of EVERY workspace in parallel (used by Building Overview).
+   */
+  @Post('rooms/broadcast')
+  async broadcastToAllLeads(
+    @Body() body: { prompt: string; mandate?: string },
+  ) {
+    if (!body?.prompt?.trim()) {
+      throw new BadRequestException('prompt is required');
+    }
+    const rooms = this.roomsService.listRooms();
+    const prompt = body.prompt.trim();
+
+    const settled = await Promise.allSettled(
+      rooms.map(async (room) => {
+        const lead =
+          room.agents.find((a) => a.id === room.leadAgentId) ?? room.agents[0];
+        if (!lead) {
+          throw new NotFoundException(`No lead agent in room ${room.name}`);
+        }
+        const { task } = await this.runtimeService.dispatchTask(room, lead, {
+          prompt,
+          routeMode: 'router',
+          mandate: body.mandate,
+          async: true,
+        });
+        return {
+          roomId: room.id,
+          roomName: room.name,
+          leadId: lead.id,
+          leadName: lead.name,
+          task,
+        };
+      }),
+    );
+
+    const results = settled.map((item, idx) => {
+      const room = rooms[idx];
+      if (item.status === 'fulfilled') {
+        return { ok: true as const, ...item.value };
+      }
+      return {
+        ok: false as const,
+        roomId: room.id,
+        roomName: room.name,
+        error:
+          item.reason instanceof Error
+            ? item.reason.message
+            : String(item.reason),
+      };
+    });
+
+    return {
+      totalRooms: rooms.length,
+      dispatchedCount: results.filter((r) => r.ok).length,
+      results,
+    };
   }
 
   @Get('rooms/:roomId')
@@ -71,6 +161,14 @@ export class RoomsController {
     @Query('path') subPath?: string,
   ) {
     return this.roomsService.listRoomFiles(roomId, subPath ?? '');
+  }
+
+  @Get('rooms/:roomId/file-content')
+  readFileContent(
+    @Param('roomId') roomId: string,
+    @Query('path') filePath?: string,
+  ) {
+    return this.roomsService.readRoomFilePreview(roomId, filePath ?? '');
   }
 
   @Post('rooms/:roomId/agents')
@@ -229,6 +327,165 @@ export class RoomsController {
     return { stopped: true };
   }
 
+  @Post('rooms/:roomId/agents/:agentId/reset-session')
+  resetAgentSession(
+    @Param('roomId') roomId: string,
+    @Param('agentId') agentId: string,
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    const agent = room.agents.find((a) => a.id === agentId);
+    if (!agent) {
+      throw new NotFoundException(
+        `Agent ${agentId} not found in room ${roomId}`,
+      );
+    }
+    return this.runtimeService.resetAgentSession(room, agentId);
+  }
+
+  // -------------------- Agent Folder Long-Term Memory & Self-Optimization --------------------
+
+  @Get('rooms/:roomId/agents/:agentId/memory')
+  getAgentMemory(
+    @Param('roomId') roomId: string,
+    @Param('agentId') agentId: string,
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    const session = this.stateStore?.getAgentSession(roomId, agentId);
+    return this.memory.getAgentMemorySnapshot(room, agentId, {
+      sessionId: session?.sessionId,
+    });
+  }
+
+  @Put('rooms/:roomId/agents/:agentId/memory')
+  updateAgentMemory(
+    @Param('roomId') roomId: string,
+    @Param('agentId') agentId: string,
+    @Body()
+    body: {
+      sharedMemory?: string;
+      playbook?: string;
+      memory?: string;
+    },
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    const session = this.stateStore?.getAgentSession(roomId, agentId);
+    return this.memory.updateAgentMemoryFiles(room, agentId, body, {
+      sessionId: session?.sessionId,
+    });
+  }
+
+  @Post('rooms/:roomId/agents/:agentId/memory/record')
+  async recordAgentMemory(
+    @Param('roomId') roomId: string,
+    @Param('agentId') agentId: string,
+    @Body()
+    body: {
+      scope?: 'self' | 'shared';
+      section?: string;
+      content: string;
+      taskId?: string;
+      kind?: LessonEntry['kind'];
+    },
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    if (!body?.content?.trim()) {
+      throw new BadRequestException('content is required');
+    }
+    if (
+      body.scope !== undefined &&
+      body.scope !== 'self' &&
+      body.scope !== 'shared'
+    ) {
+      throw new BadRequestException('scope must be self or shared');
+    }
+    if (body.content.length > 8000) {
+      throw new BadRequestException('memory content exceeds max length (8000)');
+    }
+    const targetId =
+      room.agents.find((a) => a.id === agentId)?.id ?? room.leadAgentId;
+    const agent = room.agents.find((a) => a.id === targetId);
+    const res = await this.memory.recordMemory(room, targetId, {
+      scope: body.scope ?? 'self',
+      section: body.section,
+      content: body.content,
+      taskId: body.taskId,
+      kind: body.kind,
+    });
+    if (agent && this.gateway) {
+      this.gateway.broadcast({
+        id: randomUUID(),
+        timestamp: new Date().toISOString(),
+        roomId: room.id,
+        agentId: agent.id,
+        provider: agent.provider,
+        taskId: body.taskId,
+        status: 'writing',
+        bubbleText:
+          body.scope === 'shared'
+            ? `已更新团队公共记忆: ${body.content.slice(0, 28)}…`
+            : `已写入个人长期记忆: ${body.content.slice(0, 28)}…`,
+      });
+    }
+    return res;
+  }
+
+  @Post('rooms/:roomId/agents/:agentId/memory/playbook')
+  async evolveAgentPlaybook(
+    @Param('roomId') roomId: string,
+    @Param('agentId') agentId: string,
+    @Body()
+    body: {
+      rule: string;
+      reason?: string;
+      taskId?: string;
+    },
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    if (!body?.rule?.trim()) {
+      throw new BadRequestException('rule is required');
+    }
+    if (body.rule.length > 4000) {
+      throw new BadRequestException('playbook rule exceeds max length (4000)');
+    }
+    const targetId =
+      room.agents.find((a) => a.id === agentId)?.id ?? room.leadAgentId;
+    const agent = room.agents.find((a) => a.id === targetId);
+    const res = await this.memory.evolvePlaybook(room, targetId, {
+      rule: body.rule,
+      reason: body.reason,
+      taskId: body.taskId,
+    });
+    if (agent && this.gateway) {
+      this.gateway.broadcast({
+        id: randomUUID(),
+        timestamp: new Date().toISOString(),
+        roomId: room.id,
+        agentId: agent.id,
+        provider: agent.provider,
+        taskId: body.taskId,
+        status: 'writing',
+        bubbleText: `自我进化 SOP: ${body.rule.slice(0, 30)}…`,
+      });
+    }
+    return res;
+  }
+
+  @Get('rooms/:roomId/agents/:agentId/memory/lessons')
+  recallAgentLessons(
+    @Param('roomId') roomId: string,
+    @Param('agentId') agentId: string,
+    @Query('keyword') keyword?: string,
+    @Query('limit') limit?: string,
+    @Query('all') all?: string,
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    return this.memory.recallLessons(room, agentId, {
+      keyword,
+      limit: limit ? Number(limit) : 20,
+      includeAllAgents: all === 'true',
+    });
+  }
+
   // -------------------- Tasks & Chain of Recall Endpoints --------------------
 
   @Get('rooms/:roomId/tasks')
@@ -250,6 +507,15 @@ export class RoomsController {
   ) {
     this.roomsService.getRoom(roomId);
     return this.runtimeService.getTaskOrThrow(roomId, taskId);
+  }
+
+  @Get('rooms/:roomId/tasks/:taskId/detail')
+  getTaskDetail(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+  ) {
+    this.roomsService.getRoom(roomId);
+    return this.runtimeService.getTaskDetail(roomId, taskId);
   }
 
   @Get('rooms/:roomId/tasks/:taskId/log')
@@ -279,6 +545,38 @@ export class RoomsController {
       return { removed: false };
     }
     return this.worktreeService.removeWorktree(room.folderPath, task.worktreePath);
+  }
+
+  @Get('rooms/:roomId/tasks/:taskId/diff')
+  async getTaskWorktreeDiff(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+  ) {
+    this.roomsService.getRoom(roomId);
+    const task = this.runtimeService.getTaskOrThrow(roomId, taskId);
+    return this.worktreeService.getWorktreeDiff(
+      task.id,
+      task.worktreePath,
+      task.worktreeBranch,
+    );
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/merge')
+  async mergeTaskWorktree(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    return this.runtimeService.mergeTaskWorktree(room, taskId);
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/rollback')
+  async rollbackTaskWorktree(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    return this.runtimeService.rollbackTaskWorktree(room, taskId);
   }
 
   // -------------------- Mandate / Human Approvals Endpoints --------------------

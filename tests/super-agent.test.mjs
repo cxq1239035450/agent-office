@@ -170,8 +170,14 @@ test('Super-Agent end-to-end: async dispatch, Git worktrees, Inline/Spill recall
       'Root repo folder must remain untouched by isolated worker edits',
     );
 
-    // Wait for background tasks to finish
-    await new Promise((r) => setTimeout(r, 150));
+    // Wait deterministically for background tasks to finish
+    const bgDeadline = Date.now() + 8000;
+    while (Date.now() < bgDeadline) {
+      const sA = runtime.getTaskOrThrow(room.id, dispatchA.task.id).status;
+      const sB = runtime.getTaskOrThrow(room.id, dispatchB.task.id).status;
+      if (sA === 'completed' && sB === 'completed') break;
+      await new Promise((r) => setTimeout(r, 30));
+    }
 
     const completedA = runtime.getTaskOrThrow(room.id, dispatchA.task.id);
     const completedB = runtime.getTaskOrThrow(room.id, dispatchB.task.id);
@@ -251,6 +257,10 @@ test('Super-Agent end-to-end: async dispatch, Git worktrees, Inline/Spill recall
     }
     stateStore.onModuleDestroy();
   } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
+    try {
+      rmSync(tempRoot, { recursive: true, force: true });
+    } catch {
+      // Ignore Windows node:sqlite WAL handle release race on temp dir cleanup
+    }
   }
 });

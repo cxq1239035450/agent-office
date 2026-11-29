@@ -1,6 +1,6 @@
 import { CHARACTER_PRESETS, type RoomConfig } from "@agent-office/shared";
 
-/** Explicit, read-only showcase. Never written to the server or the live event store. */
+const PREVIEW_LEAD_NAMES = ["陈主管", "苏主管", "周主管", "林主管"];
 export const PREVIEW_ROOMS: RoomConfig[] = [
   { name: "主控大厅", roles: ["lead", "pm"] },
   { name: "调研资料室", roles: ["lead", "researcher", "analyst", "docs"] },
@@ -24,7 +24,7 @@ export const PREVIEW_ROOMS: RoomConfig[] = [
     const p = CHARACTER_PRESETS.find((p) => p.id === id)!;
     return {
       id,
-      name: index === 0 ? (i === 3 ? "林主管" : `${name}主管`) : p.label,
+      name: index === 0 ? (PREVIEW_LEAD_NAMES[i] ?? "林主管") : p.label,
       title: p.defaultTitle,
       provider: "codex",
       roleType: index === 0 ? "lead" : "worker",

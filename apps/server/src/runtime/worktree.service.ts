@@ -1,40 +1,95 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import {
+  copyFile,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { AgentProfile, RoomConfig } from '@agent-office/shared';
+import type {
+  AgentProfile,
+  RoomConfig,
+  WorktreeDiffFile,
+  WorktreeDiffResult,
+  WorktreeMergeResult,
+} from '@agent-office/shared';
+import {
+  assertPathInsideRoot,
+  atomicWriteFile,
+  resolveGitBinary,
+  withFileLock,
+} from '../common/fs-safety';
 import { ConfigSyncService } from '../sync/config-sync.service';
 
 const execFileAsync = promisify(execFile);
+const gitBin = () => resolveGitBinary();
+const WT_META_FILENAME = '.agent-office-wt.json';
+
+interface WorktreeMeta {
+  baseCommit: string;
+  taskId: string;
+  agentId: string;
+  createdAt: string;
+}
+
+interface MergeBackupManifest {
+  taskId: string;
+  mergedAt: string;
+  entries: Array<{
+    relPath: string;
+    existedBefore: boolean;
+    backupFile?: string;
+    afterHash?: string | null;
+  }>;
+}
 
 export interface PreparedWorkspace {
   workingDir: string;
   worktreePath?: string;
   worktreeBranch?: string;
+  baseCommit?: string;
   isolated: boolean;
+  nonIsolatedReason?: string;
 }
 
 @Injectable()
 export class WorktreeService {
   constructor(private readonly configSync: ConfigSyncService) {}
 
-  async isGitRepoWithCommit(folderPath: string): Promise<boolean> {
+  async getHeadCommit(folderPath: string): Promise<string | undefined> {
     try {
-      await execFileAsync('git', ['rev-parse', '--verify', 'HEAD'], {
-        cwd: folderPath,
-        timeout: 5000,
-      });
-      return true;
+      const { stdout } = await execFileAsync(
+        gitBin(),
+        ['rev-parse', '--verify', 'HEAD'],
+        {
+          cwd: folderPath,
+          timeout: 5000,
+          windowsHide: true,
+        },
+      );
+      return stdout.trim() || undefined;
     } catch {
-      return false;
+      return undefined;
     }
+  }
+
+  async isGitRepoWithCommit(folderPath: string): Promise<boolean> {
+    return Boolean(await this.getHeadCommit(folderPath));
   }
 
   /**
    * Allocates or reuses an isolated Git worktree for concurrent Worker execution.
-   * Gracefully falls back to `room.folderPath` if the folder is not a Git repository.
+   * - If the folder is NOT a Git repo with commits, returns `isolated: false` with an explicit reason
+   *   (or throws if `strictGitRequired` is set).
+   * - If the folder IS a Git repo and `git worktree add` fails, throws an explicit error instead of
+   *   silently falling back to the main directory where concurrent workers could clobber files.
    */
   async prepareWorkerWorkspace(
     room: RoomConfig,
@@ -42,102 +97,660 @@ export class WorktreeService {
     taskId: string,
     reuseWorktree?: { path?: string; branch?: string },
   ): Promise<PreparedWorkspace> {
-    if (
-      reuseWorktree?.path &&
-      existsSync(reuseWorktree.path) &&
-      resolve(reuseWorktree.path).startsWith(resolve(room.folderPath))
-    ) {
-      await this.configSync.syncRoomToDir(room, reuseWorktree.path);
-      return {
-        workingDir: reuseWorktree.path,
-        worktreePath: reuseWorktree.path,
-        worktreeBranch: reuseWorktree.branch,
-        isolated: true,
-      };
+    const worktreesRoot = join(room.folderPath, '.agent-office', 'worktrees');
+
+    if (reuseWorktree?.path && existsSync(reuseWorktree.path)) {
+      try {
+        const verifiedReuse = await assertPathInsideRoot(
+          worktreesRoot,
+          reuseWorktree.path,
+        );
+        await this.configSync.syncRoomToDir(
+          room,
+          verifiedReuse,
+          true,
+          agent.id,
+        );
+        const meta = await this.readWorktreeMeta(verifiedReuse);
+        return {
+          workingDir: verifiedReuse,
+          worktreePath: verifiedReuse,
+          worktreeBranch: reuseWorktree.branch,
+          baseCommit: meta?.baseCommit,
+          isolated: true,
+        };
+      } catch {
+        // Invalid or outside worktreesRoot; allocate a fresh worktree below
+      }
     }
 
-    const canWorktree = await this.isGitRepoWithCommit(room.folderPath);
-    if (!canWorktree) {
+    const headCommit = await this.getHeadCommit(room.folderPath);
+    if (!headCommit) {
       return {
         workingDir: room.folderPath,
         isolated: false,
+        nonIsolatedReason: '当前工作区尚未初始化 Git 提交，已在主目录串行执行',
       };
     }
 
-    const safeAgent = agent.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'worker';
+    const safeAgent =
+      agent.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'worker';
     const shortTask = taskId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
     const branchName = `agent-office/${safeAgent}/${shortTask}`;
-    const worktreesRoot = join(room.folderPath, '.agent-office', 'worktrees');
     await mkdir(worktreesRoot, { recursive: true });
-    const worktreePath = join(worktreesRoot, `${safeAgent}-${shortTask}`);
+    const canonicalRoot = await realpath(worktreesRoot).catch(() => worktreesRoot);
+    const worktreePath = join(canonicalRoot, `${safeAgent}-${shortTask}`);
 
-    try {
+    const gitLockKey = join(room.folderPath, '.agent-office', '.git-wt.lock');
+    const baseCommit = await withFileLock(gitLockKey, async () => {
+      const currentHead = (await this.getHeadCommit(room.folderPath)) ?? headCommit;
       await execFileAsync(
-        'git',
-        ['worktree', 'add', '-B', branchName, worktreePath, 'HEAD'],
+        gitBin(),
+        ['worktree', 'add', '-B', branchName, worktreePath, currentHead],
         {
           cwd: room.folderPath,
           timeout: 15_000,
+          windowsHide: true,
         },
       );
-      await this.configSync.syncRoomToDir(room, worktreePath);
-      return {
-        workingDir: worktreePath,
-        worktreePath,
-        worktreeBranch: branchName,
-        isolated: true,
-      };
-    } catch {
-      // Fallback safely if worktree creation fails (e.g., locked index or submodules)
-      return {
-        workingDir: room.folderPath,
-        isolated: false,
-      };
-    }
+      return currentHead;
+    }).catch((err: unknown) => {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `无法创建隔离 Git Worktree（已阻止回退主目录以防多专员互相覆盖）：${reason}`,
+      );
+    });
+
+    const meta: WorktreeMeta = {
+      baseCommit,
+      taskId,
+      agentId: agent.id,
+      createdAt: new Date().toISOString(),
+    };
+    await atomicWriteFile(
+      join(worktreePath, WT_META_FILENAME),
+      JSON.stringify(meta, null, 2),
+    );
+    await this.configSync.syncRoomToDir(room, worktreePath, true, agent.id);
+
+    return {
+      workingDir: worktreePath,
+      worktreePath,
+      worktreeBranch: branchName,
+      baseCommit,
+      isolated: true,
+    };
   }
 
-  async summarizeWorktreeChanges(worktreePath?: string): Promise<string | undefined> {
-    if (!worktreePath || !existsSync(worktreePath)) return undefined;
+  private async readWorktreeMeta(
+    worktreePath: string,
+  ): Promise<WorktreeMeta | undefined> {
     try {
-      const { stdout } = await execFileAsync(
-        'git',
-        ['status', '--short', '--untracked-files=normal'],
-        {
-          cwd: worktreePath,
-          timeout: 5000,
-        },
-      );
-      const lines = stdout
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => l && !l.includes('.agents') && !l.includes('.codex') && !l.endsWith('AGENTS.md'));
-      if (lines.length === 0) return undefined;
-      const preview = lines.slice(0, 12).join(', ');
-      return lines.length > 12
-        ? `变更文件 (${lines.length}): ${preview} ...`
-        : `变更文件 (${lines.length}): ${preview}`;
+      const raw = await readFile(join(worktreePath, WT_META_FILENAME), 'utf-8');
+      return JSON.parse(raw) as WorktreeMeta;
     } catch {
       return undefined;
     }
+  }
+
+  private isInternalSyncedPath(relPath: string): boolean {
+    const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    return (
+      norm === 'AGENTS.md' ||
+      norm === WT_META_FILENAME ||
+      norm.startsWith('.agents/') ||
+      norm.startsWith('.codex/') ||
+      norm.startsWith('.agent-office/')
+    );
+  }
+
+  /**
+   * Uses `baseCommit` + NUL-delimited (`-z`) git queries so:
+   * 1) Changes ALREADY committed by the worker inside its worktree are still detected!
+   * 2) Renames (`Rxxx\0old\0new`) and non-ASCII / Chinese / space paths are parsed without escaping bugs.
+   */
+  async listChangedFiles(worktreePath?: string): Promise<WorktreeDiffFile[]> {
+    if (!worktreePath || !existsSync(worktreePath)) return [];
+    const meta = await this.readWorktreeMeta(worktreePath);
+    const baseRef =
+      meta?.baseCommit || (await this.getHeadCommit(worktreePath)) || 'HEAD';
+
+    const byPath = new Map<string, string>();
+
+    try {
+      // 1. Committed + staged + unstaged tracked changes relative to baseRef
+      const { stdout: diffZ } = await execFileAsync(
+        gitBin(),
+        ['diff', '--name-status', '-z', baseRef],
+        {
+          cwd: worktreePath,
+          timeout: 8000,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+        },
+      );
+      const tokens = diffZ.split('\0').filter((t) => t.length > 0);
+      for (let i = 0; i < tokens.length; i += 1) {
+        const statusToken = tokens[i];
+        const code = statusToken[0];
+        if (code === 'R' || code === 'C') {
+          const oldPath = tokens[i + 1];
+          const newPath = tokens[i + 2];
+          i += 2;
+          if (code === 'R' && oldPath && !this.isInternalSyncedPath(oldPath)) {
+            byPath.set(oldPath, 'D');
+          }
+          if (newPath && !this.isInternalSyncedPath(newPath)) {
+            byPath.set(newPath, existsSync(join(worktreePath, newPath)) ? 'M' : 'D');
+          }
+        } else {
+          const filePath = tokens[i + 1];
+          i += 1;
+          if (filePath && !this.isInternalSyncedPath(filePath)) {
+            byPath.set(filePath, code || 'M');
+          }
+        }
+      }
+    } catch {
+      // Ignore if diff fails
+    }
+
+    try {
+      // 2. Untracked newly created files
+      const { stdout: untrackedZ } = await execFileAsync(
+        gitBin(),
+        ['ls-files', '--others', '--exclude-standard', '-z'],
+        {
+          cwd: worktreePath,
+          timeout: 6000,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: true,
+        },
+      );
+      for (const relPath of untrackedZ.split('\0')) {
+        if (!relPath || this.isInternalSyncedPath(relPath)) continue;
+        if (!byPath.has(relPath)) {
+          byPath.set(relPath, 'A');
+        }
+      }
+    } catch {
+      // Ignore
+    }
+
+    return Array.from(byPath.entries()).map(([path, status]) => ({
+      status,
+      path,
+    }));
+  }
+
+  async summarizeWorktreeChanges(worktreePath?: string): Promise<string | undefined> {
+    const files = await this.listChangedFiles(worktreePath);
+    if (files.length === 0) return undefined;
+    const formatted = files.map((f) => `${f.status} ${f.path}`);
+    const preview = formatted.slice(0, 12).join(', ');
+    return formatted.length > 12
+      ? `变更文件 (${formatted.length}): ${preview} ...`
+      : `变更文件 (${formatted.length}): ${preview}`;
   }
 
   async removeWorktree(
     roomFolderPath: string,
     worktreePath: string,
   ): Promise<{ removed: boolean }> {
-    const absRoom = resolve(roomFolderPath);
-    const absWt = resolve(worktreePath);
-    if (!absWt.startsWith(join(absRoom, '.agent-office', 'worktrees'))) {
+    const worktreesRoot = join(resolve(roomFolderPath), '.agent-office', 'worktrees');
+    let absWt: string;
+    try {
+      absWt = await assertPathInsideRoot(worktreesRoot, worktreePath);
+    } catch {
       return { removed: false };
     }
     try {
-      await execFileAsync('git', ['worktree', 'remove', '--force', absWt], {
-        cwd: absRoom,
+      await execFileAsync(gitBin(), ['worktree', 'remove', '--force', absWt], {
+        cwd: resolve(roomFolderPath),
         timeout: 10_000,
+        windowsHide: true,
       });
       return { removed: true };
     } catch {
       return { removed: false };
     }
+  }
+
+  async getWorktreeDiff(
+    taskId: string,
+    worktreePath?: string,
+    worktreeBranch?: string,
+  ): Promise<WorktreeDiffResult> {
+    if (!worktreePath || !existsSync(worktreePath)) {
+      return {
+        taskId,
+        worktreePath,
+        worktreeBranch,
+        files: [],
+        diffText: '当前任务未使用独立 Git 分支或分支目录已被清理。',
+      };
+    }
+
+    const files = await this.listChangedFiles(worktreePath);
+    if (files.length === 0) {
+      return {
+        taskId,
+        worktreePath,
+        worktreeBranch,
+        files: [],
+        diffText: '该分支暂无业务代码改动。',
+      };
+    }
+
+    const meta = await this.readWorktreeMeta(worktreePath);
+    const baseRef = meta?.baseCommit || 'HEAD';
+
+    let diffChunks = '';
+    try {
+      const { stdout } = await execFileAsync(
+        gitBin(),
+        [
+          'diff',
+          baseRef,
+          '--',
+          '.',
+          ':(exclude)AGENTS.md',
+          `:(exclude)${WT_META_FILENAME}`,
+          ':(exclude).agents',
+          ':(exclude).codex',
+          ':(exclude).agent-office',
+        ],
+        {
+          cwd: worktreePath,
+          timeout: 8000,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: true,
+        },
+      );
+      diffChunks = stdout.trim();
+    } catch {
+      diffChunks = '';
+    }
+
+    // Append preview for untracked newly created files not yet committed
+    const untrackedSnippets: string[] = [];
+    for (const item of files.filter((f) => f.status === 'A').slice(0, 8)) {
+      if (diffChunks.includes(`b/${item.path.replace(/\\/g, '/')}`)) {
+        continue;
+      }
+      try {
+        const abs = await assertPathInsideRoot(worktreePath, item.path);
+        const raw = await readFile(abs, 'utf-8');
+        const snippet =
+          raw.length > 3000 ? `${raw.slice(0, 3000)}\n...(截断)` : raw;
+        untrackedSnippets.push(`+++ 新建文件: ${item.path}\n${snippet}`);
+      } catch {
+        untrackedSnippets.push(`+++ 新建二进制或不可读文件: ${item.path}`);
+      }
+    }
+
+    const fullDiff = [diffChunks, ...untrackedSnippets]
+      .filter(Boolean)
+      .join('\n\n');
+    return {
+      taskId,
+      worktreePath,
+      worktreeBranch,
+      files,
+      diffText:
+        fullDiff.length > 48_000
+          ? `${fullDiff.slice(0, 48_000)}\n\n...(Diff 超过 48KB 已截断)`
+          : fullDiff || '检测到变更文件，但无可展示文本差异。',
+    };
+  }
+
+  private async readGitBlobAtCommit(
+    repoDir: string,
+    commitSha: string | undefined,
+    relPath: string,
+  ): Promise<Buffer | null> {
+    if (!commitSha) return null;
+    const gitRel = relPath.replace(/\\/g, '/');
+    try {
+      const { stdout } = await execFileAsync(
+        gitBin(),
+        ['show', `${commitSha}:${gitRel}`],
+        {
+          cwd: repoDir,
+          encoding: 'buffer',
+          maxBuffer: 10 * 1024 * 1024,
+          timeout: 5000,
+          windowsHide: true,
+        },
+      );
+      return stdout;
+    } catch {
+      return null;
+    }
+  }
+
+  private async tryThreeWayMergeText(
+    mainBuf: Buffer,
+    baseBuf: Buffer,
+    workerBuf: Buffer,
+  ): Promise<Buffer | null> {
+    // Skip binary buffers containing NUL bytes
+    if (mainBuf.includes(0) || baseBuf.includes(0) || workerBuf.includes(0)) {
+      return null;
+    }
+    const scratchDir = join(
+      tmpdir(),
+      `ao-merge-${randomUUID().slice(0, 8)}`,
+    );
+    await mkdir(scratchDir, { recursive: true });
+    const mainTmp = join(scratchDir, 'main');
+    const baseTmp = join(scratchDir, 'base');
+    const workerTmp = join(scratchDir, 'worker');
+    try {
+      await Promise.all([
+        writeFile(mainTmp, mainBuf),
+        writeFile(baseTmp, baseBuf),
+        writeFile(workerTmp, workerBuf),
+      ]);
+      const { stdout } = await execFileAsync(
+        gitBin(),
+        ['merge-file', '-p', mainTmp, baseTmp, workerTmp],
+        {
+          encoding: 'buffer',
+          maxBuffer: 10 * 1024 * 1024,
+          timeout: 5000,
+          windowsHide: true,
+        },
+      );
+      return stdout;
+    } catch {
+      // Non-zero exit code indicates overlapping merge conflicts
+      return null;
+    } finally {
+      await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  /**
+   * Conflict-aware, atomic-rollback merge from an isolated worker worktree onto the main workspace:
+   * 1) Compares main workspace files against the worktree's `baseCommit` before touching any file.
+   * 2) Automatically performs 3-way `git merge-file` if both main and worker edited different regions;
+   *    aborts cleanly BEFORE writing anything if overlapping conflicts exist.
+   * 3) Snapshots every touched main file into `.agent-office/backups/merges/<taskId>/` so partial
+   *    I/O errors auto-rollback and users can manually undo a merge at any time.
+   */
+  async applyWorktreeChangesToMain(
+    roomFolderPath: string,
+    worktreePath?: string,
+    taskId = 'manual',
+  ): Promise<WorktreeMergeResult> {
+    if (!worktreePath || !existsSync(worktreePath)) {
+      return {
+        merged: false,
+        appliedFiles: [],
+        message: '未找到可用的隔离工作区目录',
+      };
+    }
+
+    const absRoom = resolve(roomFolderPath);
+    const worktreesRoot = join(absRoom, '.agent-office', 'worktrees');
+    let absWt: string;
+    try {
+      absWt = await assertPathInsideRoot(worktreesRoot, worktreePath);
+    } catch {
+      return {
+        merged: false,
+        appliedFiles: [],
+        message: '非法的隔离工作区路径',
+      };
+    }
+
+    const mergeLockKey = join(absRoom, '.agent-office', '.merge.lock');
+    return withFileLock(mergeLockKey, async () => {
+      const files = await this.listChangedFiles(absWt);
+      if (files.length === 0) {
+        return {
+          merged: false,
+          appliedFiles: [],
+          message: '该分支没有需要合并的业务文件改动',
+        };
+      }
+
+      const meta = await this.readWorktreeMeta(absWt);
+      const baseCommit = meta?.baseCommit;
+
+      type PlannedOp =
+        | { kind: 'write'; relPath: string; destPath: string; data: Buffer; label: string }
+        | { kind: 'delete'; relPath: string; destPath: string; label: string };
+
+      const plannedOps: PlannedOp[] = [];
+      const conflicts: string[] = [];
+
+      for (const item of files) {
+        const srcPath = await assertPathInsideRoot(absWt, item.path);
+        const destPath = await assertPathInsideRoot(absRoom, item.path);
+
+        const baseBuf = await this.readGitBlobAtCommit(
+          absRoom,
+          baseCommit,
+          item.path,
+        );
+        const mainExists = existsSync(destPath);
+        const mainBuf = mainExists ? await readFile(destPath) : null;
+        const workerExists = !item.status.includes('D') && existsSync(srcPath);
+        const workerBuf = workerExists ? await readFile(srcPath) : null;
+
+        const mainUnchangedSinceBase =
+          baseCommit !== undefined
+            ? (baseBuf === null && mainBuf === null) ||
+              (baseBuf !== null && mainBuf !== null && baseBuf.equals(mainBuf))
+            : false;
+
+        if (!workerExists) {
+          // Worker deleted file
+          if (!mainExists) continue;
+          if (mainUnchangedSinceBase || baseCommit === undefined) {
+            plannedOps.push({
+              kind: 'delete',
+              relPath: item.path,
+              destPath,
+              label: `D ${item.path}`,
+            });
+          } else {
+            conflicts.push(`${item.path} (专员删除 vs 主目录已修改)`);
+          }
+          continue;
+        }
+
+        // Worker created or modified file
+        if (mainBuf && mainBuf.equals(workerBuf!)) {
+          continue; // Already identical
+        }
+
+        if (!mainExists && baseBuf !== null) {
+          conflicts.push(item.path + ' (main deleted, worker modified)');
+          continue;
+        }
+        if (!mainExists || mainUnchangedSinceBase) {
+          plannedOps.push({
+            kind: 'write',
+            relPath: item.path,
+            destPath,
+            data: workerBuf!,
+            label: `${!mainExists ? 'A' : 'M'} ${item.path}`,
+          });
+          continue;
+        }
+
+        // Both main and worker modified (or created) differently -> attempt 3-way merge
+        const mergedBuf = await this.tryThreeWayMergeText(
+          mainBuf!,
+          baseBuf ?? Buffer.alloc(0),
+          workerBuf!,
+        );
+        if (mergedBuf !== null) {
+          plannedOps.push({
+            kind: 'write',
+            relPath: item.path,
+            destPath,
+            data: mergedBuf,
+            label: `3M ${item.path}`,
+          });
+        } else {
+          conflicts.push(item.path);
+        }
+      }
+
+      if (conflicts.length > 0) {
+        return {
+          merged: false,
+          appliedFiles: [],
+          conflicts,
+          message: `检测到冲突文件（主目录与专员同时修改了同一区域）：${conflicts.join(', ')}。已中止合并以保护主目录代码。`,
+        };
+      }
+
+      if (plannedOps.length === 0) {
+        return {
+          merged: true,
+          appliedFiles: [],
+          message: '主目录已包含该分支全部相同改动，无需重复写入',
+        };
+      }
+
+      // Create rollback snapshot before applying any file operations
+      const safeTask = taskId.replace(/[^a-zA-Z0-9_-]/g, '') || 'manual';
+      const backupDir = join(
+        absRoom,
+        '.agent-office',
+        'backups',
+        'merges',
+        safeTask,
+      );
+      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      await mkdir(join(backupDir, 'files'), { recursive: true });
+
+      const manifest: MergeBackupManifest = {
+        taskId: safeTask,
+        mergedAt: new Date().toISOString(),
+        entries: [],
+      };
+
+      for (let idx = 0; idx < plannedOps.length; idx += 1) {
+        const op = plannedOps[idx];
+        const existedBefore = existsSync(op.destPath);
+        let backupFile: string | undefined;
+        if (existedBefore) {
+          backupFile = `file-${idx}.bak`;
+          await copyFile(op.destPath, join(backupDir, 'files', backupFile));
+        }
+        manifest.entries.push({
+          relPath: op.relPath,
+          existedBefore,
+          backupFile,
+          afterHash: op.kind === 'write' ? createHash('sha256').update(op.data).digest('hex') : null,
+        });
+      }
+      await atomicWriteFile(
+        join(backupDir, 'manifest.json'),
+        JSON.stringify(manifest, null, 2),
+      );
+
+      // Apply all operations; auto-rollback from manifest if any write fails midway
+      try {
+        for (const op of plannedOps) {
+          if (op.kind === 'delete') {
+            await rm(op.destPath, { force: true });
+          } else {
+            await mkdir(dirname(op.destPath), { recursive: true });
+            await writeFile(op.destPath, op.data);
+          }
+        }
+      } catch (err) {
+        await this.restoreFromManifest(absRoom, backupDir, manifest).catch(
+          () => {},
+        );
+        throw new BadRequestException(
+          `合并写入中断，已自动回滚全部文件：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+
+      const appliedFiles = plannedOps.map((o) => o.label);
+      return {
+        merged: true,
+        appliedFiles,
+        canRollback: true,
+        message: `已安全合并 ${appliedFiles.length} 个变更文件到主目录（已自动备份原文件，支持一键回滚）`,
+      };
+    });
+  }
+
+  private async restoreFromManifest(
+    absRoom: string,
+    backupDir: string,
+    manifest: MergeBackupManifest,
+  ): Promise<string[]> {
+    const restored: string[] = [];
+    for (const entry of manifest.entries) {
+      const destPath = await assertPathInsideRoot(absRoom, entry.relPath);
+      if (entry.existedBefore && entry.backupFile) {
+        await mkdir(dirname(destPath), { recursive: true });
+        await copyFile(join(backupDir, 'files', entry.backupFile), destPath);
+        restored.push(`恢复 ${entry.relPath}`);
+      } else if (!entry.existedBefore) {
+        await rm(destPath, { force: true });
+        restored.push(`移除新增 ${entry.relPath}`);
+      }
+    }
+    return restored;
+  }
+
+  async rollbackWorktreeMerge(
+    roomFolderPath: string,
+    taskId: string,
+  ): Promise<{ rolledBack: boolean; restoredFiles: string[]; message: string }> {
+    const absRoom = resolve(roomFolderPath);
+    const safeTask = taskId.replace(/[^a-zA-Z0-9_-]/g, '') || 'manual';
+    const backupDir = join(
+      absRoom,
+      '.agent-office',
+      'backups',
+      'merges',
+      safeTask,
+    );
+    const manifestPath = join(backupDir, 'manifest.json');
+    if (!existsSync(manifestPath)) {
+      return {
+        rolledBack: false,
+        restoredFiles: [],
+        message: '未找到该任务的合并备份快照',
+      };
+    }
+
+    const mergeLockKey = join(absRoom, '.agent-office', '.merge.lock');
+    return withFileLock(mergeLockKey, async () => {
+      const raw = await readFile(manifestPath, 'utf-8');
+      const manifest = JSON.parse(raw) as MergeBackupManifest;
+      // Validate every destination before restoring any file. Legacy backups fail closed.
+      for (const entry of manifest.entries) {
+        const dest = await assertPathInsideRoot(absRoom, entry.relPath);
+        const actual = existsSync(dest)
+          ? createHash('sha256').update(await readFile(dest)).digest('hex') : null;
+        if (entry.afterHash === undefined || actual !== entry.afterHash) {
+          return { rolledBack: false, restoredFiles: [], message: 'Rollback conflict: ' + entry.relPath + ' changed after merge' };
+        }
+      }
+      const restoredFiles = await this.restoreFromManifest(
+        absRoom,
+        backupDir,
+        manifest,
+      );
+      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      return {
+        rolledBack: true,
+        restoredFiles,
+        message: `已回滚 ${restoredFiles.length} 个文件至合并前状态`,
+      };
+    });
   }
 }

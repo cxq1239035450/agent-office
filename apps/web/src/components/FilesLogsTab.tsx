@@ -7,6 +7,7 @@ import type {
   TaskStatus,
 } from "@agent-office/shared";
 import { api, type FileEntry } from "../api/client";
+import { STATUS_LABELS } from "../game/buildingModel";
 import { Icon } from "./Icon";
 
 interface Props {
@@ -14,6 +15,28 @@ interface Props {
   events: OfficeEvent[];
   onRefreshRoom: () => Promise<void>;
   onRemoveRoom: (roomId: string) => Promise<void>;
+  onOpenFilePreview: (filePath: string) => void;
+  onInspectDiff: (taskId: string) => void;
+  onMergeWorktree: (taskId: string) => Promise<void>;
+  onRollbackMerge?: (taskId: string) => Promise<void>;
+  onOpenTaskDetail?: (taskId: string) => void;
+}
+
+const CLUTTER_NAMES = new Set([
+  "test-results",
+  "playwright-report",
+  "blob-report",
+  "tmp",
+  "artifacts",
+  "output",
+  "outputs",
+  "__pycache__",
+  "tsconfig.tsbuildinfo",
+  "next-env.d.ts",
+]);
+
+function isClutterEntry(name: string): boolean {
+  return name.startsWith(".") || CLUTTER_NAMES.has(name.toLowerCase());
 }
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -31,8 +54,18 @@ export function FilesLogsTab({
   events,
   onRefreshRoom,
   onRemoveRoom,
+  onOpenFilePreview,
+  onInspectDiff,
+  onMergeWorktree,
+  onRollbackMerge,
+  onOpenTaskDetail,
 }: Props) {
   const [subPath, setSubPath] = useState("");
+  const [showClutter, setShowClutter] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [previewUrlDraft, setPreviewUrlDraft] = useState(
+    room.previewUrl ?? "",
+  );
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -47,7 +80,8 @@ export function FilesLogsTab({
     setSubPath("");
     setSelectedTaskId(null);
     setRecalledLog(null);
-  }, [room.id]);
+    setPreviewUrlDraft(room.previewUrl ?? "");
+  }, [room.id, room.previewUrl]);
 
   useEffect(() => {
     setError("");
@@ -130,6 +164,9 @@ export function FilesLogsTab({
             <div
               key={t.id}
               className={`task-item-card ${selectedTaskId === t.id ? "selected" : ""}`}
+              onDoubleClick={() => onOpenTaskDetail?.(t.id)}
+              title="双击查看完整任务描述与详细报告"
+              style={{ cursor: onOpenTaskDetail ? "pointer" : undefined }}
             >
               <div className="task-item-top">
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -145,19 +182,54 @@ export function FilesLogsTab({
               </div>
 
               {t.worktreeBranch && (
-                <div className="task-item-top">
+                <div className="task-item-top" style={{ flexWrap: "wrap", gap: 6 }}>
                   <span className="badge badge-violet">
                     <Icon name="branch" size={11} />
                     {t.worktreeBranch}
                   </span>
                   {t.status !== "running" && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => handleCleanupWorktree(t.id)}
-                    >
-                      清理分支目录
-                    </button>
+                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                      {t.worktreePath && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onInspectDiff(t.id)}
+                        >
+                          查看 Diff
+                        </button>
+                      )}
+                      {t.worktreePath && !t.mergedAt && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={async () => {
+                            await onMergeWorktree(t.id);
+                            loadTasks();
+                          }}
+                        >
+                          合并到主目录
+                        </button>
+                      )}
+                      {t.mergedAt && onRollbackMerge && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={async () => {
+                            await onRollbackMerge(t.id);
+                            loadTasks();
+                          }}
+                        >
+                          撤销合并
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => handleCleanupWorktree(t.id)}
+                      >
+                        清理分支
+                      </button>
+                    </div>
                   )}
                 </div>
               )}
@@ -240,12 +312,58 @@ export function FilesLogsTab({
             <Icon name="folder" size={16} />
             工作区文件 {subPath ? `/${subPath}` : "/"}
           </h3>
-          {subPath && (
-            <button type="button" className="btn btn-sm" onClick={goUp}>
-              返回上级
-            </button>
-          )}
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {subPath && (
+              <button type="button" className="btn btn-sm" onClick={goUp}>
+                返回上级
+              </button>
+            )}
+            {subPath === "" &&
+              files.some((f) => isClutterEntry(f.name)) && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowClutter((v) => !v)}
+                  title="切换是否显示 .xxx 隐藏工具目录与临时缓存目录"
+                >
+                  {showClutter
+                    ? "隐藏缓存/配置项"
+                    : `显示隐藏项 (${files.filter((f) => isClutterEntry(f.name)).length})`}
+                </button>
+              )}
+            {typeof window !== "undefined" &&
+              window.agentOfficeDesktop?.isDesktop && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    void window.agentOfficeDesktop?.openPath(room.folderPath)
+                  }
+                >
+                  打开本地目录
+                </button>
+              )}
+          </div>
         </div>
+
+        <div className="workspace-path-banner">
+          <span className="muted">本地路径：</span>
+          <code title={room.folderPath}>{room.folderPath}</code>
+          <button
+            type="button"
+            className="btn-link-mini"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(room.folderPath)
+                .catch(() => {});
+              setCopiedPath(true);
+              setTimeout(() => setCopiedPath(false), 1500);
+            }}
+          >
+            {copiedPath ? "已复制" : "复制"}
+          </button>
+        </div>
+
         {error && (
           <p className="form-error" role="alert">
             {error}
@@ -253,7 +371,11 @@ export function FilesLogsTab({
         )}
         <div className="file-browser-box">
           {files.length === 0 && <span className="muted">当前目录为空</span>}
-          {files.map((f) => {
+          {files
+            .filter((f) =>
+              subPath === "" && !showClutter ? !isClutterEntry(f.name) : true,
+            )
+            .map((f) => {
             const content = (
               <>
                 <Icon name={f.type === "dir" ? "folder" : "file"} size={14} />
@@ -270,9 +392,15 @@ export function FilesLogsTab({
                 {content}
               </button>
             ) : (
-              <div key={f.path} className="file-entry-row">
+              <button
+                key={f.path}
+                type="button"
+                className="file-entry-row is-file"
+                onClick={() => onOpenFilePreview(f.path)}
+                title={`点击预览 ${f.path}`}
+              >
                 {content}
-              </div>
+              </button>
             );
           })}
         </div>
@@ -288,15 +416,20 @@ export function FilesLogsTab({
         </div>
         <div className="task-list" style={{ maxHeight: 130 }}>
           {roomEvents.length === 0 && <p className="muted">暂无动态</p>}
-          {roomEvents.map((ev) => (
-            <div key={ev.id} className="task-item-card">
-              <div className="task-item-top">
-                <span className="badge badge-neutral">{ev.provider}</span>
-                <small className="muted">{ev.status}</small>
+          {roomEvents.map((ev) => {
+            const actor = room.agents.find((a) => a.id === ev.agentId);
+            return (
+              <div key={ev.id} className="task-item-card">
+                <div className="task-item-top">
+                  <strong>{actor?.name ?? ev.provider}</strong>
+                  <small className="muted">
+                    {STATUS_LABELS[ev.status] ?? ev.status}
+                  </small>
+                </div>
+                <div className="task-prompt-line">{ev.bubbleText ?? ""}</div>
               </div>
-              <div className="task-prompt-line">{ev.bubbleText ?? ""}</div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -316,6 +449,22 @@ export function FilesLogsTab({
               移除楼层
             </button>
           </div>
+          <label className="field-label">
+            在线预览网址（可选）
+            <input
+              className="field-input"
+              placeholder="例如 http://127.0.0.1:3002/zh"
+              value={previewUrlDraft}
+              onChange={(e) => setPreviewUrlDraft(e.target.value)}
+              onBlur={() => {
+                if ((room.previewUrl ?? "") !== previewUrlDraft.trim()) {
+                  void api
+                    .updateRoom(room.id, { previewUrl: previewUrlDraft.trim() })
+                    .then(onRefreshRoom);
+                }
+              }}
+            />
+          </label>
           <label className="field-label">
             主题
             <select

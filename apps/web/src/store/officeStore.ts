@@ -1,12 +1,24 @@
 import { create } from 'zustand';
-import type { AgentRuntimeState, OfficeEvent, RoomConfig } from '@agent-office/shared';
+import type {
+  OfficeSnapshot,
+  AgentRuntimeState,
+  CliProvider,
+  OfficeEvent,
+  ProviderAvailability,
+  RoomConfig,
+} from '@agent-office/shared';
 
 interface OfficeStore {
+  applySnapshot: (snapshot: OfficeSnapshot) => void;
   rooms: RoomConfig[];
   selectedRoomId: string | null;
   selectedAgentId: string | null;
   agentStates: Record<string, AgentRuntimeState>;
   recentEvents: OfficeEvent[];
+  providerCatalog: Partial<Record<CliProvider, ProviderAvailability>>;
+  setProviderCatalog: (
+    catalog: Partial<Record<CliProvider, ProviderAvailability>>,
+  ) => void;
   setRooms: (rooms: RoomConfig[]) => void;
   upsertRoom: (room: RoomConfig) => void;
   removeRoomLocal: (roomId: string) => void;
@@ -15,12 +27,23 @@ interface OfficeStore {
   pushEvent: (event: OfficeEvent) => void;
 }
 
+/**
+ * Global client-side reactive store (Zustand) holding registered workspace rooms,
+ * active room/member selection, per-agent live runtime statuses, and recent WebSocket events.
+ */
 export const useOfficeStore = create<OfficeStore>((set) => ({
+  applySnapshot: (snapshot) => set(state => ({
+    rooms: snapshot.rooms, agentStates: snapshot.agentStates,
+    selectedRoomId: snapshot.rooms.some(r => r.id === state.selectedRoomId) ? state.selectedRoomId : snapshot.rooms[0]?.id ?? null,
+    selectedAgentId: snapshot.rooms.some(r => r.id === state.selectedRoomId && r.agents.some(a => a.id === state.selectedAgentId)) ? state.selectedAgentId : null,
+  })),
   rooms: [],
   selectedRoomId: null,
   selectedAgentId: null,
   agentStates: {},
   recentEvents: [],
+  providerCatalog: {},
+  setProviderCatalog: (providerCatalog) => set({ providerCatalog }),
   setRooms: (rooms) =>
     set((state) => {
       const stillExists = rooms.some((r) => r.id === state.selectedRoomId);
@@ -58,6 +81,20 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
   pushEvent: (event) =>
     set((state) => {
       const key = `${event.roomId}:${event.agentId}`;
+      const head = state.recentEvents[0];
+      // Coalesce consecutive identical status + bubble frames to prevent timeline spam
+      const isDuplicateHead =
+        head &&
+        head.roomId === event.roomId &&
+        head.agentId === event.agentId &&
+        head.taskId === event.taskId &&
+        head.status === event.status &&
+        (head.bubbleText ?? '') === (event.bubbleText ?? '');
+
+      const nextRecent = isDuplicateHead
+        ? [event, ...state.recentEvents.slice(1)]
+        : [event, ...state.recentEvents].slice(0, 80);
+
       return {
         agentStates: {
           ...state.agentStates,
@@ -72,7 +109,7 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
             lastUpdated: event.timestamp,
           },
         },
-        recentEvents: [event, ...state.recentEvents].slice(0, 80),
+        recentEvents: nextRecent,
       };
     }),
 }));

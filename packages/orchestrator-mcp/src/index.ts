@@ -7,17 +7,33 @@ const SERVER_URL =
   process.env.AGENT_OFFICE_SERVER_URL ?? 'http://127.0.0.1:3001';
 const ROOM_ID = process.env.AGENT_OFFICE_ROOM_ID ?? '';
 const AGENT_ROLE = process.env.AGENT_OFFICE_ROLE ?? 'lead';
+const DEFAULT_AGENT_ID = process.env.AGENT_OFFICE_AGENT_ID ?? 'lead';
 const CURRENT_TASK_ID = process.env.AGENT_OFFICE_TASK_ID ?? undefined;
 
 const server = new McpServer({
   name: 'agent-office-orchestrator',
-  version: '0.2.0',
+  version: '0.3.0',
 });
+
+const READ_ONLY_LOCAL_TOOL = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const SAFE_ORCHESTRATOR_WRITE_TOOL = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
 
 server.tool(
   'list_room_agents',
   'List all agents in the current workspace room along with their responsibilities, CLI providers, and active task states.',
   {},
+  READ_ONLY_LOCAL_TOOL,
   async () => {
     const [roomRes, tasksRes] = await Promise.all([
       fetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}`),
@@ -80,6 +96,7 @@ server.tool(
         'Automatically wake the Lead Agent with an Inline Summary callback once this background worker completes (default: false)',
       ),
   },
+  SAFE_ORCHESTRATOR_WRITE_TOOL,
   async ({
     agentId,
     instruction,
@@ -149,6 +166,7 @@ server.tool(
       .optional()
       .describe('Task ID returned by delegate_task (omit to list recent tasks)'),
   },
+  READ_ONLY_LOCAL_TOOL,
   async ({ taskId }) => {
     const url = taskId
       ? `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks/${encodeURIComponent(taskId)}`
@@ -180,6 +198,7 @@ server.tool(
       .optional()
       .describe('Optional case-insensitive keyword filter to locate specific errors or outputs'),
   },
+  READ_ONLY_LOCAL_TOOL,
   async ({ taskId, offsetLines, limitLines, grep }) => {
     const qs = new URLSearchParams();
     if (offsetLines !== undefined) qs.set('offset', String(offsetLines));
@@ -213,6 +232,7 @@ server.tool(
       .optional()
       .describe('Wait for human resolution before returning (default: true)'),
   },
+  SAFE_ORCHESTRATOR_WRITE_TOOL,
   async ({ question, agentId, wait = true }) => {
     const res = await fetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/approvals`,
@@ -226,6 +246,150 @@ server.tool(
           wait,
         }),
       },
+    );
+    const data = await res.json();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+      isError: !res.ok,
+    };
+  },
+);
+
+server.tool(
+  'read_memory',
+  'Read workspace shared memory (shared.md) and your own folder-stored long-term memory (memory.md, playbook.md).',
+  {
+    agentId: z
+      .string()
+      .optional()
+      .describe('Your agent ID (defaults to AGENT_OFFICE_AGENT_ID)'),
+  },
+  READ_ONLY_LOCAL_TOOL,
+  async ({ agentId }) => {
+    const targetId = agentId || DEFAULT_AGENT_ID;
+    const res = await fetch(
+      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory`,
+    );
+    const data = await res.json();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+      isError: !res.ok,
+    };
+  },
+);
+
+server.tool(
+  'record_memory',
+  'Persist a newly discovered project architecture fact, baseline metric, user preference, or pitfall lesson directly into your folder memory (.agent-office/agents/<agentId>/memory.md) or workspace shared memory (.agent-office/memory/shared.md).',
+  {
+    content: z
+      .string()
+      .describe('Concise, reusable fact, baseline, or pitfall lesson to remember across future tasks'),
+    scope: z
+      .enum(['self', 'shared'])
+      .optional()
+      .describe("'self' writes to your personal memory.md; 'shared' writes to workspace shared.md (default: 'self')"),
+    kind: z
+      .enum(['insight', 'pitfall', 'feedback'])
+      .optional()
+      .describe('Type of memory entry (default: insight)'),
+    section: z
+      .string()
+      .optional()
+      .describe('Optional markdown heading to file under'),
+    agentId: z
+      .string()
+      .optional()
+      .describe('Your agent ID (defaults to AGENT_OFFICE_AGENT_ID)'),
+  },
+  SAFE_ORCHESTRATOR_WRITE_TOOL,
+  async ({ content, scope = 'self', kind = 'insight', section, agentId }) => {
+    const targetId = agentId || DEFAULT_AGENT_ID;
+    const res = await fetch(
+      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/record`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope,
+          kind,
+          section,
+          content,
+          taskId: CURRENT_TASK_ID,
+        }),
+      },
+    );
+    const data = await res.json();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+      isError: !res.ok,
+    };
+  },
+);
+
+server.tool(
+  'evolve_playbook',
+  'Self-optimize your execution workflow by appending an improved SOP rule or verification check into your personal playbook (.agent-office/agents/<agentId>/playbook.md).',
+  {
+    rule: z
+      .string()
+      .describe('Actionable workflow rule or verification step to follow on future tasks'),
+    reason: z
+      .string()
+      .optional()
+      .describe('Why this rule improves accuracy, speed, or avoids a mistake'),
+    agentId: z
+      .string()
+      .optional()
+      .describe('Your agent ID (defaults to AGENT_OFFICE_AGENT_ID)'),
+  },
+  SAFE_ORCHESTRATOR_WRITE_TOOL,
+  async ({ rule, reason, agentId }) => {
+    const targetId = agentId || DEFAULT_AGENT_ID;
+    const res = await fetch(
+      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/playbook`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rule,
+          reason,
+          taskId: CURRENT_TASK_ID,
+        }),
+      },
+    );
+    const data = await res.json();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+      isError: !res.ok,
+    };
+  },
+);
+
+server.tool(
+  'recall_lessons',
+  'Search structured historical lessons (lessons.jsonl) distilled from prior runs across yourself or the entire studio team.',
+  {
+    keyword: z
+      .string()
+      .optional()
+      .describe('Optional keyword filter'),
+    allAgents: z
+      .boolean()
+      .optional()
+      .describe('Search across all agents in this room (default: false)'),
+    limit: z.number().int().min(1).max(50).optional(),
+    agentId: z.string().optional(),
+  },
+  READ_ONLY_LOCAL_TOOL,
+  async ({ keyword, allAgents = false, limit = 15, agentId }) => {
+    const targetId = agentId || DEFAULT_AGENT_ID;
+    const qs = new URLSearchParams();
+    if (keyword) qs.set('keyword', keyword);
+    if (allAgents) qs.set('all', 'true');
+    if (limit) qs.set('limit', String(limit));
+    const res = await fetch(
+      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/lessons?${qs.toString()}`,
     );
     const data = await res.json();
     return {

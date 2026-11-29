@@ -34,6 +34,8 @@ export interface TaskRecord {
   worktreeBranch?: string;
   /** CLI session/thread ID for Pass-Through fast-path continuity */
   sessionId?: string;
+  /** Timestamp if isolated worktree changes were merged back into room folder */
+  mergedAt?: string;
   error?: string;
   heartbeatAt: string;
   createdAt: string;
@@ -63,6 +65,31 @@ export interface TaskLogRecallResult {
   offsetLines: number;
   limitLines: number;
   lines: string[];
+}
+
+/** Single tool/command action step reconstructed from a task's NDJSON stream log. */
+export interface TaskDetailStep {
+  id: string;
+  kind: 'command' | 'mcp';
+  title: string;
+  status?: string;
+}
+
+/** Rich, un-truncated task report returned for the double-click Task Detail Modal. */
+export interface TaskDetailResponse {
+  task: TaskRecord;
+  /** Complete un-truncated assistant report / output (falls back to task.summary) */
+  fullResponse: string;
+  /** All assistant text messages emitted during the run */
+  messages: string[];
+  /** Executed shell commands and MCP tool invocations */
+  steps: TaskDetailStep[];
+  /** Optional token usage reported at turn completion */
+  usage?: {
+    inputTokens?: number;
+    cachedInputTokens?: number;
+    outputTokens?: number;
+  };
 }
 
 export interface DispatchTaskRequest {
@@ -98,6 +125,10 @@ export interface RunTaskRequest {
   sessionId?: string;
   /** Recent inline context summary when continuing a thread without native CLI resume */
   priorSummary?: string;
+  /** Pre-assembled workspace + per-agent long-term memory & playbook context */
+  memoryContext?: string;
+  /** Pre-assembled bound SKILL.md paths & instructions for this agent */
+  skillContext?: string;
 }
 
 export interface RunTaskResult {
@@ -116,9 +147,21 @@ export type OfficeEventListener = (event: OfficeEvent) => void;
 
 export type HeartbeatListener = (chunk: string, stream: 'stdout' | 'stderr') => void;
 
+export interface ProviderModelOption {
+  id: string;
+  label: string;
+}
+
+export interface ProviderAvailability {
+  available: boolean;
+  version?: string;
+  defaultModel?: string;
+  models?: ProviderModelOption[];
+}
+
 export interface CliRuntimeAdapter {
   readonly provider: CliProvider;
-  checkAvailable(): Promise<{ available: boolean; version?: string }>;
+  checkAvailable(): Promise<ProviderAvailability>;
   runTask(
     request: RunTaskRequest,
     onEvent: OfficeEventListener,

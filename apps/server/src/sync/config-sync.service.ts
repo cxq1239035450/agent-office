@@ -1,48 +1,70 @@
 import { Injectable } from '@nestjs/common';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { McpServerConfig, RoomConfig } from '@agent-office/shared';
+import {
+  atomicWriteFile,
+  backupOriginalFileOnce,
+  mergeManagedMcpConfigJson,
+  upsertManagedMarkdownBlock,
+  upsertManagedTomlBlock,
+  withFileLock,
+} from '../common/fs-safety';
 
 const ORCHESTRATOR_SERVER_NAME = 'agent-office-orchestrator';
+const ORCHESTRATOR_AUTO_APPROVED_TOOLS = [
+  'list_room_agents',
+  'delegate_task',
+  'check_task_status',
+  'recall_task_log',
+  'ask_user',
+  'read_memory',
+  'record_memory',
+  'evolve_playbook',
+  'recall_lessons',
+] as const;
 
 /**
- * Compiles the canonical `.agent-office/room.json` configuration into
- * provider-specific files understood by Antigravity CLI (.agents/)
- * and Codex CLI (AGENTS.md / .codex/config.toml), including automatic
- * injection of the built-in Super-Agent Orchestrator MCP server.
+ * Non-destructively syncs `.agent-office/room.json` into provider-specific
+ * managed sections inside `.agents/mcp_config.json`, `AGENTS.md`, and `.codex/config.toml`,
+ * preserving pre-existing project rules and user configurations (with first-touch backup).
  */
 @Injectable()
 export class ConfigSyncService {
-  private readonly orchestratorEntryScript = resolve(
-    __dirname,
-    '..',
-    '..',
-    '..',
-    '..',
-    'packages',
-    'orchestrator-mcp',
-    'dist',
-    'index.js',
-  );
+  private readonly orchestratorEntryScript =
+    process.env.AGENT_OFFICE_ORCHESTRATOR_SCRIPT ??
+    resolve(
+      __dirname,
+      '..',
+      '..',
+      '..',
+      '..',
+      'packages',
+      'orchestrator-mcp',
+      'dist',
+      'index.js',
+    );
 
   async syncRoom(room: RoomConfig): Promise<void> {
-    await this.syncRoomToDir(room, room.folderPath, false);
+    await this.syncRoomToDir(room, room.folderPath, false, room.leadAgentId);
   }
 
   async syncRoomToDir(
     room: RoomConfig,
     targetDir: string,
     isWorkerWorktree = targetDir !== room.folderPath,
+    agentId?: string,
   ): Promise<void> {
     await Promise.all([
-      this.syncAntigravityConfig(room, targetDir, isWorkerWorktree),
-      this.syncCodexConfig(room, targetDir, isWorkerWorktree),
+      this.syncAntigravityConfig(room, targetDir, isWorkerWorktree, agentId),
+      this.syncCodexConfig(room, targetDir, isWorkerWorktree, agentId),
     ]);
   }
 
   private buildEffectiveMcpServers(
     room: RoomConfig,
     isWorkerWorktree: boolean,
+    agentId?: string,
   ): McpServerConfig[] {
     const serverUrl =
       process.env.AGENT_OFFICE_SERVER_URL ??
@@ -57,6 +79,11 @@ export class ConfigSyncService {
         AGENT_OFFICE_SERVER_URL: serverUrl,
         AGENT_OFFICE_ROOM_ID: room.id,
         AGENT_OFFICE_ROLE: isWorkerWorktree ? 'worker' : 'lead',
+        AGENT_OFFICE_AGENT_ID: agentId ?? room.leadAgentId,
+        ...(process.versions.electron ||
+        process.env.AGENT_OFFICE_ELECTRON_HOST === '1'
+          ? { ELECTRON_RUN_AS_NODE: '1' }
+          : {}),
       },
       enabled: true,
     };
@@ -71,76 +98,110 @@ export class ConfigSyncService {
     room: RoomConfig,
     targetDir: string,
     isWorkerWorktree: boolean,
+    agentId?: string,
   ): Promise<void> {
     const agentsDir = join(targetDir, '.agents');
+    const mcpFile = join(agentsDir, 'mcp_config.json');
     await mkdir(agentsDir, { recursive: true });
 
-    const mcpServers: Record<string, unknown> = {};
-    for (const srv of this.buildEffectiveMcpServers(room, isWorkerWorktree)) {
-      mcpServers[srv.name] =
+    const managedServers: Record<string, unknown> = {};
+    for (const srv of this.buildEffectiveMcpServers(
+      room,
+      isWorkerWorktree,
+      agentId,
+    )) {
+      managedServers[srv.name] =
         srv.transport === 'stdio'
           ? { command: srv.command, args: srv.args ?? [], env: srv.env ?? {} }
           : { url: srv.url };
     }
 
-    await writeFile(
-      join(agentsDir, 'mcp_config.json'),
-      JSON.stringify({ mcpServers }, null, 2),
-      'utf-8',
-    );
+    await withFileLock(mcpFile, async () => {
+      if (!isWorkerWorktree) {
+        await backupOriginalFileOnce(
+          room.folderPath,
+          mcpFile,
+          '_agentOfficeManaged',
+        );
+      }
+      const existing = await readFile(mcpFile, 'utf-8').catch(() => '');
+      const merged = mergeManagedMcpConfigJson(existing, managedServers);
+      await atomicWriteFile(mcpFile, merged);
+    });
   }
 
   private async syncCodexConfig(
     room: RoomConfig,
     targetDir: string,
     isWorkerWorktree: boolean,
+    agentId?: string,
   ): Promise<void> {
     const lead = room.agents.find((a) => a.id === room.leadAgentId);
     const workers = room.agents.filter((a) => a.id !== room.leadAgentId);
     const enabledSkills = room.skills.filter((s) => s.enabled);
 
-    const agentsMd = [
-      `# ${room.name}`,
+    const managedAgentsMdBody = [
+      `## Agent Office Workspace: ${room.name}`,
       '',
       room.description || 'Managed by Agent Office (Super-Agent Architecture).',
+      ...(room.previewUrl
+        ? ['', `- **Live Preview URL**: ${room.previewUrl}`]
+        : []),
       '',
-      '## Super-Agent Collaboration Protocol',
+      '### Super-Agent Collaboration & Self-Optimization Protocol',
       '- **Thin Router (Lead Agent)**: 负责全局意图拆解、权限边界（Mandate）设定与验收汇总；通过 `delegate_task` 异步并行派发子任务（默认非阻塞返回 `taskId`），禁止单线程阻塞包揽所有重活。',
       '- **Inline & Spill Context**: 子任务完成后通过 `check_task_status` 获取精简 Inline 摘要；仅在需要排查细节时调用 `recall_task_log` 按行或关键词召回 `.agent-office/runs/<taskId>.log`。',
-      '- **Mandate & Human Approval**: 遇到高危变更或模糊决策，调用 `ask_user` 在 2D 办公楼发起人工确认气泡。',
+      '- **Folder Long-Term Memory & Self-Optimization**: 工作室公共记忆存放在 `.agent-office/memory/shared.md`，每位员工的专属长期记忆与进化 SOP 存放在 `.agent-office/agents/<agentId>/{playbook.md,memory.md,lessons.jsonl}`。执行过程中探明新路径、踩坑结论或流程改进项时，调用 `record_memory` / `evolve_playbook` 持久化沉淀。',
+      '- **Mandate & Human Approval**: 遇到高危变更或模糊决策，调用 `ask_user` 在办公区发起人工确认气泡。',
       '',
-      '## Lead Agent (Router)',
+      '### Lead Agent (Router)',
       lead
-        ? `- **${lead.name}** (\`${lead.id}\`, ${lead.title}): ${lead.instructions}`
+        ? `- **${lead.name}** (\`${lead.id}\`, ${lead.provider}${lead.model ? `/${lead.model}` : ''}, ${lead.title}): ${lead.instructions}`
         : '- None',
       '',
-      '## Worker Agents (Isolated Pool)',
+      '### Worker Agents (Isolated Pool)',
       ...(workers.length > 0
         ? workers.map(
             (w) =>
-              `- **${w.name}** (\`${w.id}\`, ${w.provider}): ${w.title} — ${w.instructions}` +
+              `- **${w.name}** (\`${w.id}\`, ${w.provider}${w.model ? `/${w.model}` : ''}): ${w.title} — ${w.instructions}` +
               (w.skills.length ? ` | Skills: ${w.skills.join(', ')}` : '') +
               (w.mcpServers.length ? ` | MCP: ${w.mcpServers.join(', ')}` : ''),
           )
         : ['- None']),
       '',
-      '## Active Skills',
+      '### Active Skills',
       ...(enabledSkills.length > 0
         ? enabledSkills.map((s) => `- \`${s.id}\`: ${s.path}`)
         : ['- None']),
-      '',
     ].join('\n');
 
-    await writeFile(join(targetDir, 'AGENTS.md'), agentsMd, 'utf-8');
+    // Write Agent Office's generated roster manifest inside `.agent-office/AGENTS.md`
+    // so we NEVER modify or dirty a project's Git-tracked root `AGENTS.md`.
+    const metaDir = join(targetDir, '.agent-office');
+    await mkdir(metaDir, { recursive: true });
+    const agentsMdPath = join(metaDir, 'AGENTS.md');
+    await withFileLock(agentsMdPath, async () => {
+      const existingMd = await readFile(agentsMdPath, 'utf-8').catch(() => '');
+      const updatedMd = upsertManagedMarkdownBlock(
+        existingMd,
+        managedAgentsMdBody,
+        'agent-office',
+      );
+      await atomicWriteFile(agentsMdPath, updatedMd);
+    });
 
     const codexDir = join(targetDir, '.codex');
+    const tomlPath = join(codexDir, 'config.toml');
     await mkdir(codexDir, { recursive: true });
-    const tomlLines: string[] = [
-      '# Auto-generated by Agent Office ConfigSyncService',
-      '',
-    ];
 
-    for (const srv of this.buildEffectiveMcpServers(room, isWorkerWorktree)) {
+    const tomlLines: string[] = [
+      '# Managed by Agent Office ConfigSyncService (do not edit inside markers)',
+    ];
+    for (const srv of this.buildEffectiveMcpServers(
+      room,
+      isWorkerWorktree,
+      agentId,
+    )) {
       const sectionKey = srv.name.replace(/[^a-zA-Z0-9_-]/g, '_');
       tomlLines.push(`[mcp_servers.${sectionKey}]`);
       if (srv.transport === 'stdio' && srv.command) {
@@ -154,12 +215,33 @@ export class ConfigSyncService {
             tomlLines.push(`${k} = ${JSON.stringify(v)}`);
           }
         }
+        if (srv.name === ORCHESTRATOR_SERVER_NAME) {
+          for (const toolName of ORCHESTRATOR_AUTO_APPROVED_TOOLS) {
+            tomlLines.push(`[mcp_servers.${sectionKey}.tools.${toolName}]`);
+            tomlLines.push(`approval_mode = "approve"`);
+          }
+        }
       } else if (srv.url) {
         tomlLines.push(`url = ${JSON.stringify(srv.url)}`);
       }
       tomlLines.push('');
     }
 
-    await writeFile(join(codexDir, 'config.toml'), tomlLines.join('\n'), 'utf-8');
+    await withFileLock(tomlPath, async () => {
+      if (!isWorkerWorktree) {
+        await backupOriginalFileOnce(
+          room.folderPath,
+          tomlPath,
+          '# BEGIN:agent-office-mcp',
+        );
+      }
+      const existingToml = await readFile(tomlPath, 'utf-8').catch(() => '');
+      const updatedToml = upsertManagedTomlBlock(
+        existingToml,
+        tomlLines.join('\n'),
+        'agent-office-mcp',
+      );
+      await atomicWriteFile(tomlPath, updatedToml);
+    });
   }
 }

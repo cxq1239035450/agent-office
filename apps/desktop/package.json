@@ -1,0 +1,87 @@
+{
+  "name": "@agent-office/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent Office Desktop App (Electron)",
+  "author": "Agent Office",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build-electron.mjs",
+    "bundle": "node scripts/prepare-bundle.mjs",
+    "start": "pnpm bundle && electron .",
+    "pack": "pnpm bundle && electron-builder --dir -c.win.signAndEditExecutable=true",
+    "dist": "pnpm bundle && electron-builder -c.win.signAndEditExecutable=true",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "node -e \"const fs=require('fs');['dist-electron','app-bundle','release'].forEach(d=>fs.rmSync(d,{recursive:true,force:true}))\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "electron": "45.4.1",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.2",
+    "typescript": "^5.8.2"
+  },
+  "build": {
+    "appId": "com.agentoffice.desktop",
+    "productName": "Agent Office",
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "dist-electron/**/*",
+      "resources/icon.png",
+      "resources/icon.ico",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "app-bundle",
+        "to": "app-bundle",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "resources/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Agent Office"
+    },
+    "mac": {
+      "icon": "resources/icon.png",
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg"
+      ]
+    },
+    "linux": {
+      "icon": "resources/icon.png",
+      "category": "Development",
+      "target": [
+        "AppImage"
+      ]
+    }
+  }
+}

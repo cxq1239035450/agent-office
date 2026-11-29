@@ -1,116 +1,282 @@
 # Agent Office
 
-一个基于 **2D 办公场景** 的多文件夹、多 Agent 协同工作台，原生接入 **Antigravity CLI (`agy`)** 与 **Codex CLI (`codex`)**。
+一个采用 **Minimalist Linear × 2.5D 等轴测办公场景** 的多项目、多 Agent 协同研发与运营工作台，原生支持 **Codex CLI (`codex`)** 与 **Antigravity CLI (`agy`)** 双引擎混编调度，并提供 Web 端与 **Electron 桌面端** 双形态运行。
 
-核心隐喻：**1 个本地文件夹 = 1 个独立办公室房间 = 1 层楼**，每个房间拥有 1 名主 Agent（主管）和多名子 Agent（专员），各自可独立配置职责、分配 Skill、接入 MCP，并通过 2D 办公场景实时呈现工作状态。
-
----
-
-## 核心特性设计
-
-- **多文件夹即多房间（Folder-as-Config）**：每个工作区文件夹下自动维护 `.agent-office/room.json`，配置随目录走、可迁移、可 Git 管理。
-- **双 CLI 引擎统一适配**：
-  - **Antigravity CLI (`agy`)**：通过 `agy --add-dir <dir> --output-format stream-json -p` 执行并实时消费 NDJSON 事件流，自动同步 `.agents/mcp_config.json`。
-  - **Codex CLI (`codex`)**：通过 `codex exec --json`（后续平滑升级至 `codex app-server` JSON-RPC 2.0 持久会话）执行，自动同步 `AGENTS.md` / `.codex/`。
-- **跨 CLI 主从协作（Super-Agent Orchestrator MCP）**：内置 `@agent-office/orchestrator-mcp` 并由 `ConfigSyncService` 自动注入，支持 **Thin Router（轻量主管）+ Isolated Workers（隔离专员）** 双层拓扑：
-  - `delegate_task`：默认**非阻塞异步派发**（携带不可变 `Mandate` 边界约束），立即返回 `taskId` 支持多专员并行；
-  - `check_task_status` & `recall_task_log`：**Inline & Spill + Chain of Recall** 上下文机制，完整执行流溢写至 `.agent-office/runs/<taskId>.log`，主管仅消费精简摘要并按需检索日志行；
-  - `ask_user`：在 2D 办公楼发起真实人工审批流（暂停 Watchdog 超时计时，等待前端放行/驳回）。
-- **Git Worktree 并发物理隔离**：专员并发执行任务时自动分配独立 `.agent-office/worktrees/<agent>-<task>` 分支工作区（非 Git 目录自动平滑降级），根除同目录写冲突。
-- **订阅直通（Subscription Pass-Through）**：点击 2D 楼层中的专员可直接绕过主管下达追问指令，自动续接该专员持久会话（`sessionId`）与活跃 Worktree。
-- **SQLite 计算状态分离与 Watchdog 守护**：基于 Node 22 内置 `node:sqlite` 持久化房间注册表、任务队列、会话句柄与审批单，配合 `WatchdogService` 巡检子进程心跳并自动拦截静默死锁。
-- **实时 2D 办公表现层**：后端通过 WebSocket (`/ws/office`) 广播标准化 `OfficeEvent`，前端主界面基于 **React + Zustand + CSS** 渲染纵向办公楼、职业人物与状态气泡；旧 Phaser 场景保留在源码中。
+核心隐喻：**1 个本地项目文件夹 = 1 层独立办公区（工作室）**。每层楼配备 **1 名统筹主管（Thin Router）** 与 **多名专业专员（Isolated Workers）**，各自拥有独立的模型配置、专业 Skills、文件夹级长期记忆（`memory.md`）与自我进化执行准则（`playbook.md`）。
 
 ---
 
-## 技术栈
+## 核心特性
 
-| 层级 | 技术选型 |
-| :--- | :--- |
-| Monorepo | `pnpm workspace` + TypeScript 5 |
-| 共享协议 | `@agent-office/shared`（房间配置、CLI Adapter 接口、2D 事件协议） |
-| 编排 MCP | `@agent-office/orchestrator-mcp`（`@modelcontextprotocol/sdk` + `zod`） |
-| 后端服务 | `@agent-office/server`（NestJS 11 + `@nestjs/platform-ws` + Node.js 22） |
-| 前端 & 2D | `@agent-office/web`（React 19 + Vite 6 + Zustand + Phaser 3） |
+- **2.5D 等轴测大楼与工位直觉交互**
+  - **办公区视图**：9 工位开放式玻璃办公区，**单击工位人物/铭牌**切换对话对象（主管统筹拆单 / 专员 `Pass-Through` 直通续聊），**双击人物/铭牌**打开四合一「成员工作台」（基础与模型、Skills & MCP、长期记忆、进化 SOP），**悬停点击空办公桌**直接入座新专员；专员执行任务时自动亮起**主管→专员动态派单连线、绿色工位光圈与实时步骤铭牌**。
+  - **大楼总览视图**：多层立体剖面办公楼，实时展示各楼层成员状态；在总览视图发送目标将自动**向所有楼层主管并行广播**。
+- **双 CLI 引擎与员工级模型精准指定**
+  - 动态探测本机 `codex`（读取 `~/.codex/models_cache.json` 与 `config.toml`）与 `agy`（解析 `agy models`）可用模型列表，支持为每位员工单独指定引擎及具体模型（如 `gpt-6.2-astra`、`gpt-6.1-terra`、`gemini-4-carbon-high` 等），并以 `shell: false` 无 Shell 方式安全调用。
+- **Super-Agent 主从异步编排（内置 Orchestrator MCP）**
+  - 自动注入 `@agent-office/orchestrator-mcp`，主管通过 `delegate_task` 携带授权边界（`Mandate`）非阻塞并行派单；通过 `check_task_status` 与 `recall_task_log`（**Inline & Spill** 流式日志溢写与按行召回）轻量验收；遇到高风险操作调用 `ask_user` 弹出人工审批卡片（自动暂停 Watchdog 超时计时）。
+- **文件夹级长期记忆与执行流程自优化**
+  - 长期记忆以纯 UTF-8 Markdown 直接存储在被管理项目的 `.agent-office/` 目录下（公共记忆 `memory/shared.md` + 每位员工专属目录 `agents/<agentId>/{memory.md,playbook.md,lessons.jsonl}`）。
+  - **四步自进化飞轮**：任务前自动按预算注入长期记忆与挂载的 `SKILL.md` 路径 → 执行中通过 MCP 工具 `record_memory` / `evolve_playbook` 主动沉淀架构事实与改进 SOP → 任务后自动提取尾块标记并将报错/审批驳回原因归档为「避坑铁律」→ 超出容量阈值时自动压缩去重，完整流水保留于 `lessons.jsonl`。
+- **Git Worktree 并发隔离、三方合并与一键回滚**
+  - 专员在 Git 仓库内执行修改时自动分配独立 `.agent-office/worktrees/<agent>-<task>` 分支，基于 `baseCommit + -z` 精确识别已提交（committed）、未跟踪及中文路径变更。
+  - 右侧任务面板支持一键 **「查看 Diff」** 与 **「合并到主目录」**（自动执行 `git merge-file` 三方合并与冲突拦截保护，合并前自动备份快照并支持一键 **「撤销合并」**，方便本地预览站点实时热更新）。
+- **无损受管配置同步与多重安全边界**
+  - 绝不触碰或污染被管理项目根目录原有的 `AGENTS.md`（团队清单仅保存在 `.agent-office/AGENTS.md`），并使用受管区块（`# BEGIN:agent-office-mcp` 及 `_agentOfficeManaged` JSON 合并）增量更新 `.codex/config.toml` 与 `.agents/mcp_config.json`。
+  - 内置 `realpath + path.relative` 防目录越界、文件并发原子写锁（`withFileLock` + `atomicWriteFile`）、单员工任务串行队列、Watchdog 无心跳死锁拦截、本机回环 CORS 限制以及 Electron `sandbox: true` 沙箱隔离。
 
 ---
 
-## 目录结构
+## 核心工作流程图
 
-```text
-agent-office/
-├── package.json
-├── pnpm-workspace.yaml
-├── tsconfig.base.json
-├── packages/
-│   ├── shared/                   # 共享 TypeScript 类型（Workspace / Agent / OfficeEvent）
-│   └── orchestrator-mcp/         # 内置 MCP Server（主从 Agent 跨 CLI 调度）
-└── apps/
-    ├── server/                   # NestJS 后端（房间管理、ConfigSyncer、CLI Adapters、WS 网关）
-    │   └── src/
-    │       ├── rooms/            # 多文件夹房间与 Agent 管理 API
-    │       ├── sync/             # 配置编译器（同步 .agents/ 与 AGENTS.md）
-    │       ├── runtime/          # AntigravityAdapter & CodexAdapter
-    │       └── gateway/          # WebSocket 实时事件广播
-    └── web/                      # React + Phaser 3 2D 办公场景前端
-        └── src/
-            ├── game/             # Phaser 3 2D 办公室场景（OfficeScene）
-            └── store/            # Zustand 状态管理
+### 1. 画布交互与多 Agent 调度全景图
+
+```mermaid
+flowchart TB
+  subgraph UI["前端 · 2.5D 办公区与大楼视图 (React + Zustand)"]
+    ClickAgent["单击在座人物：切换对话对象 (主管统筹 / 专员直通)"]
+    DblClickAgent["双击在座人物：四合一成员工作台 (模型 / Skills / 长期记忆 / SOP)"]
+    ClickEmpty["点击空办公桌：入座新专员"]
+    LiveCanvas["实时反馈：动态派单虚线 + 绿圈工位 + 底部并行胶囊 + 双击任务详情"]
+  end
+
+  subgraph Core["后端核心调度层 (NestJS + SQLite)"]
+    Scheduler["TaskScheduler：单员工 FIFO 同步占位 · 跨专员全并行"]
+    Worktree["WorktreeService：独立 Git Worktree 分支隔离"]
+    Context["MemoryService & ConfigSync：按预算注入记忆/Skills · 免审挂载 MCP"]
+    Approval["ApprovalService & Watchdog：人工审批暂停计时 · 无心跳死锁保护"]
+    Snapshot["SnapshotService & WS：实时事件广播 + revision 断线全量快照恢复"]
+  end
+
+  subgraph Runtime["双 CLI 执行池 + 内置 Orchestrator MCP"]
+    LeadCLI["统筹主管进程 (Codex CLI / Antigravity CLI)"]
+    McpBus["@agent-office/orchestrator-mcp (delegate_task / recall_task_log / ask_user / record_memory)"]
+    WorkerPool["并行专员进程池 (各自独立 Worktree + 独立模型)"]
+  end
+
+  subgraph Storage["项目本地目录 (.agent-office/)"]
+    MemFiles["长期记忆：memory/shared.md + agents/id/memory.md & playbook.md"]
+    SpillLogs["溢写日志与快照：runs/taskId.log + backups/merges/ (SHA-256 校验回滚)"]
+  end
+
+  ClickAgent -->|派发指令| Scheduler
+  DblClickAgent -->|读写配置与记忆| MemFiles
+  ClickEmpty -->|新增成员并同步受管配置| Context
+  Scheduler --> Worktree --> Context
+  Context --> LeadCLI
+  LeadCLI <-->|免审调用 MCP| McpBus
+  McpBus -->|异步拆单 delegate_task| Scheduler
+  Context --> WorkerPool
+  WorkerPool <-->|沉淀经验 / 发起审批| McpBus
+  McpBus --> Approval
+  WorkerPool -->|流式写入| SpillLogs
+  WorkerPool -->|经验归档| MemFiles
+  Worktree -->|三方合并 git merge-file / 安全回滚| SpillLogs
+  Approval --> Snapshot
+  Scheduler --> Snapshot
+  Snapshot -->|"WS 实时推送 + GET /api/snapshot"| LiveCanvas
 ```
+
+### 2. 主管异步拆单、专员隔离执行与记忆自进化时序图
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor User as 用户 (2.5D 办公区)
+  participant Web as 前端画布 / 任务面板
+  participant Server as Runtime & Snapshot 服务
+  participant Lead as 主管 Agent (Thin Router)
+  participant MCP as Orchestrator MCP
+  participant Worker as 专员 Agent (独立 Worktree)
+
+  User->>Web: 向主管发送目标指令
+  Web->>Server: POST /dispatch (routeMode="router", async=true)
+  Server->>Server: TaskScheduler 占位 + 注入 shared.md / playbook.md / SKILL.md
+  Server->>Lead: 启动 CLI 子进程 (免审挂载内置 MCP)
+  Server-->>Web: WS 推送主管状态 (思考分析中)
+
+  Lead->>MCP: 并行调用 delegate_task(agentId, mandate, wait=false, autoWakeLead=true)
+  MCP->>Server: 为各专员创建 delegated 任务 + 分配独立 Git Worktree
+  Server-->>Web: 即时广播专员接单 → 画布亮起「主管→专员」流动虚线与绿色工位光圈
+  Lead-->>Server: 主管首轮拆单回合快速结束 (释放上下文)
+
+  par 多位专员在不同 Worktree 并行执行
+    Server->>Worker: 启动专员 CLI 进程 (注入专属模型、Skills 与个人记忆)
+    Worker-->>Server: 流式输出写入 runs/{taskId}.log + 刷新心跳
+    Server-->>Web: 铭牌实时刷新动作 + 底部显示绿色并行专员胶囊
+    opt 遇到高危操作或边界确认
+      Worker->>MCP: ask_user(question)
+      MCP->>Server: ApprovalService 暂停 Watchdog 并广播待审批卡片
+      User->>Web: 点击批准 / 驳回 (附批注)
+      Web->>Server: POST /approvals/:id/resolve (驳回意见自动记入避坑记忆)
+      Server-->>Worker: 唤醒专员继续执行
+    end
+    opt 探明新架构路径或改进流程
+      Worker->>MCP: record_memory / evolve_playbook (原子锁写入本地 Markdown)
+    end
+    Worker-->>Server: 执行完毕，生成 Inline 摘要 + baseCommit 变更清单
+  end
+
+  Server->>Lead: 自动触发 [Worker 异步任务回执] 唤醒主管复核
+  opt 按需排查细节
+    Lead->>MCP: recall_task_log(taskId, grep/offset) 按行召回溢写日志
+  end
+  Lead-->>Server: 输出汇总验收报告并更新公共记忆 shared.md
+  Server-->>Web: 广播 revision 变更，同步最终报告 (双击任务可看 Markdown 详情)
+
+  opt 专员分支产生代码改动
+    User->>Web: 点击「查看 Diff」→「合并到主目录」
+    Web->>Server: WorktreeService 执行 git merge-file 三方合并并保存快照与 SHA-256
+    Note over Web,Server: 若后续需回退，点击「撤销合并」将校验目标文件 SHA-256 后安全还原
+  end
+```
+
+---
+
+## 技术栈与仓库结构
+
+| 子包 / 目录 | 包名 | 技术选型与核心职责 |
+| :--- | :--- | :--- |
+| `packages/shared` | `@agent-office/shared` | 跨端零依赖 TypeScript 契约（工作区、员工、任务、记忆、Diff、WebSocket 事件类型） |
+| `packages/orchestrator-mcp` | `@agent-office/orchestrator-mcp` | 内置 Stdio MCP 服务器（主从派单、日志召回、人工审批、长期记忆与 SOP 自进化工具） |
+| `apps/server` | `@agent-office/server` | NestJS 11 + `@nestjs/platform-ws` + Node 22 原生 `node:sqlite` 后端服务与 CLI 运行时 |
+| `apps/web` | `@agent-office/web` | React 19 + Vite 6 + Zustand 5 前端界面（2.5D 等轴测大楼/办公区、记忆与能力中心） |
+| `apps/desktop` | `@agent-office/desktop` | Electron 45 桌面端宿主（内嵌独立打包后端、原生文件夹选择、系统浏览器联动与安装包构建） |
+| `tests/` | — | 基于 Node 原生 `node:test` 的楼层模型、Super-Agent 编排、长期记忆及安全加固集成测试 |
+
+> 详细的目录规范、数据库表约定、前后端开发准则与新模块 Checklist 请参阅工程手册 **[agent.md](./agent.md)**。
 
 ---
 
 ## 快速开始
 
-### 1. 环境要求
+### 1. 环境准备
 
-- Node.js `>= 22`
-- pnpm `>= 10`
-- 已在本机安装并完成登录认证的 CLI（至少安装其一）：
-  - Antigravity CLI：`agy --version`
+- **Node.js**：`>= 22.6.0`（使用内置 `node:sqlite` 与 `--experimental-strip-types`）
+- **包管理器**：`pnpm >= 10`
+- **Git**：`>= 2.30`（用于专员 Git Worktree 分支隔离与三方合并）
+- **AI CLI 引擎**（至少安装并完成本机登录其一）：
   - Codex CLI：`codex --version`
+  - Antigravity CLI：`agy --version`
 
-### 2. 安装依赖与构建
+### 2. 安装与全量构建
 
 ```bash
 pnpm install
 pnpm build
 ```
 
-### 3. 启动开发环境
+### 3. Web 模式开发启动
 
 ```bash
-# 同时启动后端 (http://127.0.0.1:3001) 与前端 (http://localhost:5173)
+# 并行启动后端热重载 (http://127.0.0.1:3001) 与前端开发服 (http://127.0.0.1:5173)
 pnpm dev
 ```
 
-打开浏览器访问 `http://localhost:5173`，即可在右侧面板输入本地文件夹路径创建第一个工作区房间，并在左侧 2D 场景中查看房间与 Agent 状态。
+浏览器打开 `http://127.0.0.1:5173` 即可使用（为保障本机 CLI 安全，开发服务器默认仅绑定 `127.0.0.1` 本机回环网卡）。
 
-### 4. 基础 API 速览
+### 4. Electron 桌面端运行与打包
 
-- `GET /api/health` — 检查本机 `agy` / `codex` CLI 可用状态
-- `GET /api/rooms` — 获取所有已加载的文件夹房间
-- `POST /api/rooms` — 创建/初始化一个文件夹房间
-- `POST /api/rooms/:roomId/agents` — 在房间内新增子 Agent（可指定 `antigravity` 或 `codex`）
-- `POST /api/rooms/:roomId/agents/:agentId/run` — 触发指定 Agent 执行任务并向 2D 场景推送实时事件
-- `WS /ws/office` — 订阅全局 2D 办公室实时事件流
+```bash
+# 桌面端开发模式（联动本地前后端热更新并拉起 Electron 窗口）
+pnpm desktop:dev
+
+# 独立资源包构建并直接启动桌面端（不依赖外部 Vite 进程）
+pnpm desktop:start
+
+# 打包免安装解压目录版（输出至 apps/desktop/release/win-unpacked/Agent Office.exe）
+pnpm desktop:pack
+
+# 打包完整安装程序（输出至 apps/desktop/release/）
+pnpm desktop:dist
+```
 
 ---
 
-## 迭代路线图
+## 数据存储、目录协议与恢复指南
 
-- [x] **Phase 0**：Monorepo 工程骨架、共享协议、NestJS + Phaser 3 基础联通
-- [ ] **Phase 1**：完善房间持久化注册表（SQLite）、Skill 可视化管理、MCP 表单配置、子 Agent 增删改 UI
-- [ ] **Phase 2**：升级 Codex Adapter 至 `codex app-server` JSON-RPC 持久会话 + Antigravity Hooks 人工审批流
-- [ ] **Phase 3**：接入 Tiled Tilemap 与像素办公精灵动画（走路寻路、打字、翻书、连线派发任务）
-- [ ] **Phase 4**：Electron 桌面端打包（系统托盘、原生目录选择器、桌面审批通知）
+### 1. 应用运行态数据库（SQLite）
 
-## 暖色办公楼界面
+Agent Office 采用**计算与状态分离**设计：SQLite 仅保存房间路径注册表、任务队列记录、短期 CLI `session_id` 及审批单；服务重启时会自动将中断前未完结的 `running` / `queued` 任务标记为失败收尾。
 
-点击「新建工作区」输入本地文件夹路径即可增加一层楼，点击楼层或人物打开右侧管理面板。点击「设计预览」查看四层楼与全部 13 位人物，预览不会写入文件或执行任务。
+- **Web / 开发模式默认路径**：`<仓库根目录>/data/agent-office.sqlite`（可通过环境变量 `AGENT_OFFICE_DATA_DIR` 自定义目录）
+- **Electron 独立打包版路径**：`%APPDATA%\agent-office-desktop\data\agent-office.sqlite`（Windows）
 
-楼层按创建时间排序，修改房间不会改变顺序；移除后连续编号。当前为状态驱动的 CSS 动作，完整行走与寻路尚未接入。CLI 可用仅代表检测到程序，实际任务需要本机认证与配置。
+### 2. 被管理项目内的 `.agent-office/` 目录结构
 
-设计与素材说明见 [设计说明](docs/design/README.md)。
+每个接入的工作区文件夹内会自动维护以下结构：
 
-验证命令：`pnpm typecheck`、`pnpm build`；Node 22.6+ 运行 `node --experimental-strip-types --test tests/building.test.mjs`。
+```text
+<你的项目目录>/.agent-office/
+├── .gitignore                        # 自动忽略 runs/、worktrees/、backups/ 临时目录
+├── room.json                         # 工作室配置、员工职责、模型、绑定 Skills 与快捷指令（持久保留）
+├── memory/
+│   └── shared.md                     # 工作室公共长期记忆（架构路径、预览地址、全局红线）
+├── agents/
+│   └── <agentId>/
+│       ├── memory.md                 # 员工个人长期记忆（项目基线 + 避坑铁律）
+│       ├── playbook.md               # 员工自我进化的执行流程 SOP
+│       └── lessons.jsonl             # 历次任务沉淀的 JSONL 全量历史流水
+├── runs/                             # [临时] 单次任务流式溢写原始日志 (<taskId>.log)
+├── worktrees/                        # [临时] 专员并发执行的 Git Worktree 隔离目录
+└── backups/                          # [本地保护备份]
+    ├── original-configs/             # 首次注入受管区块前的原始 AGENTS.md / config.toml 备份
+    └── merges/<taskId>/              # 每次合并专员分支前的主目录原文件快照（供一键撤销回滚）
+```
+
+### 3. 备份与故障恢复方法
+
+1. **换机或清空 SQLite 后恢复工作室**：房间核心配置（`room.json`）与全体员工长期记忆（`memory/`、`agents/`）均保存在你的项目目录内。在界面点击「新建工作区」重新选择该项目文件夹，系统会自动识别并无损加载原有团队编制与全部记忆，不会覆盖。
+2. **短期会话膨胀变慢恢复**：点击对话栏上方或长期记忆窗口中的 **「轻装新会话」**，仅重置 SQLite 中的短期 CLI `session_id`，`.agent-office/` 下的长期记忆完整保留。
+3. **撤销专员代码合并**：在右侧任务时间线点击已合并任务的 **「撤销合并」**，系统会从 `.agent-office/backups/merges/<taskId>/manifest.json` 还原主目录文件。
+4. **还原原始工具配置文件**：如需移除 Agent Office 注入的受管区块，可直接参考 `.agent-office/backups/original-configs/` 下的 `.bak` 原始备份文件。
+
+---
+
+## 核心接口速览
+
+- **系统与快照**：`GET /api/health`、`GET /api/snapshot`（返回 `serverId`、`revision`、房间、活跃/近期任务、待办审批与派生员工状态，供初次加载与 WS 重连全量对齐）、`GET /api/rooms`、`POST /api/rooms`、`POST /api/rooms/presets/standalone-site`、`POST /api/rooms/broadcast`
+- **文件与安全预览**：`GET /api/rooms/:roomId/files`、`GET /api/rooms/:roomId/file-content`（48KB 定长读取，自动屏蔽 `.env` 明文）
+- **任务调度与分支合并**：`POST /api/rooms/:roomId/agents/:agentId/dispatch`、`POST .../reset-session`、`GET /api/rooms/:roomId/tasks/:taskId/detail`、`GET .../log`、`GET .../diff`、`POST .../merge`、`POST .../rollback`（合并回滚前校验目标文件合并后 SHA-256，防止覆盖后续人工新改动）
+- **长期记忆与自进化**：`GET|PUT /api/rooms/:roomId/agents/:agentId/memory`、`POST .../memory/record`、`POST .../memory/playbook`、`GET .../memory/lessons`
+- **人工审批与实时流**：`GET|POST /api/rooms/:roomId/approvals`、`POST .../approvals/:approvalId/resolve`、`WS /ws/office`（实时动作帧 + `snapshot-invalidated` 通知）
+
+---
+
+## 质量验证与路线图
+
+### 验证命令
+
+```bash
+# 全仓 5 个子包 TypeScript 类型检查
+pnpm typecheck
+
+# 全仓构建 + 串行执行全部单元测试与安全/并发集成测试
+pnpm test
+```
+
+*注：Windows PowerShell 环境下若 `git` 未加入默认会话 PATH，可先执行 `$env:PATH = "C:\Program Files\Git\cmd;$env:PATH"` 再运行 `pnpm test`。*
+
+### 迭代路线图
+
+- [x] **Phase 0**：Monorepo 工程骨架、共享协议、NestJS + WebSocket 实时事件联通
+- [x] **Phase 1**：SQLite 状态持久化、2.5D 等轴测大楼与 9 工位办公区、员工级模型选择、Skills / MCP 能力中心
+- [x] **Phase 2**：Super-Agent 异步拆单、Git Worktree 并发隔离、三方合并冲突保护与一键回滚、人工审批流、Watchdog 守护
+- [x] **Phase 3**：文件夹级长期记忆（`shared.md` / `memory.md` / `playbook.md`）与执行流程四步自优化闭环
+- [x] **Phase 4**：Electron 桌面端封装（内嵌服务、原生目录选择、沙箱安全加固、Windows 免安装与安装包构建）
+- [ ] **Phase 5**：接入 `codex app-server` 常驻守护进程池以进一步降低高频短指令冷启动延迟，扩展自定义定时巡检任务面板
+
+---
+
+## 文档索引
+
+- **[agent.md](./agent.md)**：工程研发与 AI 协作规范手册（项目结构、SQLite 表命名约定、前后端与包结构规范、代码注释准则、新业务模块 Checklist）
+- **[docs/design/README.md](./docs/design/README.md)**：早期视觉概念、角色精灵图集（`team-atlas.png`）与场景设计演进说明
+
+### 任务生命周期与断线恢复机制摘要
+
+- **单成员 FIFO 同步占位**：`TaskScheduler` 在任何异步准备前同步获取 `roomId:agentId` 队列槽位，准备阶段异常自动释放槽位；不同成员之间完全独立并行。
+- **审批归口与终态保护**：`ApprovalService` 统一托管审批决议与超时自动驳回；已进入终态（`completed` / `failed` / `cancelled` / `stalled`）的任务不会被延迟回调重新激活。
+- **快照驱动断线恢复**：`GET /api/snapshot` 提供带 `revision` 的权威全量状态投影；WebSocket `snapshot-invalidated` 事件触发增量拉取，断线重连始终拉取完整快照对齐。
+- **桌面端端口就绪保证**：Electron 桌面端在完成实际绑定端口的 MCP 配置刷新后才宣告服务就绪。
+- **SHA-256 防误删回滚**：每次撤销合并前均校验目标文件当前的 SHA-256 与合并后快照一致，若文件在合并后又被人工或其他任务修改则拒绝回滚以防丢失新改动。

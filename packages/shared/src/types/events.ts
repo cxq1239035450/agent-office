@@ -1,5 +1,6 @@
 import type { CliProvider } from './workspace.js';
 
+/** Real-time activity state driving 2.5D character animations and status badges. */
 export type AgentWorkStatus =
   | 'idle'
   | 'thinking'
@@ -11,6 +12,7 @@ export type AgentWorkStatus =
   | 'waiting_approval'
   | 'error';
 
+/** Standardized WebSocket frame broadcast over `/ws/office` for live studio visualization. */
 export interface OfficeEvent {
   id: string;
   timestamp: string;

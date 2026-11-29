@@ -13,3 +13,6 @@ data/
 *.sqlite
 *.db
 apps/server/a/
+apps/desktop/dist-electron/
+apps/desktop/app-bundle/
+apps/desktop/release/

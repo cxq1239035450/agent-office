@@ -15,6 +15,12 @@ export interface WatchedTaskEntry {
   onStall: () => Promise<void> | void;
 }
 
+/**
+ * Supervises active CLI child processes via stream heartbeats:
+ * - Throttles SQLite `heartbeat_at` writes to at most once every 3 seconds per task.
+ * - Pauses timeout enforcement while a task awaits human approval (`waiting_approval`).
+ * - Terminates silent/deadlocked processes exceeding `stallTimeoutMs` and marks them `stalled`.
+ */
 @Injectable()
 export class WatchdogService implements OnModuleInit, OnModuleDestroy {
   private readonly watched = new Map<string, WatchedTaskEntry>();

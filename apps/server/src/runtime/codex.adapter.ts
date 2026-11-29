@@ -1,12 +1,113 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import type {
+  AgentWorkStatus,
   CliRuntimeAdapter,
   HeartbeatListener,
   OfficeEventListener,
+  ProviderAvailability,
+  ProviderModelOption,
   RunTaskRequest,
   RunTaskResult,
 } from '@agent-office/shared';
+import {
+  buildEnvWithGit,
+  resolveSafeCliBinary,
+  sanitizeCliIdentifier,
+} from '../common/fs-safety';
+
+const MAX_CAPTURE_CHARS = 256_000;
+
+function appendBounded(buf: string, chunk: string): string {
+  const next = buf + chunk;
+  return next.length > MAX_CAPTURE_CHARS
+    ? next.slice(next.length - MAX_CAPTURE_CHARS)
+    : next;
+}
+
+const FALLBACK_CODEX_MODELS: ProviderModelOption[] = [
+  { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' },
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+  { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+  { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
+  { id: 'gpt-6.1', label: 'GPT-6.1' },
+  { id: 'gpt-6-astra', label: 'GPT-6 Astra' },
+  { id: 'gpt-6-sol', label: 'GPT-6 Sol' },
+  { id: 'gpt-6', label: 'GPT-6' },
+  { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
+];
+
+const ORCHESTRATOR_MCP_APPROVAL_OVERRIDES: string[] = [
+  'list_room_agents',
+  'delegate_task',
+  'check_task_status',
+  'recall_task_log',
+  'ask_user',
+  'read_memory',
+  'record_memory',
+  'evolve_playbook',
+  'recall_lessons',
+].flatMap((toolName) => [
+  '-c',
+  `mcp_servers.agent-office-orchestrator.tools.${toolName}.approval_mode="approve"`,
+]);
+
+function discoverLocalCodexModels(): {
+  defaultModel?: string;
+  models: ProviderModelOption[];
+} {
+  const codexHome = process.env.CODEX_HOME?.trim() || join(homedir(), '.codex');
+  let defaultModel: string | undefined;
+
+  const configPath = join(codexHome, 'config.toml');
+  if (existsSync(configPath)) {
+    try {
+      const toml = readFileSync(configPath, 'utf-8');
+      const m = toml.match(/^\s*model\s*=\s*["']([^"']+)["']/m);
+      if (m?.[1]) defaultModel = m[1].trim();
+    } catch {
+      // ignore
+    }
+  }
+
+  const seen = new Map<string, ProviderModelOption>();
+  const cachePath = join(codexHome, 'models_cache.json');
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf-8')) as {
+        models?: Array<{
+          slug?: string;
+          display_name?: string;
+          visibility?: string;
+        }>;
+      };
+      for (const item of parsed.models ?? []) {
+        if (!item?.slug || item.visibility === 'hide') continue;
+        seen.set(item.slug, {
+          id: item.slug,
+          label: item.display_name || item.slug,
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  for (const preset of FALLBACK_CODEX_MODELS) {
+    if (!seen.has(preset.id)) {
+      seen.set(preset.id, preset);
+    }
+  }
+
+  if (defaultModel && !seen.has(defaultModel)) {
+    seen.set(defaultModel, { id: defaultModel, label: defaultModel });
+  }
+
+  return { defaultModel, models: Array.from(seen.values()) };
+}
 
 function killProcessTree(child: ChildProcess): void {
   if (!child.pid) return;
@@ -30,27 +131,47 @@ function killProcessTree(child: ChildProcess): void {
   }
 }
 
+function summarizeFirstLine(text: string, maxLen = 44): string {
+  const first = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('```'));
+  if (!first) return '输出回复中...';
+  return first.length > maxLen ? `${first.slice(0, maxLen)}…` : first;
+}
+
 /**
  * Codex CLI Adapter.
- * Supports stdin streaming (`codex exec --json -`) and Pass-Through session resume
- * (`codex exec resume <sessionId> - --json`) for multi-turn worker continuity.
+ * Supports stdin streaming (`codex exec --trust --skip-git-repo-check -s workspace-write --json -`)
+ * and Pass-Through session resume (`codex exec -s workspace-write resume --trust --skip-git-repo-check --json <sessionId> -`).
  */
 export class CodexAdapter implements CliRuntimeAdapter {
   readonly provider = 'codex' as const;
   private activeByTask = new Map<string, ChildProcess>();
   private tasksByAgent = new Map<string, Set<string>>();
 
-  async checkAvailable(): Promise<{ available: boolean; version?: string }> {
+  async checkAvailable(): Promise<ProviderAvailability> {
+    const discovered = discoverLocalCodexModels();
+    const bin = resolveSafeCliBinary('codex');
     return new Promise((resolve) => {
-      const child = spawn('codex', ['--version'], {
-        shell: true,
+      const child = spawn(bin.command, ['--version'], {
+        shell: bin.useShell,
         windowsHide: true,
       });
       let out = '';
       child.stdout.on('data', (chunk) => (out += chunk.toString()));
-      child.on('error', () => resolve({ available: false }));
+      child.on('error', () =>
+        resolve({
+          available: false,
+          ...discovered,
+        }),
+      );
       child.on('close', (code) => {
-        resolve({ available: code === 0, version: out.trim() || undefined });
+        resolve({
+          available: code === 0,
+          version: out.trim() || undefined,
+          ...discovered,
+        });
       });
     });
   }
@@ -67,6 +188,14 @@ export class CodexAdapter implements CliRuntimeAdapter {
     const sections = [
       `[Role: ${request.agent.title}]`,
       request.agent.instructions,
+      ...(request.skillContext ? [request.skillContext] : []),
+      ...(request.memoryContext
+        ? [
+            request.sessionId
+              ? `[长期记忆提醒]\n你的专属长期记忆位于 \`.agent-office/agents/${request.agent.id}/\`。若本轮发现新的项目规律或流程改进，请调用 \`record_memory(agentId="${request.agent.id}", ...)\` / \`evolve_playbook(agentId="${request.agent.id}", ...)\`，或在回复末尾附带 \`<!-- MEMORY_NOTE: ... -->\`。`
+              : request.memoryContext,
+          ]
+        : []),
       ...(request.mandate ? [`[Mandate / 授权边界]\n${request.mandate}`] : []),
       ...(request.priorSummary && !request.sessionId
         ? [`[近期线程上下文]\n${request.priorSummary}`]
@@ -75,11 +204,21 @@ export class CodexAdapter implements CliRuntimeAdapter {
     ];
     const composedPrompt = sections.join('\n\n');
 
+    let lastStatus: AgentWorkStatus | null = null;
+    let lastBubble = '';
+
     const emit = (
-      status: Parameters<OfficeEventListener>[0]['status'],
+      status: AgentWorkStatus,
       bubbleText?: string,
       detail?: string,
     ) => {
+      const normalizedBubble = bubbleText ?? '';
+      // Coalesce consecutive identical status + bubble emissions for the same run
+      if (status === lastStatus && normalizedBubble === lastBubble) {
+        return;
+      }
+      lastStatus = status;
+      lastBubble = normalizedBubble;
       onEvent({
         id: randomUUID(),
         timestamp: new Date().toISOString(),
@@ -93,28 +232,56 @@ export class CodexAdapter implements CliRuntimeAdapter {
       });
     };
 
+    const selectedModel = sanitizeCliIdentifier(request.agent.model, 'model');
+    const safeSessionId = sanitizeCliIdentifier(request.sessionId, 'sessionId');
+    const modelTag = selectedModel ? ` (${selectedModel})` : '';
+
     emit(
       'thinking',
       request.routeMode === 'pass_through'
-        ? '直通续接会话，分析中...'
-        : 'Codex 正在分析任务...',
+        ? `直通续接会话${modelTag}，思考中...`
+        : `正在分析任务${modelTag}...`,
     );
 
-    return new Promise((resolve) => {
-      // Pass prompt via stdin (`-`) so multiline prompts & quotes work cleanly on Windows & POSIX
-      const args = request.sessionId
-        ? ['exec', 'resume', request.sessionId, '-', '--json']
-        : ['exec', '--json', '-'];
+    const bin = resolveSafeCliBinary('codex');
 
-      const child = spawn('codex', args, {
+    return new Promise((resolve) => {
+      const modelFlags = selectedModel ? ['-m', selectedModel] : [];
+      const args = safeSessionId
+        ? [
+            'exec',
+            '-s',
+            'workspace-write',
+            ...ORCHESTRATOR_MCP_APPROVAL_OVERRIDES,
+            'resume',
+            '--trust',
+            '--skip-git-repo-check',
+            ...modelFlags,
+            '--json',
+            safeSessionId,
+            '-',
+          ]
+        : [
+            'exec',
+            '--trust',
+            '--skip-git-repo-check',
+            '-s',
+            'workspace-write',
+            ...ORCHESTRATOR_MCP_APPROVAL_OVERRIDES,
+            ...modelFlags,
+            '--json',
+            '-',
+          ];
+
+      const child = spawn(bin.command, args, {
         cwd,
-        shell: true,
+        shell: bin.useShell,
         windowsHide: true,
-        env: {
-          ...process.env,
+        env: buildEnvWithGit({
           AGENT_OFFICE_ROOM_ID: request.room.id,
+          AGENT_OFFICE_AGENT_ID: request.agent.id,
           ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
-        },
+        }),
       });
 
       this.trackProcess(agentKey, taskKey, child);
@@ -122,40 +289,90 @@ export class CodexAdapter implements CliRuntimeAdapter {
       child.stdin.end();
 
       let stdoutBuf = '';
+      let lineBuf = '';
       let stderrBuf = '';
-      let detectedSessionId = request.sessionId;
+      let detectedSessionId = safeSessionId;
+
+      const handleJsonLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        try {
+          const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+          if (typeof parsed.thread_id === 'string') {
+            detectedSessionId = parsed.thread_id;
+          } else if (typeof parsed.session_id === 'string') {
+            detectedSessionId = parsed.session_id;
+          }
+
+          const eventType = String(parsed.type ?? '');
+          // Ignore pure lifecycle envelopes (thread.started, turn.started, turn.completed)
+          if (
+            eventType === 'thread.started' ||
+            eventType === 'turn.started' ||
+            eventType === 'turn.completed'
+          ) {
+            return;
+          }
+
+          const item =
+            parsed.item && typeof parsed.item === 'object'
+              ? (parsed.item as Record<string, unknown>)
+              : undefined;
+          const itemType = String(item?.type ?? eventType);
+
+          if (itemType === 'command_execution') {
+            if (eventType === 'item.started') {
+              emit('running_cmd', '执行命令中...', trimmed);
+            }
+          } else if (itemType === 'mcp_tool_call') {
+            if (eventType === 'item.started') {
+              const toolName = String(
+                item?.tool ?? item?.name ?? 'MCP',
+              ).replace(/^.*__/, '');
+              if (toolName === 'delegate_task') {
+                emit('delegating', '分派子任务给专员...', trimmed);
+              } else {
+                emit('calling_mcp', `调用工具: ${toolName}`, trimmed);
+              }
+            }
+          } else if (itemType === 'collab_tool_call') {
+            const toolName = String(item?.tool ?? '');
+            // Skip noisy internal `wait` polling ticks
+            if (toolName && toolName !== 'wait' && eventType === 'item.started') {
+              emit('delegating', '协同调度中...', trimmed);
+            }
+          } else if (itemType === 'file_change' || itemType.includes('patch')) {
+            emit('writing', '写入工作区文件...', trimmed);
+          } else if (itemType === 'agent_message') {
+            if (typeof item?.text === 'string' && item.text.trim()) {
+              emit('writing', summarizeFirstLine(item.text), trimmed);
+            }
+          } else if (itemType === 'reasoning') {
+            if (lastStatus !== 'thinking') {
+              emit('thinking', '思考推理中...', trimmed);
+            }
+          }
+        } catch {
+          // Ignore non-JSON lines
+        }
+      };
 
       child.stdout.on('data', (chunk: Buffer) => {
         const text = chunk.toString();
-        stdoutBuf += text;
+        stdoutBuf = appendBounded(stdoutBuf, text);
+        lineBuf += text;
         onOutput?.(text, 'stdout');
-        for (const line of text.split('\n').filter(Boolean)) {
-          try {
-            const parsed = JSON.parse(line) as Record<string, unknown>;
-            if (typeof parsed.thread_id === 'string') {
-              detectedSessionId = parsed.thread_id;
-            } else if (typeof parsed.session_id === 'string') {
-              detectedSessionId = parsed.session_id;
-            }
-            const type = String(parsed.type ?? '');
-            if (type.includes('command')) {
-              emit('running_cmd', '执行命令中...', line);
-            } else if (type.includes('mcp')) {
-              emit('calling_mcp', '调用 MCP...', line);
-            } else if (type.includes('file') || type.includes('patch')) {
-              emit('writing', '修改文件中...', line);
-            } else {
-              emit('thinking', '推理中...', line);
-            }
-          } catch {
-            // Non-JSON line fallback
-          }
+
+        const parts = lineBuf.split('\n');
+        lineBuf = parts.pop() ?? '';
+        for (const completeLine of parts) {
+          handleJsonLine(completeLine);
         }
       });
 
       child.stderr.on('data', (chunk: Buffer) => {
         const text = chunk.toString();
-        stderrBuf += text;
+        stderrBuf = appendBounded(stderrBuf, text);
         onOutput?.(text, 'stderr');
       });
 
@@ -171,6 +388,10 @@ export class CodexAdapter implements CliRuntimeAdapter {
       });
 
       child.on('close', (code) => {
+        if (lineBuf.trim()) {
+          handleJsonLine(lineBuf);
+          lineBuf = '';
+        }
         this.untrackProcess(agentKey, taskKey);
         if (code === 0) {
           emit('idle', '任务完成');

@@ -1,0 +1,438 @@
+import { BadRequestException } from '@nestjs/common';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import {
+  copyFile,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
+
+const fileLocks = new Map<string, Promise<void>>();
+const resolvedBinCache = new Map<string, { command: string; useShell: boolean }>();
+
+function canonicalLockKey(filePath: string): string {
+  const abs = normalize(resolve(filePath));
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+/**
+ * Serializes async read-modify-write operations on the same file path within the server process.
+ */
+export async function withFileLock<T>(
+  filePath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = canonicalLockKey(filePath);
+  const prev = fileLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((res) => {
+    release = res;
+  });
+  const chained = prev.then(() => current, () => current);
+  fileLocks.set(key, chained);
+
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (fileLocks.get(key) === chained) {
+      fileLocks.delete(key);
+    }
+  }
+}
+
+/**
+ * Writes content to a sibling temp file and atomically renames over the target path.
+ */
+export async function atomicWriteFile(
+  filePath: string,
+  content: string,
+): Promise<void> {
+  const dir = dirname(filePath);
+  await mkdir(dir, { recursive: true });
+  const tmpPath = join(
+    dir,
+    `.${randomUUID().slice(0, 8)}-${process.pid}.agent-office.tmp`,
+  );
+  await writeFile(tmpPath, content, 'utf-8');
+  try {
+    await rename(tmpPath, filePath);
+  } catch {
+    // Fallback for transient Windows file-indexer / AV rename locks
+    try {
+      await writeFile(filePath, content, 'utf-8');
+    } finally {
+      await rm(tmpPath, { force: true }).catch(() => {});
+    }
+  }
+}
+
+async function resolveRealOrNearestExisting(targetPath: string): Promise<string> {
+  const abs = resolve(targetPath);
+  if (existsSync(abs)) {
+    return realpath(abs);
+  }
+  const parent = dirname(abs);
+  if (parent === abs) {
+    return abs;
+  }
+  const realParent = await resolveRealOrNearestExisting(parent);
+  const tail = relative(parent, abs);
+  return resolve(realParent, tail);
+}
+
+/**
+ * Strictly verifies that `candidatePath` stays inside `rootDir` using `realpath` + `path.relative`,
+ * preventing sibling-prefix bypasses (`demo` vs `demo-private`) and symlink/junction escapes.
+ */
+export async function assertPathInsideRoot(
+  rootDir: string,
+  candidatePath: string,
+): Promise<string> {
+  const realRoot = await resolveRealOrNearestExisting(rootDir);
+  const joined = isAbsolute(candidatePath)
+    ? resolve(candidatePath)
+    : resolve(realRoot, candidatePath);
+  const realTarget = await resolveRealOrNearestExisting(joined);
+
+  const cmpRoot =
+    process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+  const cmpTarget =
+    process.platform === 'win32' ? realTarget.toLowerCase() : realTarget;
+
+  const rel = relative(cmpRoot, cmpTarget);
+  if (
+    rel.startsWith('..') ||
+    isAbsolute(rel) ||
+    (process.platform === 'win32' && /^[a-z]:/i.test(rel))
+  ) {
+    throw new BadRequestException('Invalid path outside workspace boundary');
+  }
+  return realTarget;
+}
+
+/**
+ * Reads at most `maxBytes` from a file without loading multi-hundred-MB files into memory.
+ */
+export async function readBoundedTextFile(
+  filePath: string,
+  maxBytes = 48 * 1024,
+): Promise<{ size: number; truncated: boolean; content: string }> {
+  const fh = await open(filePath, 'r');
+  try {
+    const st = await fh.stat();
+    if (st.isDirectory()) {
+      throw new BadRequestException('Cannot preview a directory as text');
+    }
+    const toRead = Math.min(st.size, maxBytes);
+    const buffer = Buffer.alloc(toRead);
+    const { bytesRead } = await fh.read(buffer, 0, toRead, 0);
+    const content = buffer.subarray(0, bytesRead).toString('utf-8');
+    const truncated = st.size > maxBytes;
+    return {
+      size: st.size,
+      truncated,
+      content: truncated
+        ? `${content}\n\n...(文件总大小 ${(st.size / 1024).toFixed(1)} KB，仅定长读取前 ${(maxBytes / 1024).toFixed(0)} KB)`
+        : content,
+    };
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Saves a one-time backup of a pre-existing user configuration file before Agent Office
+ * injects its managed section for the first time.
+ */
+export async function backupOriginalFileOnce(
+  workspaceRoot: string,
+  targetFilePath: string,
+  markerCheck?: string,
+): Promise<string | undefined> {
+  if (!existsSync(targetFilePath)) return undefined;
+  const raw = await readFile(targetFilePath, 'utf-8').catch(() => '');
+  if (markerCheck && raw.includes(markerCheck)) {
+    return undefined;
+  }
+  const rel = relative(resolve(workspaceRoot), resolve(targetFilePath)).replace(
+    /[\\/]/g,
+    '__',
+  );
+  const backupDir = join(
+    resolve(workspaceRoot),
+    '.agent-office',
+    'backups',
+    'original-configs',
+  );
+  await mkdir(backupDir, { recursive: true });
+  const backupPath = join(backupDir, `${rel}.bak`);
+  if (!existsSync(backupPath)) {
+    await copyFile(targetFilePath, backupPath);
+  }
+  return backupPath;
+}
+
+export function upsertManagedMarkdownBlock(
+  existingContent: string,
+  blockBody: string,
+  markerId = 'agent-office',
+): string {
+  const beginTag = `<!-- BEGIN:${markerId} -->`;
+  const endTag = `<!-- END:${markerId} -->`;
+  const managedSection = `${beginTag}\n${blockBody.trim()}\n${endTag}`;
+
+  if (!existingContent.trim()) {
+    return `${managedSection}\n`;
+  }
+
+  // Upgrade legacy whole-file Agent Office AGENTS.md if it was previously generated by us
+  if (
+    !existingContent.includes(beginTag) &&
+    existingContent.includes('## Super-Agent Collaboration') &&
+    existingContent.includes('## Worker Agents (Isolated Pool)')
+  ) {
+    return `${managedSection}\n`;
+  }
+
+  const beginIdx = existingContent.indexOf(beginTag);
+  const endIdx = existingContent.indexOf(endTag);
+  if (beginIdx !== -1 && endIdx !== -1 && endIdx > beginIdx) {
+    const before = existingContent.slice(0, beginIdx).replace(/\s*$/, '');
+    const after = existingContent
+      .slice(endIdx + endTag.length)
+      .replace(/^\s*/, '');
+    return [before, managedSection, after].filter(Boolean).join('\n\n').concat('\n');
+  }
+
+  return `${existingContent.replace(/\s*$/, '')}\n\n${managedSection}\n`;
+}
+
+export function upsertManagedTomlBlock(
+  existingToml: string,
+  managedTomlBody: string,
+  markerId = 'agent-office-mcp',
+): string {
+  const beginTag = `# BEGIN:${markerId}`;
+  const endTag = `# END:${markerId}`;
+  const managedSection = `${beginTag}\n${managedTomlBody.trim()}\n${endTag}`;
+
+  if (
+    !existingToml.trim() ||
+    (!existingToml.includes(beginTag) &&
+      existingToml.trimStart().startsWith('# Auto-generated by Agent Office ConfigSyncService'))
+  ) {
+    return `${managedSection}\n`;
+  }
+
+  const beginIdx = existingToml.indexOf(beginTag);
+  const endIdx = existingToml.indexOf(endTag);
+  if (beginIdx !== -1 && endIdx !== -1 && endIdx > beginIdx) {
+    const before = existingToml.slice(0, beginIdx).replace(/\s*$/, '');
+    const after = existingToml
+      .slice(endIdx + endTag.length)
+      .replace(/^\s*/, '');
+    return [before, managedSection, after].filter(Boolean).join('\n\n').concat('\n');
+  }
+
+  return `${existingToml.replace(/\s*$/, '')}\n\n${managedSection}\n`;
+}
+
+export function mergeManagedMcpConfigJson(
+  existingRaw: string,
+  managedServers: Record<string, unknown>,
+): string {
+  let parsed: Record<string, unknown> = {};
+  if (existingRaw.trim()) {
+    try {
+      const candidate = JSON.parse(existingRaw);
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsed = candidate as Record<string, unknown>;
+      }
+    } catch {
+      parsed = {};
+    }
+  }
+
+  const existingServers =
+    parsed.mcpServers &&
+    typeof parsed.mcpServers === 'object' &&
+    !Array.isArray(parsed.mcpServers)
+      ? { ...(parsed.mcpServers as Record<string, unknown>) }
+      : {};
+
+  const prevManaged = Array.isArray(parsed._agentOfficeManaged)
+    ? (parsed._agentOfficeManaged as unknown[]).filter(
+        (x): x is string => typeof x === 'string',
+      )
+    : [];
+
+  // Remove only servers previously managed by Agent Office that are no longer enabled
+  for (const oldKey of prevManaged) {
+    if (!(oldKey in managedServers)) {
+      delete existingServers[oldKey];
+    }
+  }
+
+  for (const [k, v] of Object.entries(managedServers)) {
+    existingServers[k] = v;
+  }
+
+  const nextObj: Record<string, unknown> = {
+    ...parsed,
+    mcpServers: existingServers,
+    _agentOfficeManaged: Object.keys(managedServers),
+  };
+
+  return `${JSON.stringify(nextObj, null, 2)}\n`;
+}
+
+/**
+ * Validates CLI identifier parameters (model slug, sessionId) to block both shell metacharacters
+ * and leading-dash CLI flag injection (`--flag`).
+ */
+export function sanitizeCliIdentifier(
+  raw: string | undefined,
+  fieldName: string,
+): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,127}$/.test(trimmed)) {
+    throw new BadRequestException(
+      `Invalid ${fieldName} format: disallowed characters or leading dash`,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Resolves a CLI binary on Windows/POSIX so native `.exe` binaries run with `shell: false`
+ * (zero cmd.exe argument parsing / command injection surface).
+ */
+export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
+  command: string;
+  useShell: boolean;
+} {
+  const cached = resolvedBinCache.get(binName);
+  if (cached) return cached;
+
+  if (process.platform !== 'win32') {
+    const res = { command: binName, useShell: false };
+    resolvedBinCache.set(binName, res);
+    return res;
+  }
+
+  try {
+    const out = execFileSync('where.exe', [binName], {
+      encoding: 'utf-8',
+      timeout: 3000,
+      windowsHide: true,
+    });
+    const candidates = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const exeHit = candidates.find((c) => c.toLowerCase().endsWith('.exe'));
+    if (exeHit) {
+      const res = { command: exeHit, useShell: false };
+      resolvedBinCache.set(binName, res);
+      return res;
+    }
+
+    const cmdHit = candidates.find(
+      (c) =>
+        c.toLowerCase().endsWith('.cmd') || c.toLowerCase().endsWith('.bat'),
+    );
+    if (cmdHit) {
+      // Only .cmd/.bat wrappers require cmd.exe on Node 22 Windows (CVE-2024-27980)
+      const res = { command: cmdHit, useShell: true };
+      resolvedBinCache.set(binName, res);
+      return res;
+    }
+  } catch {
+    // Fallback below
+  }
+
+  return { command: binName, useShell: false };
+}
+
+let cachedGitBin: string | null = null;
+
+/**
+ * Resolves `git` binary even when Electron / service host on Windows launches
+ * with a stripped PATH lacking `C:\Program Files\Git\cmd`.
+ */
+export function resolveGitBinary(): string {
+  if (cachedGitBin) return cachedGitBin;
+  if (process.platform !== 'win32') {
+    cachedGitBin = 'git';
+    return cachedGitBin;
+  }
+
+  try {
+    const out = execFileSync('where.exe', ['git'], {
+      encoding: 'utf-8',
+      timeout: 2500,
+      windowsHide: true,
+    });
+    const first = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.toLowerCase().endsWith('.exe'));
+    if (first) {
+      cachedGitBin = first;
+      return cachedGitBin;
+    }
+  } catch {
+    // Probe common Windows Git install paths below
+  }
+
+  const localAppData = process.env.LOCALAPPDATA ?? '';
+  const winCandidates = [
+    'C:\\Program Files\\Git\\cmd\\git.exe',
+    'C:\\Program Files (x86)\\Git\\cmd\\git.exe',
+    'D:\\Git\\cmd\\git.exe',
+    'D:\\Program Files\\Git\\cmd\\git.exe',
+    ...(localAppData ? [join(localAppData, 'Programs', 'Git', 'cmd', 'git.exe')] : []),
+  ];
+  for (const candidate of winCandidates) {
+    if (existsSync(candidate)) {
+      cachedGitBin = candidate;
+      return cachedGitBin;
+    }
+  }
+
+  cachedGitBin = 'git';
+  return cachedGitBin;
+}
+
+/**
+ * Ensures child CLI processes (Codex / Antigravity) also have `git` in PATH on Windows.
+ */
+export function buildEnvWithGit(
+  extra: Record<string, string | undefined>,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  if (process.platform === 'win32') {
+    const gitBin = resolveGitBinary();
+    if (gitBin.includes('\\')) {
+      const gitDir = dirname(gitBin);
+      const pathKey =
+        Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
+      const currentPath = env[pathKey] ?? '';
+      if (!currentPath.toLowerCase().includes(gitDir.toLowerCase())) {
+        env[pathKey] = currentPath ? `${gitDir};${currentPath}` : gitDir;
+      }
+    }
+  }
+  return env;
+}

@@ -24,7 +24,8 @@ export type IconName =
   | "trash"
   | "shield"
   | "settings"
-  | "play";
+  | "play"
+  | "globe";
 
 const paths: Record<IconName, string> = {
   building: "M4 21V7l8-4 8 4v14M2 21h20M9 21v-5h6v5M8 8h1m6 0h1M8 12h1m6 0h1",
@@ -53,6 +54,7 @@ const paths: Record<IconName, string> = {
   shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z",
   settings: "M4 7h16M4 17h16M8 4v6m8 4v6",
   play: "m8 4 12 8-12 8V4Z",
+  globe: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z",
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

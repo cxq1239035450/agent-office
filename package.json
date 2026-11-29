@@ -11,12 +11,22 @@
     "dev": "pnpm --parallel --filter @agent-office/server --filter @agent-office/web dev",
     "dev:server": "pnpm --filter @agent-office/server dev",
     "dev:web": "pnpm --filter @agent-office/web dev",
+    "desktop:dev": "pnpm --filter @agent-office/desktop dev",
+    "desktop:start": "pnpm --filter @agent-office/desktop run start",
+    "desktop:pack": "pnpm --filter @agent-office/desktop run pack",
+    "desktop:dist": "pnpm --filter @agent-office/desktop run dist",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "test": "node --experimental-strip-types --test tests/building.test.mjs tests/super-agent.test.mjs",
+    "test": "pnpm build && node --require ./tests/git-test-context.cjs --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs",
     "clean": "pnpm -r clean"
   },
   "devDependencies": {
     "typescript": "^5.8.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild"
+    ]
   }
 }

@@ -1,7 +1,14 @@
+/** Supported underlying CLI execution engines. */
 export type CliProvider = 'antigravity' | 'codex';
 
+/**
+ * Agent topological role within a workspace room:
+ * - `lead`: Thin Router coordinating task decomposition, delegation, and synthesis.
+ * - `worker`: Specialist executing scoped mandates (optionally inside isolated Git worktrees).
+ */
 export type AgentRoleType = 'lead' | 'worker';
 
+/** Mapping of a mounted `SKILL.md` playbook inside a workspace room. */
 export interface SkillAssignment {
   /** Skill unique ID or folder name */
   id: string;
@@ -10,6 +17,7 @@ export interface SkillAssignment {
   enabled: boolean;
 }
 
+/** Configuration for an external or built-in Model Context Protocol (MCP) server. */
 export interface McpServerConfig {
   name: string;
   transport: 'stdio' | 'http' | 'sse';
@@ -20,12 +28,14 @@ export interface McpServerConfig {
   enabled: boolean;
 }
 
+/** 2.5D isometric avatar & desk slot assignment for an agent. */
 export interface AgentAvatarConfig {
   sprite: string;
   deskIndex: number;
   accentColor: string;
 }
 
+/** Persistent profile of a room member stored in `<workspace>/.agent-office/room.json`. */
 export interface AgentProfile {
   id: string;
   name: string;
@@ -40,12 +50,29 @@ export interface AgentProfile {
   avatar: AgentAvatarConfig;
 }
 
+/** Role-aware 1-click prompt template displayed above the studio command dock. */
+export interface QuickPromptPreset {
+  id: string;
+  label: string;
+  prompt: string;
+  /** 'lead' | 'worker' | specific agentId | 'all' */
+  target?: string;
+}
+
+/**
+ * Canonical workspace room configuration persisted in `<folderPath>/.agent-office/room.json`.
+ * Traveling with the project folder allows zero-loss workspace recovery across machines.
+ */
 export interface RoomConfig {
   id: string;
   name: string;
   /** Absolute path to the local workspace folder managed by this room */
   folderPath: string;
   description?: string;
+  /** Optional live preview URL associated with this workspace (e.g. http://127.0.0.1:3002/zh) */
+  previewUrl?: string;
+  /** Customizable 1-click quick action prompts for this workspace */
+  quickPrompts?: QuickPromptPreset[];
   theme: 'modern' | 'retro' | 'studio';
   leadAgentId: string;
   agents: AgentProfile[];
@@ -53,4 +80,58 @@ export interface RoomConfig {
   skills: SkillAssignment[];
   createdAt: string;
   updatedAt: string;
+}
+
+/** Single append-only historical reflection item stored in `agents/<agentId>/lessons.jsonl`. */
+export interface LessonEntry {
+  timestamp: string;
+  taskId?: string;
+  agentId: string;
+  kind: 'insight' | 'playbook' | 'pitfall' | 'feedback';
+  summary: string;
+}
+
+/** Complete snapshot of a member's folder-based long-term memory, SOP playbook, and CLI session status. */
+export interface AgentMemorySnapshot {
+  roomId: string;
+  agentId: string;
+  agentFolder: string;
+  sharedMemoryPath: string;
+  sharedMemory: string;
+  playbookPath: string;
+  playbook: string;
+  memoryPath: string;
+  memory: string;
+  lessonsPath: string;
+  recentLessons: LessonEntry[];
+  hasActiveSession: boolean;
+  sessionId?: string;
+}
+
+export interface WorktreeDiffFile {
+  status: string;
+  path: string;
+}
+
+export interface WorktreeDiffResult {
+  taskId: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  files: WorktreeDiffFile[];
+  diffText: string;
+}
+
+export interface WorktreeMergeResult {
+  merged: boolean;
+  appliedFiles: string[];
+  conflicts?: string[];
+  canRollback?: boolean;
+  message: string;
+}
+
+export interface FileContentPreview {
+  path: string;
+  size: number;
+  truncated: boolean;
+  content: string;
 }

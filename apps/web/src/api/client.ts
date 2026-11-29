@@ -1,21 +1,32 @@
 import type {
+  OfficeSnapshot,
+  AgentMemorySnapshot,
   AgentProfile,
   ApprovalRequest,
   ApprovalStatus,
   CliProvider,
   DispatchTaskRequest,
   DispatchTaskResponse,
+  FileContentPreview,
+  LessonEntry,
   McpServerConfig,
+  ProviderModelOption,
+  QuickPromptPreset,
   RoomConfig,
   RunTaskResult,
   SkillAssignment,
+  TaskDetailResponse,
   TaskLogRecallResult,
   TaskRecord,
+  WorktreeDiffResult,
+  WorktreeMergeResult,
 } from '@agent-office/shared';
 
 export interface ProviderHealth {
   available: boolean;
   version?: string;
+  defaultModel?: string;
+  models?: ProviderModelOption[];
 }
 
 export interface HealthResponse {
@@ -44,15 +55,59 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * Centralized typed HTTP client for all `/api/*` server endpoints.
+ * UI components must call methods on `api` rather than invoking raw `fetch` directly.
+ */
 export const api = {
+  getSnapshot: (signal?: AbortSignal) => request<OfficeSnapshot>('/api/snapshot', { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) }),
   getHealth: () => request<HealthResponse>('/api/health'),
-  listRooms: () => request<RoomConfig[]>('/api/rooms'),
+  listRooms: (signal?: AbortSignal) => request<RoomConfig[]>('/api/rooms', { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) }),
+  initDefaultRooms: () =>
+    request<RoomConfig[]>('/api/rooms/init-defaults', { method: 'POST' }),
+  createStandaloneSiteStudio: (body?: {
+    name?: string;
+    folderPath?: string;
+    previewUrl?: string;
+    overwriteMemory?: boolean;
+  }) =>
+    request<RoomConfig>('/api/rooms/presets/standalone-site', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  broadcastToAllLeads: (body: { prompt: string; mandate?: string }) =>
+    request<{
+      totalRooms: number;
+      dispatchedCount: number;
+      results: Array<
+        | {
+            ok: true;
+            roomId: string;
+            roomName: string;
+            leadId: string;
+            leadName: string;
+            task: TaskRecord;
+          }
+        | {
+            ok: false;
+            roomId: string;
+            roomName: string;
+            error: string;
+          }
+      >;
+    }>('/api/rooms/broadcast', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getRoom: (roomId: string) => request<RoomConfig>(`/api/rooms/${roomId}`),
   createRoom: (body: {
     name: string;
     folderPath: string;
     description?: string;
+    previewUrl?: string;
+    quickPrompts?: QuickPromptPreset[];
     leadProvider?: CliProvider;
+    leadModel?: string;
     theme?: RoomConfig['theme'];
   }) =>
     request<RoomConfig>('/api/rooms', {
@@ -61,7 +116,13 @@ export const api = {
     }),
   updateRoom: (
     roomId: string,
-    body: { name?: string; description?: string; theme?: RoomConfig['theme'] },
+    body: {
+      name?: string;
+      description?: string;
+      previewUrl?: string;
+      quickPrompts?: QuickPromptPreset[];
+      theme?: RoomConfig['theme'];
+    },
   ) =>
     request<RoomConfig>(`/api/rooms/${roomId}`, {
       method: 'PATCH',
@@ -73,12 +134,17 @@ export const api = {
     request<FileEntry[]>(
       `/api/rooms/${roomId}/files?path=${encodeURIComponent(subPath)}`,
     ),
+  readFileContent: (roomId: string, filePath: string) =>
+    request<FileContentPreview>(
+      `/api/rooms/${roomId}/file-content?path=${encodeURIComponent(filePath)}`,
+    ),
   addAgent: (
     roomId: string,
     body: {
       name: string;
       title: string;
       provider: CliProvider;
+      model?: string;
       instructions: string;
       sprite?: string;
       skills?: string[];
@@ -95,7 +161,13 @@ export const api = {
     body: Partial<
       Pick<
         AgentProfile,
-        'name' | 'title' | 'provider' | 'instructions' | 'skills' | 'mcpServers'
+        | 'name'
+        | 'title'
+        | 'provider'
+        | 'model'
+        | 'instructions'
+        | 'skills'
+        | 'mcpServers'
       >
     > & { sprite?: string },
   ) =>
@@ -141,10 +213,80 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ taskId }),
     }),
+  resetAgentSession: (roomId: string, agentId: string) =>
+    request<{ reset: boolean }>(
+      `/api/rooms/${roomId}/agents/${agentId}/reset-session`,
+      { method: 'POST' },
+    ),
+  getAgentMemory: (roomId: string, agentId: string) =>
+    request<AgentMemorySnapshot>(
+      `/api/rooms/${roomId}/agents/${agentId}/memory`,
+    ),
+  updateAgentMemory: (
+    roomId: string,
+    agentId: string,
+    body: {
+      sharedMemory?: string;
+      playbook?: string;
+      memory?: string;
+    },
+  ) =>
+    request<AgentMemorySnapshot>(
+      `/api/rooms/${roomId}/agents/${agentId}/memory`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    ),
+  recordAgentMemory: (
+    roomId: string,
+    agentId: string,
+    body: {
+      scope?: 'self' | 'shared';
+      section?: string;
+      content: string;
+      kind?: LessonEntry['kind'];
+    },
+  ) =>
+    request<{ savedTo: string; entry: LessonEntry }>(
+      `/api/rooms/${roomId}/agents/${agentId}/memory/record`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  evolveAgentPlaybook: (
+    roomId: string,
+    agentId: string,
+    body: { rule: string; reason?: string },
+  ) =>
+    request<{ savedTo: string; entry: LessonEntry }>(
+      `/api/rooms/${roomId}/agents/${agentId}/memory/playbook`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  getTaskWorktreeDiff: (roomId: string, taskId: string) =>
+    request<WorktreeDiffResult>(
+      `/api/rooms/${roomId}/tasks/${taskId}/diff`,
+    ),
+  mergeTaskWorktree: (roomId: string, taskId: string) =>
+    request<WorktreeMergeResult>(
+      `/api/rooms/${roomId}/tasks/${taskId}/merge`,
+      { method: 'POST' },
+    ),
+  rollbackTaskWorktree: (roomId: string, taskId: string) =>
+    request<{ rolledBack: boolean; restoredFiles: string[]; message: string }>(
+      `/api/rooms/${roomId}/tasks/${taskId}/rollback`,
+      { method: 'POST' },
+    ),
   listTasks: (roomId: string, limit = 30) =>
     request<TaskRecord[]>(`/api/rooms/${roomId}/tasks?limit=${limit}`),
   getTask: (roomId: string, taskId: string) =>
     request<TaskRecord>(`/api/rooms/${roomId}/tasks/${taskId}`),
+  getTaskDetail: (roomId: string, taskId: string) =>
+    request<TaskDetailResponse>(`/api/rooms/${roomId}/tasks/${taskId}/detail`),
   recallTaskLog: (
     roomId: string,
     taskId: string,
