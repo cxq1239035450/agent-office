@@ -12,6 +12,7 @@ export interface WatchedTaskEntry {
   lastHeartbeatMs: number;
   lastPersistedMs: number;
   pausedForApproval: boolean;
+  pausedForChildrenCount: number;
   onStall: () => Promise<void> | void;
 }
 
@@ -67,6 +68,7 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
       lastHeartbeatMs: now,
       lastPersistedMs: now,
       pausedForApproval: false,
+      pausedForChildrenCount: 0,
     });
   }
 
@@ -87,6 +89,15 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     item.lastHeartbeatMs = Date.now();
   }
 
+  setChildrenWaitPause(taskId: string, paused: boolean): void {
+    const item = this.watched.get(taskId);
+    if (!item) return;
+    item.pausedForChildrenCount = paused
+      ? item.pausedForChildrenCount + 1
+      : Math.max(0, item.pausedForChildrenCount - 1);
+    item.lastHeartbeatMs = Date.now();
+  }
+
   unregister(taskId: string): void {
     this.watched.delete(taskId);
   }
@@ -98,7 +109,7 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     const stalledIds: string[] = [];
 
     for (const [taskId, item] of Array.from(this.watched.entries())) {
-      if (item.pausedForApproval) continue;
+      if (item.pausedForApproval || item.pausedForChildrenCount > 0) continue;
       if (nowMs - item.lastHeartbeatMs <= this.stallTimeoutMs) continue;
 
       this.watched.delete(taskId);

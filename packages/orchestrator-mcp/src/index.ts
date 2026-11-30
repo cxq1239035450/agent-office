@@ -69,7 +69,7 @@ server.tool(
 
 server.tool(
   'delegate_task',
-  'Non-blocking Super-Agent task delegation: assign a task with an explicit Mandate to an isolated worker agent (returns taskId immediately by default so multiple workers can run in parallel).',
+  'Non-blocking Super-Agent task delegation: assign a task with an explicit Mandate to an isolated worker agent (returns taskId immediately so multiple workers can run in parallel; after dispatching all workers, call wait_for_tasks to suspend without polling until all workers notify completion).',
   {
     agentId: z.string().describe('Target worker agent ID'),
     instruction: z.string().describe('Actionable task instruction for the worker'),
@@ -153,6 +153,60 @@ server.tool(
           text: JSON.stringify(data.task ?? data, null, 2),
         },
       ],
+    };
+  },
+);
+
+server.tool(
+  'wait_for_tasks',
+  'Event-driven Fork-Join barrier: suspend the Lead Agent in a waiting state (zero polling, Watchdog paused) until ALL specified delegated worker tasks finish and notify back, then wake up with all workers Inline Summaries at once.',
+  {
+    taskIds: z
+      .array(z.string())
+      .min(1)
+      .optional()
+      .describe(
+        'List of delegated worker taskIds to await (if omitted, awaits all child tasks delegated by the current Lead task)',
+      ),
+    timeoutSeconds: z
+      .number()
+      .int()
+      .min(5)
+      .max(1800)
+      .optional()
+      .describe('Maximum seconds to wait before returning partial progress (default: 900)'),
+  },
+  READ_ONLY_LOCAL_TOOL,
+  async ({ taskIds, timeoutSeconds = 900 }) => {
+    if (AGENT_ROLE === 'worker') {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: 'Workers cannot await delegated tasks; only the Lead Router coordinates worker barriers.',
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    const res = await fetch(
+      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks/wait`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          taskIds,
+          waiterTaskId: CURRENT_TASK_ID,
+          timeoutMs: timeoutSeconds * 1000,
+        }),
+        signal: AbortSignal.timeout((timeoutSeconds + 15) * 1000),
+      },
+    );
+    const data = await res.json();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+      isError: !res.ok,
     };
   },
 );

@@ -35,11 +35,14 @@ export function useOfficeConnection(revision: number) {
    } catch(e) { if (!disposed) setError(e instanceof Error ? e.message : String(e)); }
    finally { busy = false; if (pending && !disposed) { pending = false; void refresh(); } }
   };
+  const refreshHealth = () => {
+   api.getHealth().then(h => { if (!disposed) {setHealth(h); setHealthFailed(false); useOfficeStore.getState().setProviderCatalog(h.providers);} }).catch(() => {if (!disposed) setHealthFailed(true);});
+  };
   refreshRef.current = () => { void refresh(); };
-  api.getHealth().then(h => { if (!disposed) {setHealth(h); useOfficeStore.getState().setProviderCatalog(h.providers);} }).catch(() => {if (!disposed) setHealthFailed(true);});
+  refreshHealth();
   const connect = () => {
    socket = new WebSocket((location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/ws/office');
-   socket.onopen = () => { if (!disposed) {setConnection('实时连接'); void refresh();} };
+   socket.onopen = () => { if (!disposed) {setConnection('实时连接'); void refresh(); refreshHealth();} };
    socket.onmessage = ({data}) => {
     if (disposed) return;
     try {

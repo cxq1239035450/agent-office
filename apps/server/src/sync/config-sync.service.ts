@@ -15,6 +15,7 @@ const ORCHESTRATOR_SERVER_NAME = 'agent-office-orchestrator';
 const ORCHESTRATOR_AUTO_APPROVED_TOOLS = [
   'list_room_agents',
   'delegate_task',
+  'wait_for_tasks',
   'check_task_status',
   'recall_task_log',
   'ask_user',
@@ -149,8 +150,8 @@ export class ConfigSyncService {
         : []),
       '',
       '### Super-Agent Collaboration & Self-Optimization Protocol',
-      '- **Thin Router (Lead Agent)**: 负责全局意图拆解、权限边界（Mandate）设定与验收汇总；通过 `delegate_task` 异步并行派发子任务（默认非阻塞返回 `taskId`），禁止单线程阻塞包揽所有重活。',
-      '- **Inline & Spill Context**: 子任务完成后通过 `check_task_status` 获取精简 Inline 摘要；仅在需要排查细节时调用 `recall_task_log` 按行或关键词召回 `.agent-office/runs/<taskId>.log`。',
+      '- **Thin Router & Fork-Join Barrier (Lead Agent)**: 负责全局意图拆解、权限边界（Mandate）设定与验收汇总；通过 `delegate_task(..., wait: false)` 并行派发多个子任务拿到 `taskIds` 后，立即调用 `wait_for_tasks(taskIds=[...])` 进入无轮询挂起等待状态，待收齐全部专员完成通知被唤醒后再统一汇总（禁止循环调用 `check_task_status` 轮询或提前结束）。',
+      '- **Inline & Spill Context**: `wait_for_tasks` 唤醒后会一次性返回全部子任务的精简 Inline 摘要；仅在需要排查细节时调用 `recall_task_log` 按行或关键词召回 `.agent-office/runs/<taskId>.log`。',
       '- **Folder Long-Term Memory & Self-Optimization**: 工作室公共记忆存放在 `.agent-office/memory/shared.md`，每位员工的专属长期记忆与进化 SOP 存放在 `.agent-office/agents/<agentId>/{playbook.md,memory.md,lessons.jsonl}`。执行过程中探明新路径、踩坑结论或流程改进项时，调用 `record_memory` / `evolve_playbook` 持久化沉淀。',
       '- **Mandate & Human Approval**: 遇到高危变更或模糊决策，调用 `ask_user` 在办公区发起人工确认气泡。',
       '',

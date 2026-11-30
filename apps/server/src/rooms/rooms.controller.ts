@@ -500,6 +500,27 @@ export class RoomsController {
     );
   }
 
+  @Post('rooms/:roomId/tasks/wait')
+  waitForTasks(
+    @Param('roomId') roomId: string,
+    @Body()
+    body?: {
+      taskIds?: string[];
+      waiterTaskId?: string;
+      timeoutMs?: number;
+    },
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    if (body?.taskIds !== undefined && !Array.isArray(body.taskIds)) {
+      throw new BadRequestException('taskIds must be an array of task IDs');
+    }
+    return this.runtimeService.waitForTasks(room, {
+      taskIds: body?.taskIds,
+      waiterTaskId: body?.waiterTaskId,
+      timeoutMs: body?.timeoutMs,
+    });
+  }
+
   @Get('rooms/:roomId/tasks/:taskId')
   getTask(
     @Param('roomId') roomId: string,

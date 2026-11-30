@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  OnModuleDestroy,
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -33,14 +34,51 @@ import { ApprovalService } from './approval.service';
 import { TaskScheduler } from './task-scheduler';
 
 const MAX_PROMPT_LENGTH = 64_000;
+const TERMINAL_TASK_STATUSES = new Set<TaskRecord['status']>([
+  'completed',
+  'failed',
+  'stalled',
+  'cancelled',
+]);
+
+function isTerminalTaskStatus(status: TaskRecord['status']): boolean {
+  return TERMINAL_TASK_STATUSES.has(status);
+}
+
+export interface WaitForTasksResult {
+  allCompleted: boolean;
+  timedOut: boolean;
+  total: number;
+  completedCount: number;
+  pendingCount: number;
+  tasks: Array<{
+    id: string;
+    agentId: string;
+    agentName: string;
+    status: TaskRecord['status'];
+    summary?: string;
+    error?: string;
+    worktreeBranch?: string;
+    logPath?: string;
+    completedAt?: string;
+  }>;
+}
 
 @Injectable()
-export class RuntimeService {
+export class RuntimeService implements OnModuleDestroy {
   private readonly adapters: Record<CliProvider, CliRuntimeAdapter>;
   private readonly memory: MemoryService;
   private readonly approvals: ApprovalService;
   /** Per-agent (`roomId:agentId`) FIFO execution chains; distinct agents run concurrently. */
   private readonly scheduler = new TaskScheduler();
+  /** Child task IDs whose completion notifications were already delivered to Lead via `wait_for_tasks`. */
+  private readonly deliveredToWaiterTaskIds = new Set<string>();
+  /** Parent task IDs whose Lead turn already exited while delegated workers are still running (Fan-In CountDownLatch). */
+  private readonly pendingParentBarriers = new Map<
+    string,
+    { room: RoomConfig; notifiedIds: Set<string> }
+  >();
+  private readonly unsubscribeStateChange?: () => void;
 
   constructor(
     private readonly gateway: OfficeGateway,
@@ -56,6 +94,22 @@ export class RuntimeService {
       antigravity: new AntigravityAdapter(),
       codex: new CodexAdapter(),
     };
+    this.unsubscribeStateChange = this.stateStore.onStateChange(() => {
+      this.evaluatePendingParentBarriers();
+    });
+  }
+
+  onModuleDestroy(): void {
+    this.unsubscribeStateChange?.();
+  }
+
+  private markDeliveredToWaiter(ids: Iterable<string>): void {
+    if (this.deliveredToWaiterTaskIds.size > 2000) {
+      this.deliveredToWaiterTaskIds.clear();
+    }
+    for (const id of ids) {
+      this.deliveredToWaiterTaskIds.add(id);
+    }
   }
 
   /** Allows test harnesses to swap a mock adapter without spawning external CLIs. */
@@ -136,6 +190,18 @@ export class RuntimeService {
           ? immediateSession?.sessionId
           : undefined);
 
+      const resolvedParentTaskId =
+        dto.parentTaskId ??
+        (routeMode === 'delegated'
+          ? this.stateStore
+              .listRoomTasks(room.id, 25)
+              .find(
+                (t) =>
+                  t.agentId === room.leadAgentId &&
+                  (t.status === 'running' || t.status === 'waiting_approval'),
+              )?.id
+          : undefined);
+
       const initialTask: TaskRecord = {
         id: taskId,
         roomId: room.id,
@@ -143,7 +209,7 @@ export class RuntimeService {
         agentName: agent.name,
         provider: agent.provider,
         routeMode,
-        parentTaskId: dto.parentTaskId,
+        parentTaskId: resolvedParentTaskId,
         mandate: dto.mandate,
         prompt: cleanPrompt,
         status: isQueuedBehindActive ? 'queued' : 'running',
@@ -376,8 +442,20 @@ export class RuntimeService {
       );
 
     const now = new Date().toISOString();
+    for (const [parentId, entry] of Array.from(
+      this.pendingParentBarriers.entries(),
+    )) {
+      if (
+        entry.room.id === roomId &&
+        entry.room.leadAgentId === agentId &&
+        (!taskId || parentId === taskId)
+      ) {
+        this.pendingParentBarriers.delete(parentId);
+      }
+    }
     for (const t of active) {
       this.watchdog.unregister(t.id);
+      this.pendingParentBarriers.delete(t.id);
       this.stateStore.updateTask(t.id, {
         status: 'cancelled',
         error: '已手动停止任务',
@@ -398,6 +476,416 @@ export class RuntimeService {
       status: 'idle',
       bubbleText: '已停止',
     });
+  }
+
+  /**
+   * Event-driven Fork-Join Barrier (`wait_for_tasks`):
+   * Suspends the caller (Lead Agent) without polling while pausing its Watchdog stall timer,
+   * emits live `(done/total)` progress bubbles as each worker notifies completion,
+   * and resolves immediately once all target worker tasks reach a terminal state.
+   */
+  async waitForTasks(
+    room: RoomConfig,
+    params: {
+      taskIds?: string[];
+      waiterTaskId?: string;
+      timeoutMs?: number;
+    },
+  ): Promise<WaitForTasksResult> {
+    const leadAgent = room.agents.find((a) => a.id === room.leadAgentId);
+    const activeLeadTask = this.stateStore
+      .listRoomTasks(room.id, 25)
+      .find(
+        (t) =>
+          t.agentId === room.leadAgentId &&
+          (t.status === 'running' || t.status === 'waiting_approval'),
+      );
+    const resolvedWaiterTaskId =
+      params.waiterTaskId &&
+      this.stateStore.getTask(params.waiterTaskId)?.roomId === room.id
+        ? params.waiterTaskId
+        : activeLeadTask?.id;
+
+    let targetIds: string[] = [];
+    if (params.taskIds && params.taskIds.length > 0) {
+      const deduped = Array.from(
+        new Set(params.taskIds.map((id) => id.trim()).filter(Boolean)),
+      );
+      for (const id of deduped) {
+        const found = this.stateStore.getTask(id);
+        if (!found || found.roomId !== room.id) {
+          throw new NotFoundException(`Task ${id} not found in room ${room.id}`);
+        }
+      }
+      targetIds = deduped;
+    } else if (resolvedWaiterTaskId) {
+      targetIds = this.stateStore
+        .listChildTasks(room.id, resolvedWaiterTaskId)
+        .map((t) => t.id);
+    }
+
+    const formatResult = (
+      records: TaskRecord[],
+      timedOut: boolean,
+    ): WaitForTasksResult => {
+      const tasks = records.map((t) => ({
+        id: t.id,
+        agentId: t.agentId,
+        agentName: t.agentName,
+        status: t.status,
+        summary: t.summary,
+        error: t.error,
+        worktreeBranch: t.worktreeBranch,
+        logPath: t.logPath,
+        completedAt: t.completedAt,
+      }));
+      const completedCount = tasks.filter((t) =>
+        isTerminalTaskStatus(t.status),
+      ).length;
+      return {
+        allCompleted: completedCount === tasks.length,
+        timedOut,
+        total: tasks.length,
+        completedCount,
+        pendingCount: tasks.length - completedCount,
+        tasks,
+      };
+    };
+
+    if (targetIds.length === 0) {
+      return formatResult([], false);
+    }
+
+    const readTargets = () =>
+      targetIds
+        .map((id) => this.stateStore.getTask(id))
+        .filter((t): t is TaskRecord => Boolean(t));
+
+    const initialRecords = readTargets();
+    const seenTerminal = new Set<string>(
+      initialRecords
+        .filter((t) => isTerminalTaskStatus(t.status))
+        .map((t) => t.id),
+    );
+
+    if (seenTerminal.size >= targetIds.length) {
+      this.markDeliveredToWaiter(seenTerminal);
+      if (leadAgent) {
+        this.gateway.broadcast({
+          id: randomUUID(),
+          timestamp: new Date().toISOString(),
+          roomId: room.id,
+          agentId: leadAgent.id,
+          provider: leadAgent.provider,
+          taskId: resolvedWaiterTaskId,
+          status: 'thinking',
+          bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，继续汇总…`,
+        });
+      }
+      return formatResult(initialRecords, false);
+    }
+
+    const safeTimeoutMs = Number.isFinite(params.timeoutMs)
+      ? Math.min(1_800_000, Math.max(1_000, Math.floor(Number(params.timeoutMs))))
+      : 900_000;
+
+    if (resolvedWaiterTaskId) {
+      this.watchdog.setChildrenWaitPause(resolvedWaiterTaskId, true);
+      const waiterTask = this.stateStore.getTask(resolvedWaiterTaskId);
+      if (waiterTask?.logPath) {
+        void this.stateStore
+          .appendTaskSpillLog(
+            waiterTask.logPath,
+            `[Barrier] 主管进入挂起等待状态 (${seenTerminal.size}/${targetIds.length})，等待子任务完成通知: ${targetIds.join(', ')}\n`,
+            'stdout',
+          )
+          .catch(() => {});
+      }
+    }
+
+    if (leadAgent) {
+      this.gateway.broadcast({
+        id: randomUUID(),
+        timestamp: new Date().toISOString(),
+        roomId: room.id,
+        agentId: leadAgent.id,
+        provider: leadAgent.provider,
+        taskId: resolvedWaiterTaskId,
+        status: 'delegating',
+        bubbleText: `等待团队回执 (${seenTerminal.size}/${targetIds.length})…`,
+      });
+    }
+
+    let unsubscribe: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      const timedOut = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (didTimeout: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(didTimeout);
+        };
+
+        const checkProgress = () => {
+          if (settled) return;
+          if (resolvedWaiterTaskId) {
+            const waiter = this.stateStore.getTask(resolvedWaiterTaskId);
+            if (waiter && isTerminalTaskStatus(waiter.status)) {
+              finish(false);
+              return;
+            }
+          }
+
+          const current = readTargets();
+          const newlyDone = current.filter(
+            (t) => isTerminalTaskStatus(t.status) && !seenTerminal.has(t.id),
+          );
+          if (newlyDone.length === 0) return;
+
+          const waiter = resolvedWaiterTaskId
+            ? this.stateStore.getTask(resolvedWaiterTaskId)
+            : undefined;
+          for (const doneTask of newlyDone) {
+            seenTerminal.add(doneTask.id);
+            if (waiter?.logPath) {
+              void this.stateStore
+                .appendTaskSpillLog(
+                  waiter.logPath,
+                  `[Barrier] 收到 ${doneTask.agentName} (${doneTask.id}) 完成通知 (${seenTerminal.size}/${targetIds.length}) -> ${doneTask.status}\n`,
+                  'stdout',
+                )
+                .catch(() => {});
+            }
+          }
+
+          if (seenTerminal.size >= targetIds.length) {
+            finish(false);
+            return;
+          }
+
+          if (leadAgent) {
+            const lastDone = newlyDone[newlyDone.length - 1];
+            const remaining = targetIds.length - seenTerminal.size;
+            this.gateway.broadcast({
+              id: randomUUID(),
+              timestamp: new Date().toISOString(),
+              roomId: room.id,
+              agentId: leadAgent.id,
+              provider: leadAgent.provider,
+              taskId: resolvedWaiterTaskId,
+              status: 'delegating',
+              bubbleText: `已收到${lastDone.agentName}汇报 (${seenTerminal.size}/${targetIds.length})，等待其余 ${remaining} 人…`,
+            });
+          }
+        };
+
+        unsubscribe = this.stateStore.onStateChange(checkProgress);
+        timer = setTimeout(() => finish(true), safeTimeoutMs);
+        // Re-check immediately in case a worker finished right during subscription setup
+        checkProgress();
+      });
+
+      const finalRecords = readTargets();
+      const completedIds = finalRecords
+        .filter((t) => isTerminalTaskStatus(t.status))
+        .map((t) => t.id);
+
+      if (!timedOut && completedIds.length === targetIds.length) {
+        this.markDeliveredToWaiter(completedIds);
+        if (leadAgent) {
+          this.gateway.broadcast({
+            id: randomUUID(),
+            timestamp: new Date().toISOString(),
+            roomId: room.id,
+            agentId: leadAgent.id,
+            provider: leadAgent.provider,
+            taskId: resolvedWaiterTaskId,
+            status: 'thinking',
+            bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，已唤醒，正在汇总…`,
+          });
+        }
+      }
+
+      return formatResult(finalRecords, timedOut);
+    } finally {
+      unsubscribe?.();
+      if (timer) clearTimeout(timer);
+      if (resolvedWaiterTaskId) {
+        this.watchdog.setChildrenWaitPause(resolvedWaiterTaskId, false);
+        this.watchdog.heartbeat(resolvedWaiterTaskId);
+      }
+    }
+  }
+
+  private registerPendingParentBarrier(
+    room: RoomConfig,
+    parentTaskId: string,
+  ): void {
+    const siblings = this.stateStore.listChildTasks(room.id, parentTaskId);
+    if (siblings.length === 0) return;
+    const undelivered = siblings.filter(
+      (s) => !this.deliveredToWaiterTaskIds.has(s.id),
+    );
+    if (undelivered.length === 0) return;
+
+    if (!this.pendingParentBarriers.has(parentTaskId)) {
+      const alreadyTerminal = new Set(
+        siblings
+          .filter((s) => isTerminalTaskStatus(s.status))
+          .map((s) => s.id),
+      );
+      this.pendingParentBarriers.set(parentTaskId, {
+        room,
+        notifiedIds: alreadyTerminal,
+      });
+    }
+
+    const activeCount = siblings.filter(
+      (s) => !isTerminalTaskStatus(s.status),
+    ).length;
+    const doneCount = siblings.length - activeCount;
+    const lead = room.agents.find((a) => a.id === room.leadAgentId);
+    if (activeCount > 0 && lead) {
+      this.gateway.broadcast({
+        id: randomUUID(),
+        timestamp: new Date().toISOString(),
+        roomId: room.id,
+        agentId: lead.id,
+        provider: lead.provider,
+        taskId: parentTaskId,
+        status: 'delegating',
+        bubbleText: `等待团队回执 (${doneCount}/${siblings.length})，集齐后自动唤醒…`,
+      });
+    } else if (activeCount === 0) {
+      this.evaluatePendingParentBarriers();
+    }
+  }
+
+  private evaluatePendingParentBarriers(): void {
+    if (this.pendingParentBarriers.size === 0) return;
+
+    for (const [parentTaskId, entry] of Array.from(
+      this.pendingParentBarriers.entries(),
+    )) {
+      const parentTask = this.stateStore.getTask(parentTaskId);
+      // Only wake via session-resume fallback AFTER the parent router turn itself has exited
+      if (parentTask && !isTerminalTaskStatus(parentTask.status)) {
+        continue;
+      }
+      if (parentTask?.status === 'cancelled') {
+        this.pendingParentBarriers.delete(parentTaskId);
+        continue;
+      }
+
+      const siblings = this.stateStore.listChildTasks(
+        entry.room.id,
+        parentTaskId,
+      );
+      if (siblings.length === 0) {
+        this.pendingParentBarriers.delete(parentTaskId);
+        continue;
+      }
+
+      const newlyDone = siblings.filter(
+        (s) => isTerminalTaskStatus(s.status) && !entry.notifiedIds.has(s.id),
+      );
+      for (const d of newlyDone) {
+        entry.notifiedIds.add(d.id);
+      }
+
+      const remaining = siblings.filter((s) => !isTerminalTaskStatus(s.status));
+      const lead = entry.room.agents.find(
+        (a) => a.id === entry.room.leadAgentId,
+      );
+
+      if (remaining.length > 0) {
+        if (newlyDone.length > 0 && lead) {
+          const lastDone = newlyDone[newlyDone.length - 1];
+          const doneCount = siblings.length - remaining.length;
+          this.gateway.broadcast({
+            id: randomUUID(),
+            timestamp: new Date().toISOString(),
+            roomId: entry.room.id,
+            agentId: lead.id,
+            provider: lead.provider,
+            taskId: parentTaskId,
+            status: 'delegating',
+            bubbleText: `已收到${lastDone.agentName}汇报 (${doneCount}/${siblings.length})，等待其余 ${remaining.length} 人…`,
+          });
+        }
+        continue;
+      }
+
+      // All N/N delegated children under parentTaskId have reached terminal status!
+      this.pendingParentBarriers.delete(parentTaskId);
+      const undeliveredSiblings = siblings.filter(
+        (s) => !this.deliveredToWaiterTaskIds.has(s.id),
+      );
+      if (undeliveredSiblings.length === 0 || !lead) {
+        continue;
+      }
+
+      this.markDeliveredToWaiter(siblings.map((s) => s.id));
+      this.wakeLeadWithConsolidatedResults(
+        entry.room,
+        lead,
+        siblings,
+        parentTask,
+      );
+    }
+  }
+
+  private wakeLeadWithConsolidatedResults(
+    room: RoomConfig,
+    lead: AgentProfile,
+    completedSiblings: TaskRecord[],
+    parentTask?: TaskRecord,
+  ): void {
+    this.gateway.broadcast({
+      id: randomUUID(),
+      timestamp: new Date().toISOString(),
+      roomId: room.id,
+      agentId: lead.id,
+      provider: lead.provider,
+      taskId: parentTask?.id,
+      status: 'thinking',
+      bubbleText: `已收齐全部汇报 (${completedSiblings.length}/${completedSiblings.length})，已唤醒，正在汇总…`,
+    });
+
+    const sections = completedSiblings.map((t, idx) =>
+      [
+        `### [${idx + 1}/${completedSiblings.length}] ${t.agentName} (${t.agentId})`,
+        `- 任务 ID: ${t.id}`,
+        `- 终态: ${t.status}`,
+        ...(t.worktreeBranch ? [`- Git Worktree 分支: ${t.worktreeBranch}`] : []),
+        ...(t.logPath ? [`- 溢写日志句柄 (Spill Log): ${t.logPath}`] : []),
+        ...(t.error ? [`- 错误详情: ${t.error}`] : []),
+        `- Inline 摘要:\n${t.summary ?? '(无摘要输出)'}`,
+      ].join('\n'),
+    );
+
+    const callbackPrompt = [
+      `[团队任务全部回执汇总 (${completedSiblings.length}/${completedSiblings.length})]`,
+      ...(parentTask ? [`原主管任务目标: ${parentTask.prompt}`] : []),
+      '',
+      ...sections,
+      '',
+      `所有委派专员均已执行完毕并通知到位。请结合以上全部专员的回执结果完成验收与最终汇总交付（如需查阅某位专员的完整原始输出，可按需调用 recall_task_log）。`,
+    ].join('\n');
+
+    const resumeSessionId =
+      parentTask?.sessionId ??
+      this.stateStore.getAgentSession(room.id, lead.id)?.sessionId;
+
+    void this.dispatchTask(room, lead, {
+      prompt: callbackPrompt,
+      routeMode: 'router',
+      parentTaskId: parentTask?.id ?? completedSiblings[0]?.id,
+      sessionId: resumeSessionId,
+      async: true,
+    }).catch(() => {});
   }
 
   listRoomTasks(roomId: string, limit = 50): TaskRecord[] {
@@ -669,30 +1157,31 @@ export class RuntimeService {
         updatedAt: completedAt,
       });
 
-      // Event-driven Router callback awakening when delegated worker finishes
+      // Premature-exit safety net: if Lead finished its turn while delegated workers are still running,
+      // register a Fan-In CountDownLatch so Lead automatically wakes once all N/N workers complete.
+      if (agent.id === room.leadAgentId && finalTask.status !== 'cancelled') {
+        const activeChildren = this.stateStore
+          .listChildTasks(room.id, finalTask.id)
+          .filter((c) => !isTerminalTaskStatus(c.status));
+        if (activeChildren.length > 0) {
+          this.registerPendingParentBarrier(room, finalTask.id);
+        }
+      }
+
+      // Event-driven Fan-In Router awakening when delegated worker finishes
       if (dto.autoWakeLead && task.routeMode === 'delegated') {
         const lead = room.agents.find((a) => a.id === room.leadAgentId);
-        if (lead && lead.id !== agent.id) {
-          const callbackPrompt = [
-            `[Worker 异步任务回执]`,
-            `- 专员: ${agent.name} (${agent.id})`,
-            `- 任务 ID: ${finalTask.id}`,
-            `- 状态: ${finalTask.status}`,
-            ...(finalTask.worktreeBranch
-              ? [`- Git Worktree 分支: ${finalTask.worktreeBranch}`]
-              : []),
-            ...(finalTask.logPath
-              ? [`- 溢写日志句柄 (Spill Log): ${finalTask.logPath}`]
-              : []),
-            `- Inline 摘要:\n${inlineSummary}`,
-            `\n请验收结果并决定是否合并或继续派发后续步骤。如需查看详细输出，请调用 recall_task_log(taskId="${finalTask.id}")。`,
-          ].join('\n');
-          void this.dispatchTask(room, lead, {
-            prompt: callbackPrompt,
-            routeMode: 'router',
-            parentTaskId: finalTask.id,
-            async: true,
-          }).catch(() => {});
+        if (
+          lead &&
+          lead.id !== agent.id &&
+          !this.deliveredToWaiterTaskIds.has(finalTask.id)
+        ) {
+          if (finalTask.parentTaskId) {
+            this.registerPendingParentBarrier(room, finalTask.parentTaskId);
+          } else {
+            this.markDeliveredToWaiter([finalTask.id]);
+            this.wakeLeadWithConsolidatedResults(room, lead, [finalTask]);
+          }
         }
       }
 

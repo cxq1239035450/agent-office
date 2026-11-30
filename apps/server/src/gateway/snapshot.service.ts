@@ -24,8 +24,13 @@ export class SnapshotService implements OnModuleInit, OnModuleDestroy {
   for (const room of rooms) for (const agent of room.agents) {
    const own = all.filter(t => t.roomId === room.id && t.agentId === agent.id);
    const task = own.find(t => t.status === 'running' || t.status === 'waiting_approval') ?? own.find(t => t.status === 'queued') ?? own[0];
-   const status: AgentWorkStatus = !task ? 'idle' : task.status === 'waiting_approval' ? 'waiting_approval' : active.has(task.status) ? 'thinking' : ['failed','stalled'].includes(task.status) ? 'error' : 'idle';
-   agentStates[room.id + ':' + agent.id] = {roomId: room.id, agentId: agent.id, status, taskId: task?.id, lastUpdated: task?.heartbeatAt ?? room.updatedAt, approvalId: approvals.find(a => a.taskId === task?.id && a.agentId === agent.id && a.roomId === room.id)?.id, worktreeBranch: task?.worktreeBranch};
+   const children = task ? all.filter(t => t.roomId === room.id && t.parentTaskId === task.id) : [];
+   const activeChildren = children.filter(c => active.has(c.status));
+   const waitingOnChildren = Boolean(task && children.length > 0 && activeChildren.length > 0 && task.status !== 'cancelled');
+   const doneChildren = children.length - activeChildren.length;
+   const status: AgentWorkStatus = !task ? 'idle' : task.status === 'waiting_approval' ? 'waiting_approval' : waitingOnChildren ? 'delegating' : active.has(task.status) ? 'thinking' : ['failed','stalled'].includes(task.status) ? 'error' : 'idle';
+   const bubbleText = waitingOnChildren ? `等待团队回执 (${doneChildren}/${children.length})…` : undefined;
+   agentStates[room.id + ':' + agent.id] = {roomId: room.id, agentId: agent.id, status, taskId: task?.id, bubbleText, lastUpdated: task?.heartbeatAt ?? room.updatedAt, approvalId: approvals.find(a => a.taskId === task?.id && a.agentId === agent.id && a.roomId === room.id)?.id, worktreeBranch: task?.worktreeBranch};
   }
   return {serverId:this.serverId,revision:this.store.revision,rooms,tasks,approvals,agentStates};
  }

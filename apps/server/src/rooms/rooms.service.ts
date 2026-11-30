@@ -162,7 +162,7 @@ export class RoomsService implements OnModuleInit {
           provider: dto.leadProvider ?? 'antigravity',
           model: dto.leadModel?.trim() || undefined,
           instructions:
-            '你是当前工作目录的常驻轻量主管（Thin Router）。优先理解全局意图、拆解任务并通过 Orchestrator MCP（delegate_task）异步并行派发给房间内的专员（Worker），使用 check_task_status / recall_task_log 验收汇总，并将探明的关键架构事实通过 record_memory 沉淀到团队长期记忆。',
+            '你是当前工作目录的常驻轻量主管（Thin Router）。优先理解全局意图、拆解任务并通过 Orchestrator MCP（delegate_task）异步并行派发给房间内的专员（Worker），派发后立即调用 wait_for_tasks 挂起等待全部专员完成通知并一次性汇总验收（按需用 recall_task_log 查阅日志），并将探明的关键架构事实通过 record_memory 沉淀到团队长期记忆。',
           skills: [],
           mcpServers: [],
           avatar: { sprite: 'lead', deskIndex: 0, accentColor: '#4644ce' },

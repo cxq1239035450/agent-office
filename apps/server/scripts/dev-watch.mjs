@@ -1,18 +1,40 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const serverRoot = resolve(__dirname, '..');
-const tscCli = resolve(
-  serverRoot,
-  '..',
-  '..',
-  'node_modules',
-  'typescript',
-  'bin',
-  'tsc',
-);
+const repoRoot = resolve(serverRoot, '..', '..');
+const sharedRoot = resolve(repoRoot, 'packages', 'shared');
+const tscCli = resolve(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+
+function getLatestMtimeMs(dir) {
+  let latest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = resolve(dir, entry.name);
+    if (entry.isDirectory()) {
+      latest = Math.max(latest, getLatestMtimeMs(fullPath));
+    } else {
+      latest = Math.max(latest, statSync(fullPath).mtimeMs);
+    }
+  }
+  return latest;
+}
+
+// 0. Ensure @agent-office/shared dist is up-to-date when running server dev standalone
+const sharedDts = resolve(sharedRoot, 'dist', 'index.d.ts');
+const sharedSrcDir = resolve(sharedRoot, 'src');
+if (
+  existsSync(sharedSrcDir) &&
+  (!existsSync(sharedDts) ||
+    getLatestMtimeMs(sharedSrcDir) > statSync(sharedDts).mtimeMs)
+) {
+  execFileSync(process.execPath, [tscCli, '-p', 'tsconfig.json'], {
+    cwd: sharedRoot,
+    stdio: 'inherit',
+  });
+}
 
 // 1. Initial compile with full NestJS emitDecoratorMetadata
 execFileSync(process.execPath, [tscCli, '-p', 'tsconfig.json'], {

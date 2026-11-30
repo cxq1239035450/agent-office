@@ -313,6 +313,39 @@ export function sanitizeCliIdentifier(
   return trimmed;
 }
 
+function resolveCodexNativeFromPrefix(prefixDir: string): string | undefined {
+  const isArm = process.arch === 'arm64';
+  const pkgSuffix = isArm ? 'codex-win32-arm64' : 'codex-win32-x64';
+  const triple = isArm ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+  const candidates = [
+    join(prefixDir, 'codex.exe'),
+    join(
+      prefixDir,
+      'node_modules',
+      '@openai',
+      'codex',
+      'node_modules',
+      '@openai',
+      pkgSuffix,
+      'vendor',
+      triple,
+      'bin',
+      'codex.exe',
+    ),
+    join(
+      prefixDir,
+      'node_modules',
+      '@openai',
+      pkgSuffix,
+      'vendor',
+      triple,
+      'bin',
+      'codex.exe',
+    ),
+  ];
+  return candidates.find((c) => existsSync(c));
+}
+
 /**
  * Resolves a CLI binary on Windows/POSIX so native `.exe` binaries run with `shell: false`
  * (zero cmd.exe argument parsing / command injection surface).
@@ -323,6 +356,32 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
 } {
   const cached = resolvedBinCache.get(binName);
   if (cached) return cached;
+
+  const envOverride = (
+    binName === 'agy'
+      ? process.env.AGENT_OFFICE_AGY_BIN
+      : process.env.AGENT_OFFICE_CODEX_BIN
+  )?.trim();
+  if (envOverride && existsSync(envOverride)) {
+    const lower = envOverride.toLowerCase();
+    if (
+      binName === 'codex' &&
+      (lower.endsWith('.cmd') || lower.endsWith('.bat'))
+    ) {
+      const nativeExe = resolveCodexNativeFromPrefix(dirname(envOverride));
+      if (nativeExe) {
+        const res = { command: nativeExe, useShell: false };
+        resolvedBinCache.set(binName, res);
+        return res;
+      }
+    }
+    const useShell =
+      process.platform === 'win32' &&
+      (lower.endsWith('.cmd') || lower.endsWith('.bat'));
+    const res = { command: envOverride, useShell };
+    resolvedBinCache.set(binName, res);
+    return res;
+  }
 
   if (process.platform !== 'win32') {
     const res = { command: binName, useShell: false };
@@ -353,13 +412,68 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
         c.toLowerCase().endsWith('.cmd') || c.toLowerCase().endsWith('.bat'),
     );
     if (cmdHit) {
+      if (binName === 'codex') {
+        const nativeExe = resolveCodexNativeFromPrefix(dirname(cmdHit));
+        if (nativeExe) {
+          const res = { command: nativeExe, useShell: false };
+          resolvedBinCache.set(binName, res);
+          return res;
+        }
+      }
       // Only .cmd/.bat wrappers require cmd.exe on Node 22 Windows (CVE-2024-27980)
       const res = { command: cmdHit, useShell: true };
       resolvedBinCache.set(binName, res);
       return res;
     }
   } catch {
-    // Fallback below
+    // Fallback to common local CLI directories below
+  }
+
+  const cliRoots = [
+    process.env.AGENT_OFFICE_CLI_ROOT?.trim(),
+    'E:\\CLI',
+    'D:\\CLI',
+    'C:\\CLI',
+    process.env.APPDATA ? join(process.env.APPDATA, 'npm') : undefined,
+    process.env.LOCALAPPDATA
+      ? join(process.env.LOCALAPPDATA, 'Programs')
+      : undefined,
+  ].filter((x): x is string => Boolean(x));
+
+  if (binName === 'agy') {
+    for (const root of cliRoots) {
+      const agyCandidates = [
+        join(root, 'antigravity', 'agy.exe'),
+        join(root, 'agy', 'agy.exe'),
+        join(root, 'agy.exe'),
+        join(root, 'Antigravity', 'bin', 'agy.exe'),
+      ];
+      const hit = agyCandidates.find((c) => existsSync(c));
+      if (hit) {
+        const res = { command: hit, useShell: false };
+        resolvedBinCache.set(binName, res);
+        return res;
+      }
+    }
+  } else {
+    for (const root of cliRoots) {
+      for (const dir of [join(root, 'codex'), root]) {
+        const nativeHit = resolveCodexNativeFromPrefix(dir);
+        if (nativeHit) {
+          const res = { command: nativeHit, useShell: false };
+          resolvedBinCache.set(binName, res);
+          return res;
+        }
+        for (const ext of ['codex.cmd', 'codex.bat']) {
+          const cmdCandidate = join(dir, ext);
+          if (existsSync(cmdCandidate)) {
+            const res = { command: cmdCandidate, useShell: true };
+            resolvedBinCache.set(binName, res);
+            return res;
+          }
+        }
+      }
+    }
   }
 
   return { command: binName, useShell: false };
@@ -423,15 +537,27 @@ export function buildEnvWithGit(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
   if (process.platform === 'win32') {
+    const extraDirs: string[] = [];
     const gitBin = resolveGitBinary();
     if (gitBin.includes('\\')) {
-      const gitDir = dirname(gitBin);
+      extraDirs.push(dirname(gitBin));
+    }
+    for (const cliName of ['agy', 'codex'] as const) {
+      const resolved = resolveSafeCliBinary(cliName);
+      if (resolved.command.includes('\\')) {
+        extraDirs.push(dirname(resolved.command));
+      }
+    }
+    if (extraDirs.length > 0) {
       const pathKey =
         Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
-      const currentPath = env[pathKey] ?? '';
-      if (!currentPath.toLowerCase().includes(gitDir.toLowerCase())) {
-        env[pathKey] = currentPath ? `${gitDir};${currentPath}` : gitDir;
+      let currentPath = env[pathKey] ?? '';
+      for (const dir of extraDirs) {
+        if (!currentPath.toLowerCase().includes(dir.toLowerCase())) {
+          currentPath = currentPath ? `${dir};${currentPath}` : dir;
+        }
       }
+      env[pathKey] = currentPath;
     }
   }
   return env;

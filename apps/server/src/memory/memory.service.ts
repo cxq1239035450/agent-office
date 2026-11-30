@@ -74,9 +74,10 @@ export class MemoryService {
     const roleHint =
       agent.roleType === 'lead'
         ? [
-            '- 收到综合目标后先拆解可并行的子任务，通过 `delegate_task` 分派给对应专员，避免自己单线程包揽全部细节。',
+            '- 收到综合目标后先拆解可并行的子任务，通过 `delegate_task(..., wait: false)` 并行分派给对应专员，避免单线程包揽全部细节。',
+            '- 并行派完子任务后，立即调用 `wait_for_tasks(taskIds=[...])` 进入挂起等待状态；严禁循环调用 `check_task_status` 空转轮询，也不要在专员未全部回执前提前结束。',
             '- 派单时明确填写 `mandate`（允许改动的目录、验收标准、禁止触碰项）。',
-            '- 汇总验收后，将跨岗位通用的架构认知写入 `shared` 记忆。',
+            '- 收齐全部专员回执并汇总验收后，将跨岗位通用的架构认知写入 `shared` 记忆。',
           ]
         : [
             '- 动手前先阅读个人长期记忆与已挂载的 `SKILL.md` 规范，避免重复全仓盲搜。',
@@ -646,6 +647,14 @@ export class MemoryService {
       '',
       `### 你的长期记忆 (memory.md)`,
       trimBlock(memoryRaw, eachBudget),
+      ...(agent.roleType === 'lead'
+        ? [
+            '',
+            `[主管并行派单与汇聚唤醒协议 (Fork-Join Barrier)]`,
+            `- 当你向多名专员派发任务时：先连续调用 \`delegate_task(..., wait=false)\` 并行派发拿到全部 \`taskId\`，随后立即调用一次 \`wait_for_tasks(taskIds=[...])\` 进入挂起等待状态。`,
+            `- 等待期间无需也不能循环调用 \`check_task_status\` 轮询；每名专员完成后会自动向屏障报到，收齐全部通知后系统会自动唤醒你并一次性返回所有专员的 Inline 摘要，届时再统一验收汇总（仅需深挖某份日志细节时再调用 \`recall_task_log\`）。`,
+          ]
+        : []),
       '',
       `[执行流程自我优化协议]`,
       `- 执行任务时若探明了新的关键文件路径、修复了隐蔽坑点、或总结出更稳妥的验证步骤：`,

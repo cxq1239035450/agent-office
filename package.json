@@ -8,9 +8,9 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "dev": "pnpm --parallel --filter @agent-office/server --filter @agent-office/web dev",
-    "dev:server": "pnpm --filter @agent-office/server dev",
-    "dev:web": "pnpm --filter @agent-office/web dev",
+    "dev": "pnpm --filter @agent-office/shared --filter @agent-office/orchestrator-mcp build && pnpm --parallel --filter @agent-office/server --filter @agent-office/web dev",
+    "dev:server": "pnpm --filter @agent-office/shared --filter @agent-office/orchestrator-mcp build && pnpm --filter @agent-office/server dev",
+    "dev:web": "pnpm --filter @agent-office/shared build && pnpm --filter @agent-office/web dev",
     "desktop:dev": "pnpm --filter @agent-office/desktop dev",
     "desktop:start": "pnpm --filter @agent-office/desktop run start",
     "desktop:pack": "pnpm --filter @agent-office/desktop run pack",

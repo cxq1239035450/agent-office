@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type {
   AgentWorkStatus,
   CliRuntimeAdapter,
@@ -40,9 +40,10 @@ const FALLBACK_CODEX_MODELS: ProviderModelOption[] = [
   { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
 ];
 
-const ORCHESTRATOR_MCP_APPROVAL_OVERRIDES: string[] = [
+const ORCHESTRATOR_AUTO_APPROVED_TOOLS = [
   'list_room_agents',
   'delegate_task',
+  'wait_for_tasks',
   'check_task_status',
   'recall_task_log',
   'ask_user',
@@ -50,10 +51,58 @@ const ORCHESTRATOR_MCP_APPROVAL_OVERRIDES: string[] = [
   'record_memory',
   'evolve_playbook',
   'recall_lessons',
-].flatMap((toolName) => [
-  '-c',
-  `mcp_servers.agent-office-orchestrator.tools.${toolName}.approval_mode="approve"`,
-]);
+] as const;
+
+function buildOrchestratorMcpOverrides(
+  request: RunTaskRequest,
+  cwd: string,
+): string[] {
+  const orchestratorEntryScript =
+    process.env.AGENT_OFFICE_ORCHESTRATOR_SCRIPT ??
+    resolve(
+      __dirname,
+      '..',
+      '..',
+      '..',
+      '..',
+      'packages',
+      'orchestrator-mcp',
+      'dist',
+      'index.js',
+    );
+  const serverUrl =
+    process.env.AGENT_OFFICE_SERVER_URL ??
+    `http://127.0.0.1:${process.env.PORT ?? 3001}`;
+  const isWorker =
+    request.agent.roleType === 'worker' || cwd !== request.room.folderPath;
+
+  const envEntries: Record<string, string> = {
+    AGENT_OFFICE_SERVER_URL: serverUrl,
+    AGENT_OFFICE_ROOM_ID: request.room.id,
+    AGENT_OFFICE_ROLE: isWorker ? 'worker' : 'lead',
+    AGENT_OFFICE_AGENT_ID: request.agent.id,
+    ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
+    ...(process.versions.electron ||
+    process.env.AGENT_OFFICE_ELECTRON_HOST === '1'
+      ? { ELECTRON_RUN_AS_NODE: '1' }
+      : {}),
+  };
+
+  const prefix = 'mcp_servers.agent-office-orchestrator';
+  const flags: string[] = [
+    '-c',
+    `${prefix}.command=${JSON.stringify(process.execPath)}`,
+    '-c',
+    `${prefix}.args=${JSON.stringify([orchestratorEntryScript])}`,
+  ];
+  for (const [k, v] of Object.entries(envEntries)) {
+    flags.push('-c', `${prefix}.env.${k}=${JSON.stringify(v)}`);
+  }
+  for (const toolName of ORCHESTRATOR_AUTO_APPROVED_TOOLS) {
+    flags.push('-c', `${prefix}.tools.${toolName}.approval_mode="approve"`);
+  }
+  return flags;
+}
 
 function discoverLocalCodexModels(): {
   defaultModel?: string;
@@ -192,7 +241,14 @@ export class CodexAdapter implements CliRuntimeAdapter {
       ...(request.memoryContext
         ? [
             request.sessionId
-              ? `[长期记忆提醒]\n你的专属长期记忆位于 \`.agent-office/agents/${request.agent.id}/\`。若本轮发现新的项目规律或流程改进，请调用 \`record_memory(agentId="${request.agent.id}", ...)\` / \`evolve_playbook(agentId="${request.agent.id}", ...)\`，或在回复末尾附带 \`<!-- MEMORY_NOTE: ... -->\`。`
+              ? [
+                  `[长期记忆提醒]\n你的专属长期记忆位于 \`.agent-office/agents/${request.agent.id}/\`。若本轮发现新的项目规律或流程改进，请调用 \`record_memory(agentId="${request.agent.id}", ...)\` / \`evolve_playbook(agentId="${request.agent.id}", ...)\`，或在回复末尾附带 \`<!-- MEMORY_NOTE: ... -->\`。`,
+                  ...(request.agent.roleType === 'lead'
+                    ? [
+                        `[主管并行派单与汇聚唤醒协议]\n向多名专员派发任务时，先连续调用 \`delegate_task(..., wait=false)\` 拿到全部 \`taskId\`，随后立即调用一次 \`wait_for_tasks(taskIds=[...])\` 挂起等待全部专员完成通知（严禁循环调用 \`check_task_status\` 轮询或未收齐回执就提前收尾）。`,
+                      ]
+                    : []),
+                ].join('\n\n')
               : request.memoryContext,
           ]
         : []),
@@ -247,12 +303,13 @@ export class CodexAdapter implements CliRuntimeAdapter {
 
     return new Promise((resolve) => {
       const modelFlags = selectedModel ? ['-m', selectedModel] : [];
+      const mcpOverrides = buildOrchestratorMcpOverrides(request, cwd);
       const args = safeSessionId
         ? [
             'exec',
             '-s',
             'workspace-write',
-            ...ORCHESTRATOR_MCP_APPROVAL_OVERRIDES,
+            ...mcpOverrides,
             'resume',
             '--trust',
             '--skip-git-repo-check',
@@ -267,7 +324,7 @@ export class CodexAdapter implements CliRuntimeAdapter {
             '--skip-git-repo-check',
             '-s',
             'workspace-write',
-            ...ORCHESTRATOR_MCP_APPROVAL_OVERRIDES,
+            ...mcpOverrides,
             ...modelFlags,
             '--json',
             '-',

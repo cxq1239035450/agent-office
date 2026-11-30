@@ -323,6 +323,15 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     return rows.map((r) => this.mapTaskRow(r));
   }
 
+  listChildTasks(roomId: string, parentTaskId: string): TaskRecord[] {
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM tasks WHERE room_id = ? AND parent_task_id = ? ORDER BY created_at ASC',
+      )
+      .all(roomId, parentTaskId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTaskRow(r));
+  }
+
   listActiveTasks(): TaskRecord[] {
     const rows = this.db
       .prepare(`SELECT * FROM tasks WHERE status IN ('queued', 'running', 'waiting_approval')`)
