@@ -5,13 +5,15 @@ import {
   ipcMain,
   Menu,
   shell,
+  type IpcMainInvokeEvent,
 } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 let mainWindow: BrowserWindow | null = null;
 let serverProcess: ChildProcess | null = null;
+let trustedOrigin: string | null = null;
 let isQuitting = false;
 
 interface ServerReadyMessage {
@@ -139,7 +141,7 @@ async function ensureAppUrl(): Promise<string> {
   const devUrl = process.env.AGENT_OFFICE_DEV_URL?.trim();
   if (devUrl) {
     // In dev mode, Vite proxies /api -> 127.0.0.1:3001; start local server if not already running.
-    const serverAlive = await isHttpAlive('http://127.0.0.1:3001/api/health');
+    const serverAlive = await isHttpAlive('http://127.0.0.1:3001/api/health?fast=1');
     if (!serverAlive) {
       const devServerEntry = resolve(
         __dirname,
@@ -211,15 +213,36 @@ function stopEmbeddedServer(): Promise<void> {
   });
 }
 
-function registerIpcHandlers(): void {
-  ipcMain.handle('desktop:meta', () => ({
-    isDesktop: true,
-    platform: process.platform,
-    version: app.getVersion(),
-    userDataDir: app.getPath('userData'),
-  }));
+function isTrustedIpcSender(event: IpcMainInvokeEvent): boolean {
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    return false;
+  }
+  const frameUrl = event.senderFrame?.url;
+  if (trustedOrigin && frameUrl) {
+    try {
+      return new URL(frameUrl).origin === trustedOrigin;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
 
-  ipcMain.handle('desktop:pick-directory', async () => {
+function registerIpcHandlers(): void {
+  ipcMain.handle('desktop:meta', (event) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error('Untrusted IPC sender');
+    }
+    return {
+      isDesktop: true,
+      platform: process.platform,
+      version: app.getVersion(),
+      userDataDir: app.getPath('userData'),
+    };
+  });
+
+  ipcMain.handle('desktop:pick-directory', async (event) => {
+    if (!isTrustedIpcSender(event)) return null;
     const result = mainWindow
       ? await dialog.showOpenDialog(mainWindow, {
           title: '选择工作区本地文件夹',
@@ -237,13 +260,23 @@ function registerIpcHandlers(): void {
     return result.filePaths[0];
   });
 
-  ipcMain.handle('desktop:open-path', async (_event, targetPath: unknown) => {
+  ipcMain.handle('desktop:open-path', async (event, targetPath: unknown) => {
+    if (!isTrustedIpcSender(event)) return false;
     if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
-    const errMsg = await shell.openPath(targetPath.trim());
+    const resolvedPath = resolve(targetPath.trim());
+    try {
+      if (!existsSync(resolvedPath) || !statSync(resolvedPath).isDirectory()) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const errMsg = await shell.openPath(resolvedPath);
     return errMsg === '';
   });
 
-  ipcMain.handle('desktop:open-external', async (_event, rawUrl: unknown) => {
+  ipcMain.handle('desktop:open-external', async (event, rawUrl: unknown) => {
+    if (!isTrustedIpcSender(event)) return false;
     if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
     const trimmed = rawUrl.trim();
     if (!/^https?:\/\//i.test(trimmed)) return false;
@@ -289,10 +322,12 @@ async function createMainWindow(): Promise<void> {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    trustedOrigin = null;
   });
 
   const targetUrl = await ensureAppUrl();
   const allowedOrigin = new URL(targetUrl).origin;
+  trustedOrigin = allowedOrigin;
 
   mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
     try {

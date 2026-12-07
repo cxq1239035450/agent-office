@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import {
   copyFile,
   mkdir,
@@ -350,7 +351,7 @@ function resolveCodexNativeFromPrefix(prefixDir: string): string | undefined {
  * Resolves a CLI binary on Windows/POSIX so native `.exe` binaries run with `shell: false`
  * (zero cmd.exe argument parsing / command injection surface).
  */
-export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
+export function resolveSafeCliBinary(binName: 'agy' | 'codex' | 'droid'): {
   command: string;
   useShell: boolean;
 } {
@@ -360,7 +361,9 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
   const envOverride = (
     binName === 'agy'
       ? process.env.AGENT_OFFICE_AGY_BIN
-      : process.env.AGENT_OFFICE_CODEX_BIN
+      : binName === 'droid'
+        ? process.env.AGENT_OFFICE_FACTORY_BIN
+        : process.env.AGENT_OFFICE_CODEX_BIN
   )?.trim();
   if (envOverride && existsSync(envOverride)) {
     const lower = envOverride.toLowerCase();
@@ -411,7 +414,7 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
       (c) =>
         c.toLowerCase().endsWith('.cmd') || c.toLowerCase().endsWith('.bat'),
     );
-    if (cmdHit) {
+    if (cmdHit && binName !== 'droid') {
       if (binName === 'codex') {
         const nativeExe = resolveCodexNativeFromPrefix(dirname(cmdHit));
         if (nativeExe) {
@@ -454,6 +457,37 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
         resolvedBinCache.set(binName, res);
         return res;
       }
+    }
+  } else if (binName === 'droid') {
+    // The official Windows installer uses %USERPROFILE%/bin. Factory Desktop
+    // also ships a native binary; prefer it over shell wrappers from npm.
+    const userHome = process.env.USERPROFILE || homedir();
+    // Packaged hosts can virtualize LOCALAPPDATA while the existing Desktop
+    // installation remains under the real user profile.
+    const factoryRoots = [...new Set([
+      ...(process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'Factory')] : []),
+      join(userHome, 'AppData', 'Local', 'Factory'),
+    ])];
+    let desktopBins: string[] = [];
+    for (const factoryRoot of factoryRoots) {
+      try {
+        desktopBins.push(...readdirSync(factoryRoot)
+          .filter(name => /^app-\d+(\.\d+)*$/.test(name))
+          .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+          .map(name => join(factoryRoot, name, 'resources', 'bin', 'droid.exe')));
+      } catch { /* Desktop installation is optional. */ }
+    }
+    const candidates = [
+      join(userHome, 'bin', 'droid.exe'),
+      join(userHome, '.local', 'bin', 'droid.exe'),
+      ...cliRoots.flatMap(root => [join(root, 'droid.exe'), join(root, 'factory', 'droid.exe')]),
+      ...desktopBins,
+    ];
+    const hit = candidates.find(candidate => existsSync(candidate));
+    if (hit) {
+      const res = { command: hit, useShell: false };
+      resolvedBinCache.set(binName, res);
+      return res;
     }
   } else {
     for (const root of cliRoots) {
@@ -530,7 +564,7 @@ export function resolveGitBinary(): string {
 }
 
 /**
- * Ensures child CLI processes (Codex / Antigravity) also have `git` in PATH on Windows.
+ * Ensures child CLI processes also have Git and installed agent binaries in PATH on Windows.
  */
 export function buildEnvWithGit(
   extra: Record<string, string | undefined>,
@@ -542,7 +576,7 @@ export function buildEnvWithGit(
     if (gitBin.includes('\\')) {
       extraDirs.push(dirname(gitBin));
     }
-    for (const cliName of ['agy', 'codex'] as const) {
+    for (const cliName of ['agy', 'codex', 'droid'] as const) {
       const resolved = resolveSafeCliBinary(cliName);
       if (resolved.command.includes('\\')) {
         extraDirs.push(dirname(resolved.command));

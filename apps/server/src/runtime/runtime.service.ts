@@ -6,6 +6,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type {
   AgentProfile,
   ApprovalRequest,
@@ -14,6 +16,7 @@ import type {
   CliRuntimeAdapter,
   DispatchTaskRequest,
   DispatchTaskResponse,
+  ProviderAvailability,
   RoomConfig,
   RunTaskRequest,
   RunTaskResult,
@@ -27,6 +30,7 @@ import { MemoryService } from '../memory/memory.service';
 import { StateStoreService } from '../store/state-store.service';
 import { AntigravityAdapter } from './antigravity.adapter';
 import { CodexAdapter } from './codex.adapter';
+import { FactoryAdapter } from './factory.adapter';
 import { WatchdogService } from './watchdog.service';
 import { WorktreeService } from './worktree.service';
 
@@ -79,6 +83,11 @@ export class RuntimeService implements OnModuleDestroy {
     { room: RoomConfig; notifiedIds: Set<string> }
   >();
   private readonly unsubscribeStateChange?: () => void;
+  private providersCache: {
+    value: Record<CliProvider, ProviderAvailability>;
+    expiresAt: number;
+  } | null = null;
+  private providersInFlight: Promise<Record<CliProvider, ProviderAvailability>> | null = null;
 
   constructor(
     private readonly gateway: OfficeGateway,
@@ -93,6 +102,7 @@ export class RuntimeService implements OnModuleDestroy {
     this.adapters = {
       antigravity: new AntigravityAdapter(),
       codex: new CodexAdapter(),
+      factory: new FactoryAdapter(),
     };
     this.unsubscribeStateChange = this.stateStore.onStateChange(() => {
       this.evaluatePendingParentBarriers();
@@ -115,14 +125,38 @@ export class RuntimeService implements OnModuleDestroy {
   /** Allows test harnesses to swap a mock adapter without spawning external CLIs. */
   setAdapter(provider: CliProvider, adapter: CliRuntimeAdapter): void {
     this.adapters[provider] = adapter;
+    this.providersCache = null;
+  }
+
+  getCachedProviders() {
+    if (this.providersCache && Date.now() < this.providersCache.expiresAt) {
+      return this.providersCache.value;
+    }
+    return null;
   }
 
   async checkProviders() {
-    const [antigravity, codex] = await Promise.all([
-      this.adapters.antigravity.checkAvailable(),
-      this.adapters.codex.checkAvailable(),
-    ]);
-    return { antigravity, codex };
+    const cached = this.getCachedProviders();
+    if (cached) return cached;
+    if (!this.providersInFlight) {
+      this.providersInFlight = Promise.all([
+        this.adapters.antigravity.checkAvailable(),
+        this.adapters.codex.checkAvailable(),
+        this.adapters.factory.checkAvailable(),
+      ])
+        .then(([antigravity, codex, factory]) => {
+          const value = { antigravity, codex, factory };
+          this.providersCache = {
+            value,
+            expiresAt: Date.now() + 30_000,
+          };
+          return value;
+        })
+        .finally(() => {
+          this.providersInFlight = null;
+        });
+    }
+    return this.providersInFlight;
   }
 
   /**
@@ -133,9 +167,12 @@ export class RuntimeService implements OnModuleDestroy {
    */
   async dispatchTask(
     room: RoomConfig,
-    agent: AgentProfile,
+    profile: AgentProfile,
     dto: DispatchTaskRequest,
+    taskId: string = randomUUID(),
   ): Promise<DispatchTaskResponse> {
+    // A profile may change while this task is awaiting its execution slot.
+    const agent = { ...profile };
     const cleanPrompt = dto.prompt?.trim();
     if (!cleanPrompt) {
       throw new BadRequestException('prompt is required');
@@ -146,7 +183,6 @@ export class RuntimeService implements OnModuleDestroy {
       );
     }
 
-    const taskId = randomUUID();
     const now = new Date().toISOString();
     const routeMode =
       dto.routeMode ??
@@ -456,6 +492,10 @@ export class RuntimeService implements OnModuleDestroy {
     for (const t of active) {
       this.watchdog.unregister(t.id);
       this.pendingParentBarriers.delete(t.id);
+      this.stateStore.cancelPendingApprovalsForTask(
+        t.id,
+        '任务已手动停止，自动关闭待确认审批',
+      );
       this.stateStore.updateTask(t.id, {
         status: 'cancelled',
         error: '已手动停止任务',
@@ -464,7 +504,9 @@ export class RuntimeService implements OnModuleDestroy {
       });
     }
 
-    await this.adapters[provider].stopTask(roomId, agentId, taskId);
+    const runningProviders = new Set(active.map(t => t.provider));
+    if (!runningProviders.size) runningProviders.add(provider);
+    await Promise.all(Array.from(runningProviders, engine => this.adapters[engine]?.stopTask(roomId, agentId, taskId)));
 
     this.gateway.broadcast({
       id: randomUUID(),
@@ -719,11 +761,27 @@ export class RuntimeService implements OnModuleDestroy {
     }
   }
 
+  private resolveLatestRoom(fallback: RoomConfig): RoomConfig {
+    try {
+      if (!fallback.folderPath) return fallback;
+      const roomJsonPath = join(fallback.folderPath, '.agent-office', 'room.json');
+      if (!existsSync(roomJsonPath)) return fallback;
+      const parsed = JSON.parse(readFileSync(roomJsonPath, 'utf8')) as Partial<RoomConfig>;
+      if (parsed && parsed.id === fallback.id && Array.isArray(parsed.agents)) {
+        return parsed as RoomConfig;
+      }
+    } catch {
+      // Fall back to in-memory snapshot when disk room.json is unavailable (e.g. unit test fixtures)
+    }
+    return fallback;
+  }
+
   private registerPendingParentBarrier(
     room: RoomConfig,
     parentTaskId: string,
   ): void {
-    const siblings = this.stateStore.listChildTasks(room.id, parentTaskId);
+    const liveRoom = this.resolveLatestRoom(room);
+    const siblings = this.stateStore.listChildTasks(liveRoom.id, parentTaskId);
     if (siblings.length === 0) return;
     const undelivered = siblings.filter(
       (s) => !this.deliveredToWaiterTaskIds.has(s.id),
@@ -737,21 +795,24 @@ export class RuntimeService implements OnModuleDestroy {
           .map((s) => s.id),
       );
       this.pendingParentBarriers.set(parentTaskId, {
-        room,
+        room: liveRoom,
         notifiedIds: alreadyTerminal,
       });
+    } else {
+      const existing = this.pendingParentBarriers.get(parentTaskId);
+      if (existing) existing.room = liveRoom;
     }
 
     const activeCount = siblings.filter(
       (s) => !isTerminalTaskStatus(s.status),
     ).length;
     const doneCount = siblings.length - activeCount;
-    const lead = room.agents.find((a) => a.id === room.leadAgentId);
+    const lead = liveRoom.agents.find((a) => a.id === liveRoom.leadAgentId);
     if (activeCount > 0 && lead) {
       this.gateway.broadcast({
         id: randomUUID(),
         timestamp: new Date().toISOString(),
-        roomId: room.id,
+        roomId: liveRoom.id,
         agentId: lead.id,
         provider: lead.provider,
         taskId: parentTaskId,
@@ -779,8 +840,11 @@ export class RuntimeService implements OnModuleDestroy {
         continue;
       }
 
+      const liveRoom = this.resolveLatestRoom(entry.room);
+      entry.room = liveRoom;
+
       const siblings = this.stateStore.listChildTasks(
-        entry.room.id,
+        liveRoom.id,
         parentTaskId,
       );
       if (siblings.length === 0) {
@@ -796,8 +860,8 @@ export class RuntimeService implements OnModuleDestroy {
       }
 
       const remaining = siblings.filter((s) => !isTerminalTaskStatus(s.status));
-      const lead = entry.room.agents.find(
-        (a) => a.id === entry.room.leadAgentId,
+      const lead = liveRoom.agents.find(
+        (a) => a.id === liveRoom.leadAgentId,
       );
 
       if (remaining.length > 0) {
@@ -807,7 +871,7 @@ export class RuntimeService implements OnModuleDestroy {
           this.gateway.broadcast({
             id: randomUUID(),
             timestamp: new Date().toISOString(),
-            roomId: entry.room.id,
+            roomId: liveRoom.id,
             agentId: lead.id,
             provider: lead.provider,
             taskId: parentTaskId,
@@ -829,7 +893,7 @@ export class RuntimeService implements OnModuleDestroy {
 
       this.markDeliveredToWaiter(siblings.map((s) => s.id));
       this.wakeLeadWithConsolidatedResults(
-        entry.room,
+        liveRoom,
         lead,
         siblings,
         parentTask,
@@ -888,11 +952,11 @@ export class RuntimeService implements OnModuleDestroy {
     }).catch(() => {});
   }
 
-  listRoomTasks(roomId: string, limit = 50): TaskRecord[] {
+  listRoomTasks(roomId: string, limit = 50, agentId?: string): TaskRecord[] {
     const safeLimit = Number.isFinite(limit)
       ? Math.min(200, Math.max(1, Math.floor(limit)))
       : 50;
-    return this.stateStore.listRoomTasks(roomId, safeLimit);
+    return this.stateStore.listRoomTasks(roomId, safeLimit, agentId);
   }
 
   getTaskOrThrow(roomId: string, taskId: string): TaskRecord {
@@ -947,6 +1011,33 @@ export class RuntimeService implements OnModuleDestroy {
       });
     }
     return { reset: true };
+  }
+
+  async cleanupTaskWorktree(
+    room: RoomConfig,
+    taskId: string,
+  ): Promise<{ removed: boolean }> {
+    const task = this.getTaskOrThrow(room.id, taskId);
+    if (!task.worktreePath) {
+      return { removed: false };
+    }
+    const targetPath = task.worktreePath;
+    const res = await this.worktreeService.removeWorktree(
+      room.folderPath,
+      targetPath,
+      task.worktreeBranch,
+    );
+    if (res.removed) {
+      this.stateStore.updateTask(task.id, {
+        worktreePath: undefined,
+        worktreeBranch: undefined,
+      });
+      const sess = this.stateStore.getAgentSession(room.id, task.agentId);
+      if (sess?.worktreePath === targetPath) {
+        this.stateStore.clearAgentSessionWorktree(room.id, task.agentId);
+      }
+    }
+    return res;
   }
 
   async mergeTaskWorktree(
@@ -1076,7 +1167,7 @@ export class RuntimeService implements OnModuleDestroy {
           });
         },
         (chunk, stream) => {
-          this.watchdog.heartbeat(task.id);
+          this.watchdog.observeOutput(task.id, chunk, stream);
           if (task.logPath) {
             void this.stateStore
               .appendTaskSpillLog(task.logPath, chunk, stream)
@@ -1131,6 +1222,22 @@ export class RuntimeService implements OnModuleDestroy {
       const wtChanges = await this.worktreeService
         .summarizeWorktreeChanges(task.worktreePath)
         .catch(() => undefined);
+
+      // Reclaim zero-change ephemeral Git worktrees & branches created for read-only delegated runs
+      let retainedWorktreePath = task.worktreePath;
+      let retainedWorktreeBranch = task.worktreeBranch;
+      if (
+        task.routeMode === 'delegated' &&
+        task.worktreePath &&
+        !wtChanges
+      ) {
+        await this.worktreeService
+          .removeWorktree(room.folderPath, task.worktreePath, task.worktreeBranch)
+          .catch(() => {});
+        retainedWorktreePath = undefined;
+        retainedWorktreeBranch = undefined;
+      }
+
       const inlineSummary = wtChanges
         ? `${baseSummary}\n[${wtChanges}]`
         : baseSummary;
@@ -1141,21 +1248,25 @@ export class RuntimeService implements OnModuleDestroy {
         this.stateStore.updateTask(task.id, {
           status: result.success ? 'completed' : 'failed',
           summary: inlineSummary,
+          worktreePath: retainedWorktreePath,
+          worktreeBranch: retainedWorktreeBranch,
           sessionId: finalSessionId,
           error: result.error,
           heartbeatAt: completedAt,
           completedAt,
         }) ?? task;
 
-      this.stateStore.upsertAgentSession({
-        roomId: room.id,
-        agentId: agent.id,
-        sessionId: finalSessionId,
-        lastSummary: inlineSummary,
-        worktreePath: task.worktreePath,
-        worktreeBranch: task.worktreeBranch,
-        updatedAt: completedAt,
-      });
+      if (room.agents.find(member => member.id === agent.id)?.provider === agent.provider) {
+        this.stateStore.upsertAgentSession({
+          roomId: room.id,
+          agentId: agent.id,
+          sessionId: finalSessionId,
+          lastSummary: inlineSummary,
+          worktreePath: retainedWorktreePath,
+          worktreeBranch: retainedWorktreeBranch,
+          updatedAt: completedAt,
+        });
+      }
 
       // Premature-exit safety net: if Lead finished its turn while delegated workers are still running,
       // register a Fan-In CountDownLatch so Lead automatically wakes once all N/N workers complete.
@@ -1170,17 +1281,18 @@ export class RuntimeService implements OnModuleDestroy {
 
       // Event-driven Fan-In Router awakening when delegated worker finishes
       if (dto.autoWakeLead && task.routeMode === 'delegated') {
-        const lead = room.agents.find((a) => a.id === room.leadAgentId);
+        const liveRoom = this.resolveLatestRoom(room);
+        const lead = liveRoom.agents.find((a) => a.id === liveRoom.leadAgentId);
         if (
           lead &&
           lead.id !== agent.id &&
           !this.deliveredToWaiterTaskIds.has(finalTask.id)
         ) {
           if (finalTask.parentTaskId) {
-            this.registerPendingParentBarrier(room, finalTask.parentTaskId);
+            this.registerPendingParentBarrier(liveRoom, finalTask.parentTaskId);
           } else {
             this.markDeliveredToWaiter([finalTask.id]);
-            this.wakeLeadWithConsolidatedResults(room, lead, [finalTask]);
+            this.wakeLeadWithConsolidatedResults(liveRoom, lead, [finalTask]);
           }
         }
       }

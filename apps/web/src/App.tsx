@@ -1,19 +1,8 @@
-import { useOfficeConnection } from './hooks/useOfficeConnection';
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
+import { useOfficeConnection } from "./hooks/useOfficeConnection";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  ApprovalRequest,
-  CliProvider,
   FileContentPreview,
-  OfficeEvent,
   QuickPromptPreset,
-  RoomConfig,
-  TaskRecord,
   WorktreeDiffResult,
 } from "@agent-office/shared";
 import { api } from "./api/client";
@@ -22,7 +11,12 @@ import {
   type AgentWorkbenchTab,
 } from "./components/AgentConfigModal";
 import { CodePreviewModal } from "./components/CodePreviewModal";
+import { CreateRoomDialog } from "./components/CreateRoomDialog";
 import { FilesLogsTab } from "./components/FilesLogsTab";
+import { FloatingCommandDock } from "./components/FloatingCommandDock";
+import { WorkflowPanel } from "./components/WorkflowPanel";
+import { AgentFeedbackPanel } from "./components/AgentFeedbackPanel";
+import { ENGINE_IDS, ENGINE_LABELS } from "./engines";
 import { TaskDetailModal } from "./components/TaskDetailModal";
 import { AbilityCenter, type CapabilityPage } from "./components/AbilityCenter";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
@@ -32,11 +26,10 @@ import "./styles/studioHome.css";
 import { Building } from "./components/Building";
 import { Character } from "./components/Character";
 import { Icon } from "./components/Icon";
-import { ModelSelector } from "./components/ModelSelector";
 import { PREVIEW_ROOMS } from "./game/preview";
 import { useOfficeStore } from "./store/officeStore";
 
-type TabKey = "overview" | "files";
+type TabKey = "overview" | "feedback" | "workflows" | "files";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function readPersistedBool(key: string, fallback = false): boolean {
@@ -49,15 +42,15 @@ function readPersistedBool(key: string, fallback = false): boolean {
 }
 
 export function App() {
-  const rooms = useOfficeStore(state => state.rooms);
-  const selectedRoomId = useOfficeStore(state => state.selectedRoomId);
-  const selectedAgentId = useOfficeStore(state => state.selectedAgentId);
-  const agentStates = useOfficeStore(state => state.agentStates);
-  const recentEvents = useOfficeStore(state => state.recentEvents);
-  const upsertRoom = useOfficeStore(state => state.upsertRoom);
-  const removeRoomLocal = useOfficeStore(state => state.removeRoomLocal);
-  const selectRoom = useOfficeStore(state => state.selectRoom);
-  const selectAgent = useOfficeStore(state => state.selectAgent);
+  const rooms = useOfficeStore((state) => state.rooms);
+  const selectedRoomId = useOfficeStore((state) => state.selectedRoomId);
+  const selectedAgentId = useOfficeStore((state) => state.selectedAgentId);
+  const agentStates = useOfficeStore((state) => state.agentStates);
+  const recentEvents = useOfficeStore((state) => state.recentEvents);
+  const upsertRoom = useOfficeStore((state) => state.upsertRoom);
+  const removeRoomLocal = useOfficeStore((state) => state.removeRoomLocal);
+  const selectRoom = useOfficeStore((state) => state.selectRoom);
+  const selectAgent = useOfficeStore((state) => state.selectAgent);
 
   const [leftCollapsed, setLeftCollapsed] = useState(() =>
     readPersistedBool("agent_office_left_collapsed", false),
@@ -77,38 +70,34 @@ export function App() {
     return () => compact.removeEventListener("change", collapse);
   }, []);
 
-
-
   const [error, setError] = useState("");
   const [showCreate, setShowCreate] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [roomName, setRoomName] = useState("");
-  const [folderPath, setFolderPath] = useState("");
-  const [roomPreviewUrl, setRoomPreviewUrl] = useState("");
-  const [provider, setProvider] = useState<CliProvider>("codex");
-  const [leadModel, setLeadModel] = useState("");
-  const [theme, setTheme] = useState<RoomConfig["theme"]>("modern");
   const [tab, setTab] = useState<TabKey>("overview");
   const [capabilityPage, setCapabilityPage] = useState<CapabilityPage | null>(
     null,
   );
   const [view, setView] = useState<"studio" | "building">("studio");
 
-
-
-
   const [taskRevision, setTaskRevision] = useState(0);
-  const { snapshot, health, healthFailed, connection, tasksError, tasksLoading } = useOfficeConnection(taskRevision);
+  const {
+    snapshot,
+    health,
+    healthFailed,
+    connection,
+    tasksError,
+    tasksLoading,
+  } = useOfficeConnection(taskRevision);
   const tasks = snapshot?.tasks ?? [];
   const approvals = snapshot?.approvals ?? [];
   const [zoom, setZoom] = useState(1);
   const [preview, setPreview] = useState(false);
   const [previewRoom, setPreviewRoom] = useState("preview-3");
   const [previewAgent, setPreviewAgent] = useState<string | null>(null);
-  const [prompt, setPrompt] = useState("");
   const [runs, setRuns] = useState<Record<string, boolean>>({});
   const [outputs, setOutputs] = useState<Record<string, string>>({});
   const [showOutput, setShowOutput] = useState(false);
+  const [draftResetTick, setDraftResetTick] = useState(0);
+  const draftDirtyRef = useRef(false);
 
   const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>(
     {},
@@ -135,8 +124,6 @@ export function App() {
     merged?: boolean;
     error?: string;
   } | null>(null);
-  const createDialog = useRef<HTMLDialogElement>(null);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
 
   const toggleLeft = () =>
     setLeftCollapsed((prev) => {
@@ -171,7 +158,8 @@ export function App() {
   const isBuildingBroadcast = view === "building";
   const dockAgent = selectedMember ?? lead;
   const isPassThrough =
-    !isBuildingBroadcast && Boolean(dockAgent && lead && dockAgent.id !== lead.id);
+    !isBuildingBroadcast &&
+    Boolean(dockAgent && lead && dockAgent.id !== lead.id);
   const runKey = isBuildingBroadcast
     ? "building:broadcast"
     : selectedRoom && dockAgent
@@ -195,12 +183,6 @@ export function App() {
   const events = preview ? [] : recentEvents.filter((e) => e.roomId === roomId);
 
   useEffect(() => {
-    if (showCreate) createDialog.current?.showModal();
-    else createDialog.current?.close();
-  }, [showCreate]);
-
-  useEffect(() => {
-    setPrompt("");
     setShowOutput(false);
   }, [roomId]);
 
@@ -212,12 +194,13 @@ export function App() {
   const chooseRoom = (id: string, enterStudio = view === "studio") => {
     if (
       id !== roomId &&
-      prompt.trim() &&
+      draftDirtyRef.current &&
       !window.confirm("切换工作区会放弃当前未发送的内容，继续？")
     )
       return false;
     if (id !== roomId) {
-      setPrompt("");
+      draftDirtyRef.current = false;
+      setDraftResetTick((v) => v + 1);
       setShowOutput(false);
       if (preview) {
         setPreviewRoom(id);
@@ -232,12 +215,13 @@ export function App() {
   const chooseAgent = (id: string, member: string) => {
     if (
       (id !== roomId || member !== dockAgent?.id) &&
-      prompt.trim() &&
+      draftDirtyRef.current &&
       !window.confirm("切换沟通对象会放弃当前未发送的内容，继续？")
     )
       return false;
     if (id !== roomId || member !== dockAgent?.id) {
-      setPrompt("");
+      draftDirtyRef.current = false;
+      setDraftResetTick((v) => v + 1);
       setShowOutput(false);
     }
     if (preview) {
@@ -245,7 +229,7 @@ export function App() {
       setPreviewAgent(member);
     } else selectAgent(id, member);
     setView("studio");
-    setTab("overview");
+    setTab((current) => (current === "feedback" ? current : "overview"));
     return true;
   };
 
@@ -265,67 +249,9 @@ export function App() {
         decision,
         approvalNotes[approvalId]?.trim() || undefined,
       );
-      setTaskRevision(v => v + 1);
+      setTaskRevision((v) => v + 1);
     } catch (e) {
       setError(`处理审批失败：${message(e)}`);
-    }
-  }
-
-  async function createRoom(e: FormEvent) {
-    e.preventDefault();
-    if (creating) return;
-    setCreating(true);
-    setError("");
-    try {
-      const created = await api.createRoom({
-        name: roomName.trim(),
-        folderPath: folderPath.trim(),
-        previewUrl: roomPreviewUrl.trim() || undefined,
-        leadProvider: provider,
-        leadModel: leadModel.trim() || undefined,
-        theme,
-      });
-      upsertRoom(created);
-      selectRoom(created.id);
-      setPreview(false);
-      setView("studio");
-      setTab("overview");
-      setShowCreate(false);
-      setRoomName("");
-      setFolderPath("");
-      setRoomPreviewUrl("");
-      setLeadModel("");
-    } catch (e) {
-      setError(`创建失败：${message(e)}`);
-    } finally {
-      setCreating(false);
-    }
-  }
-
-  async function handleCreateStandalonePreset() {
-    if (creating) return;
-    setCreating(true);
-    setError("");
-    try {
-      const created = await api.createStandaloneSiteStudio({
-        name: roomName.trim() || undefined,
-        folderPath: folderPath.trim() || undefined,
-        previewUrl: roomPreviewUrl.trim() || undefined,
-      });
-      upsertRoom(created);
-      selectRoom(created.id);
-      setPreview(false);
-      setView("studio");
-      setTab("overview");
-      setShowCreate(false);
-      setRoomName("");
-      setFolderPath("");
-      setRoomPreviewUrl("");
-      setLeadModel("");
-    } catch (e) {
-      setError(`预设创建失败：${message(e)}`);
-    } finally {
-      setCreating(false);
     }
   }
 
@@ -443,11 +369,12 @@ export function App() {
     }
   }
 
-  async function handleSaveQuickPrompt() {
-    if (!selectedRoom || !dockAgent || !prompt.trim()) return;
+  async function handleSaveQuickPrompt(promptText: string) {
+    if (!selectedRoom || !dockAgent || !promptText.trim()) return;
+    const trimmed = promptText.trim();
     const label = window.prompt(
       "为当前指令设置快捷按钮名称：",
-      prompt.trim().slice(0, 14),
+      trimmed.slice(0, 14),
     );
     if (!label?.trim()) return;
     const nextList: QuickPromptPreset[] = [
@@ -455,7 +382,7 @@ export function App() {
       {
         id: `custom-${Date.now()}`,
         label: label.trim(),
-        prompt: prompt.trim(),
+        prompt: trimmed,
         target: dockAgent.roleType === "lead" ? "lead" : dockAgent.id,
       },
     ];
@@ -480,9 +407,7 @@ export function App() {
     }
   }
 
-  async function sendPrompt(e: FormEvent) {
-    e.preventDefault();
-    const text = prompt.trim();
+  async function handleSubmitPrompt(text: string) {
     if (preview || !text) return;
 
     if (isBuildingBroadcast) {
@@ -490,7 +415,6 @@ export function App() {
       const key = "building:broadcast";
       setRuns((v) => ({ ...v, [key]: true }));
       setShowOutput(true);
-      setPrompt("");
       try {
         const res = await api.broadcastToAllLeads({ prompt: text });
         setTaskRevision((value) => value + 1);
@@ -515,7 +439,6 @@ export function App() {
     const key = runKey;
     setRuns((v) => ({ ...v, [key]: true }));
     setShowOutput(true);
-    setPrompt("");
     try {
       const { task } = await api.dispatchTask(selectedRoom.id, dockAgent.id, {
         prompt: text,
@@ -542,6 +465,7 @@ export function App() {
     "office-shell studio-home",
     leftCollapsed ? "left-collapsed" : "",
     rightCollapsed ? "right-collapsed" : "",
+    tab === "feedback" && selectedRoom && !preview ? "inspector-wide" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -549,7 +473,10 @@ export function App() {
   const pendingApprovals = approvals.filter(
     (approval) => approval.roomId === roomId,
   );
-  const visibleTasks = tasks.filter(t => t.roomId === roomId).slice().sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+  const visibleTasks = tasks
+    .filter((t) => t.roomId === roomId)
+    .slice()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const activeRoomTasks = visibleTasks.filter(
     (t) =>
       t.status === "running" ||
@@ -561,7 +488,7 @@ export function App() {
   );
   const startCreate = () => {
     if (
-      prompt.trim() &&
+      draftDirtyRef.current &&
       !window.confirm("创建并进入新工作区会放弃当前未发送的内容，继续？")
     )
       return;
@@ -570,11 +497,12 @@ export function App() {
   };
   const togglePreview = () => {
     if (
-      prompt.trim() &&
+      draftDirtyRef.current &&
       !window.confirm("切换预览会放弃当前未发送的内容，继续？")
     )
       return;
-    setPrompt("");
+    draftDirtyRef.current = false;
+    setDraftResetTick((v) => v + 1);
     setShowOutput(false);
     setPreview((value) => !value);
     setView("studio");
@@ -715,29 +643,36 @@ export function App() {
         >
           <span className="brand-prism" aria-hidden="true">
             <svg width="26" height="26" viewBox="0 0 28 28" fill="none">
-              <polygon points="14,2 25,8.5 25,19.5 14,26 3,19.5 3,8.5" fill="#4644CE" />
+              <polygon
+                points="14,2 25,8.5 25,19.5 14,26 3,19.5 3,8.5"
+                fill="#4644CE"
+              />
               <polygon points="14,2 25,8.5 14,15" fill="#6366F1" />
               <polygon points="3,8.5 14,2 14,15" fill="#818CF8" />
-              <polygon points="14,7.5 20.5,19 7.5,19" fill="#FFFFFF" fillOpacity="0.92" />
+              <polygon
+                points="14,7.5 20.5,19 7.5,19"
+                fill="#FFFFFF"
+                fillOpacity="0.92"
+              />
               <polygon points="14,7.5 20.5,19 14,16.5" fill="#C7D2FE" />
             </svg>
           </span>
           <strong>Agent Office</strong>
         </a>
         <div className="header-engines" aria-label="引擎状态">
-          {(["codex", "antigravity"] as const).map((p) => {
+          {ENGINE_IDS.map((p) => {
             const ok = !healthFailed && !!health?.providers[p]?.available;
             return (
               <span
                 key={p}
                 className={`engine-chip ${ok ? "is-ready" : "is-off"}`}
                 title={
-                  health?.providers[p]?.version ??
-                  (ok ? "CLI 已就绪" : "CLI 未连接")
+                  health?.providers[p]?.reason ?? health?.providers[p]?.version ??
+                  (ok ? "引擎已就绪" : "引擎未连接")
                 }
               >
                 <i />
-                {p === "codex" ? "Codex CLI" : "Antigravity CLI"}
+                {ENGINE_LABELS[p]}
               </span>
             );
           })}
@@ -827,7 +762,9 @@ export function App() {
         {tasksError && !showCreate && (
           <div className="error-banner" role="alert">
             <span>{tasksError}</span>
-            <button type="button" onClick={() => setTaskRevision(v => v + 1)}>重新加载</button>
+            <button type="button" onClick={() => setTaskRevision((v) => v + 1)}>
+              重新加载
+            </button>
           </div>
         )}
         {error && !showCreate && (
@@ -938,245 +875,45 @@ export function App() {
         </div>
 
         {canShowDock && (
-          <section className="floating-dock-wrap" aria-label="指令对话栏">
-            {showOutput && (output || running) && (
-              <div id="studio-output" className="floating-output-drawer" role="status">
-                <div className="floating-output-head">
-                  <strong>
-                    {isBuildingBroadcast
-                      ? "全部楼层主管 · 群发回执"
-                      : `${dockAgent?.name ?? "成员"} · 执行回执`}
-                  </strong>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    aria-label="关闭回执"
-                    onClick={() => setShowOutput(false)}
-                  >
-                    <Icon name="close" size={14} />
-                  </button>
-                </div>
-                <pre>
-                  {[
-                    output,
-                    dockRuntime?.bubbleText,
-                    activeWorkerTasks.length > 0
-                      ? `⚡ 后台并行执行中 (${activeWorkerTasks.length} 位专员)：${activeWorkerTasks.map((t) => t.agentName).join("、")}（点击下方绿色胶囊可查看实时日志）`
-                      : "",
-                  ]
-                    .filter(Boolean)
-                    .join("\n\n") || "正在思考并执行任务…"}
-                </pre>
-              </div>
-            )}
-
-            {!preview && !isBuildingBroadcast && activeWorkerTasks.length > 0 && (
-              <div className="dock-active-workers" role="status" aria-live="polite">
-                {activeWorkerTasks.map((wt) => {
-                  const rt = agentStates[`${selectedRoom?.id}:${wt.agentId}`];
-                  const stepHint =
-                    rt && rt.status !== "idle" && rt.bubbleText
-                      ? rt.bubbleText
-                      : wt.status === "queued"
-                        ? "排队中…"
-                        : "执行中…";
-                  return (
-                    <button
-                      key={wt.id}
-                      type="button"
-                      className="dock-worker-live-pill"
-                      onClick={() => setDetailTaskId(wt.id)}
-                      title={`点击查看 ${wt.agentName} 的实时任务详情与日志\n指令：${wt.prompt}`}
-                    >
-                      <i className="dock-worker-live-dot" aria-hidden="true" />
-                      <span>
-                        {wt.agentName} · {stepHint.slice(0, 18)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="dock-status-links">
-              {!preview && connection !== "实时连接" && (
-                <span className="dock-warn-pill" role="status">
-                  {connection}
-                </span>
-              )}
-              {!preview &&
-                !isBuildingBroadcast &&
-                dockAgent &&
-                (healthFailed ||
-                  (health &&
-                    !health.providers[dockAgent.provider]?.available)) && (
-                  <span className="dock-warn-pill" role="status">
-                    {dockAgent.provider === "antigravity"
-                      ? "Antigravity"
-                      : "Codex"}{" "}
-                    {healthFailed ? "离线" : "未就绪"}
-                  </span>
-                )}
-              {!preview && !isBuildingBroadcast && selectedRoom && dockAgent && (
-                <>
-                  <button
-                    type="button"
-                    className="dock-subtle-btn"
-                    onClick={() =>
-                      setWorkbenchModal({
-                        agentId: dockAgent.id,
-                        tab: "profile",
-                      })
-                    }
-                    title={`打开 ${dockAgent.name} 的配置、Skills 与长期记忆（双击画布人物同样可打开）`}
-                  >
-                    {dockAgent.name} · 配置与记忆
-                  </button>
-                  <button
-                    type="button"
-                    className="dock-subtle-btn"
-                    onClick={handleResetDockSession}
-                    title="清空短期 CLI 会话加速响应，保留文件夹长期记忆"
-                  >
-                    轻装新会话
-                  </button>
-                </>
-              )}
-              {(output || running) && (
-                <button
-                  type="button"
-                  className="dock-link-btn"
-                  aria-expanded={showOutput}
-                  aria-controls="studio-output"
-                  onClick={() => setShowOutput((value) => !value)}
-                >
-                  {showOutput ? "收起回执" : "派发回执"}
-                </button>
-              )}
-              {running && !preview && !isBuildingBroadcast && selectedRoom && (
-                <button
-                  type="button"
-                  className="dock-stop-btn"
-                  onClick={() =>
-                    dockAgent &&
-                    api
-                      .stopAgent(
-                        selectedRoom.id,
-                        dockAgent.id,
-                        dockRuntime?.taskId,
-                      )
-                      .catch((e) => setError(message(e)))
-                  }
-                >
-                  停止
-                </button>
-              )}
-            </div>
-
-            {!preview &&
-              !isBuildingBroadcast &&
-              !showOutput &&
-              selectedRoom &&
-              dockAgent &&
-              availableQuickPrompts.length > 0 && (
-                <div className="dock-quick-chips" aria-label="快捷指令模板">
-                  {availableQuickPrompts.slice(0, 5).map((qp) => (
-                    <button
-                      key={qp.id}
-                      type="button"
-                      className="quick-chip-btn"
-                      onClick={() => {
-                        setPrompt(qp.prompt);
-                        composerRef.current?.focus();
-                      }}
-                      title={qp.prompt}
-                    >
-                      {qp.label}
-                    </button>
-                  ))}
-                  {prompt.trim().length >= 6 &&
-                    !availableQuickPrompts.some(
-                      (q) => q.prompt === prompt.trim(),
-                    ) && (
-                      <button
-                        type="button"
-                        className="quick-chip-btn is-save"
-                        onClick={handleSaveQuickPrompt}
-                        title="将当前输入框文字保存为此工作区的快捷按钮"
-                      >
-                        + 存为快捷
-                      </button>
-                    )}
-                </div>
-              )}
-
-            <div className="floating-dock">
-
-              <form className="studio-composer" onSubmit={sendPrompt}>
-                <textarea
-                  ref={composerRef}
-                  rows={1}
-                  placeholder={
-                    preview
-                      ? isBuildingBroadcast
-                        ? `预览模式 · 向大楼全部 ${visibleRooms.length} 位主管广播任务目标…`
-                        : `预览模式 · 当前选中 ${dockAgent?.name ?? "主管"}（点击工位人物可切换）…`
-                      : isBuildingBroadcast
-                        ? `向大楼全部 ${visibleRooms.length} 位楼层主管同步发送任务目标（Enter 群发）…`
-                        : isPassThrough
-                          ? `向 ${dockAgent?.name}（${dockAgent?.title ?? "专员"}）直接发送指令（点击工位人物切换对象）…`
-                          : `向 ${dockAgent?.name ?? "主管"}（主管）描述目标，自动拆解并协调团队执行（点击工位人物切换对象）…`
-                  }
-                  aria-label={
-                    isBuildingBroadcast
-                      ? "向全部楼层主管群发任务"
-                      : isPassThrough
-                        ? `给 ${dockAgent?.name} 的指令`
-                        : "给主管的任务"
-                  }
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      if (
-                        prompt.trim() &&
-                        !preview &&
-                        (isBuildingBroadcast
-                          ? visibleRooms.length > 0
-                          : Boolean(dockAgent)) &&
-                        !running
-                      ) {
-                        e.currentTarget.form?.requestSubmit();
-                      }
-                    }
-                  }}
-                  disabled={
-                    preview ||
-                    (isBuildingBroadcast ? visibleRooms.length === 0 : !dockAgent)
-                  }
-                />
-                <button
-                  type="submit"
-                  className="dock-send-btn"
-                  disabled={
-                    preview ||
-                    !prompt.trim() ||
-                    running ||
-                    (isBuildingBroadcast ? visibleRooms.length === 0 : !dockAgent)
-                  }
-                >
-                  <span>
-                    {isBuildingBroadcast
-                      ? "群发主管"
-                      : isPassThrough
-                        ? "发送"
-                        : "派发"}
-                  </span>
-                </button>
-              </form>
-            </div>
-          </section>
+          <FloatingCommandDock
+            preview={preview}
+            isBuildingBroadcast={isBuildingBroadcast}
+            visibleRoomsCount={visibleRooms.length}
+            selectedRoom={selectedRoom}
+            dockAgent={dockAgent}
+            isPassThrough={isPassThrough}
+            dockRuntime={dockRuntime}
+            agentStates={agentStates}
+            activeWorkerTasks={activeWorkerTasks}
+            connection={connection}
+            health={health}
+            healthFailed={healthFailed}
+            running={running}
+            output={output}
+            showOutput={showOutput}
+            onToggleOutput={(next) =>
+              setShowOutput((prev) => (next !== undefined ? next : !prev))
+            }
+            availableQuickPrompts={availableQuickPrompts}
+            resetKey={`${preview ? "preview" : "live"}:${roomId ?? ""}:${draftResetTick}`}
+            draftDirtyRef={draftDirtyRef}
+            onSubmitPrompt={handleSubmitPrompt}
+            onSaveQuickPrompt={handleSaveQuickPrompt}
+            onResetDockSession={handleResetDockSession}
+            onOpenAgentConfig={(targetAgentId) =>
+              setWorkbenchModal({ agentId: targetAgentId, tab: "profile" })
+            }
+            onOpenTaskDetail={(id) => setDetailTaskId(id)}
+            onOpenFeedback={() => openInspectorTab("feedback")}
+            onOpenWorkflows={() => openInspectorTab("workflows")}
+            onStopAgent={() => {
+              if (selectedRoom && dockAgent) {
+                api
+                  .stopAgent(selectedRoom.id, dockAgent.id, dockRuntime?.taskId)
+                  .catch((e) => setError(message(e)));
+              }
+            }}
+          />
         )}
       </main>
 
@@ -1193,6 +930,20 @@ export function App() {
               onClick={() => setTab("overview")}
             >
               任务动态
+            </button>
+            <button
+              aria-pressed={tab === "feedback"}
+              disabled={!selectedRoom || preview}
+              onClick={() => setTab("feedback")}
+            >
+              员工反馈
+            </button>
+            <button
+              aria-pressed={tab === "workflows"}
+              disabled={!selectedRoom || preview}
+              onClick={() => setTab("workflows")}
+            >
+              工作流
             </button>
             <button
               aria-pressed={tab === "files"}
@@ -1300,10 +1051,25 @@ export function App() {
                   ) : null}
                 </StudioTaskPanel>
               )}
+              {!preview && tab === "feedback" && (
+                <AgentFeedbackPanel
+                  room={selectedRoom}
+                  tasks={visibleTasks}
+                  agentStates={agentStates}
+                  selectedAgentId={dockAgent?.id}
+                  onSelectAgent={(id) => chooseAgent(selectedRoom.id, id)}
+                  onOpenTaskDetail={(id) => setDetailTaskId(id)}
+                />
+              )}
+              {!preview && tab === "workflows" && (
+                <WorkflowPanel room={selectedRoom} onOpenTask={setDetailTaskId} />
+              )}
               {!preview && tab === "files" && (
                 <FilesLogsTab
                   room={selectedRoom}
+                  tasks={visibleTasks}
                   events={recentEvents}
+                  onRefreshTasks={() => setTaskRevision((v) => v + 1)}
                   onRefreshRoom={refreshRoom}
                   onRemoveRoom={removeRoom}
                   onOpenFilePreview={handleOpenFilePreview}
@@ -1325,160 +1091,21 @@ export function App() {
           )}
         </div>
       </aside>
-      {/* ==================== CREATE WORKSPACE DIALOG ==================== */}
-      <dialog
-        ref={createDialog}
-        className="create-dialog"
-        aria-labelledby="create-workspace-title"
-        onCancel={(e) => {
-          if (creating) e.preventDefault();
-          else setShowCreate(false);
+
+      <CreateRoomDialog
+        open={showCreate}
+        onClose={() => setShowCreate(false)}
+        onCreated={(created) => {
+          upsertRoom(created);
+          selectRoom(created.id);
+          draftDirtyRef.current = false;
+          setDraftResetTick((v) => v + 1);
+          setPreview(false);
+          setView("studio");
+          setTab("overview");
+          setShowCreate(false);
         }}
-        onClick={(e) => {
-          if (e.target === e.currentTarget && !creating) setShowCreate(false);
-        }}
-      >
-        <form onSubmit={createRoom}>
-          <header>
-            <span className="dialog-icon">
-              <Icon name="building" size={22} />
-            </span>
-            <button
-              type="button"
-              className="btn-icon"
-              aria-label="关闭新建工作区"
-              disabled={creating}
-              onClick={() => setShowCreate(false)}
-            >
-              <Icon name="close" size={16} />
-            </button>
-          </header>
-          <h2 id="create-workspace-title">新建工作区</h2>
-          <div className="preset-studio-banner">
-            <div>
-              <strong>独立站增长与优化室（预设）</strong>
-              <p>
-                一键装配 1 主管 + 5 专员（SEO/AI收录、CRO转化、性能工程、多语文案、QA巡检）及长期记忆模板
-              </p>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={creating}
-              onClick={handleCreateStandalonePreset}
-            >
-              一键套用创建
-            </button>
-          </div>
-          <label>
-            工作区名称
-            <input
-              className="field-input"
-              autoFocus
-              required
-              maxLength={60}
-              value={roomName}
-              onChange={(e) => setRoomName(e.target.value)}
-            />
-          </label>
-          <label>
-            文件夹绝对路径
-            <div className="folder-picker-row">
-              <input
-                className="field-input"
-                required
-                value={folderPath}
-                onChange={(e) => setFolderPath(e.target.value)}
-              />
-              {typeof window !== "undefined" &&
-                window.agentOfficeDesktop?.isDesktop && (
-                  <button
-                    type="button"
-                    className="btn folder-picker-btn"
-                    onClick={async () => {
-                      const picked =
-                        await window.agentOfficeDesktop?.pickDirectory();
-                      if (picked) {
-                        setFolderPath(picked);
-                        if (!roomName.trim()) {
-                          const base = picked
-                            .replace(/[\\/]+$/, "")
-                            .split(/[\\/]/)
-                            .pop();
-                          if (base) setRoomName(base);
-                        }
-                      }
-                    }}
-                  >
-                    <Icon name="folder" size={14} />
-                    <span>浏览…</span>
-                  </button>
-                )}
-            </div>
-          </label>
-          <label>
-            在线预览网址（可选）
-            <input
-              className="field-input"
-              placeholder="例如 http://127.0.0.1:3002/zh"
-              value={roomPreviewUrl}
-              onChange={(e) => setRoomPreviewUrl(e.target.value)}
-            />
-          </label>
-          <div className="form-columns">
-            <label>
-              主管执行引擎
-              <select
-                className="field-input"
-                value={provider}
-                onChange={(e) => {
-                  setProvider(e.target.value as CliProvider);
-                  setLeadModel("");
-                }}
-              >
-                <option value="codex">Codex CLI</option>
-                <option value="antigravity">Antigravity CLI</option>
-              </select>
-            </label>
-            <label>
-              主题
-              <select
-                className="field-input"
-                value={theme}
-                onChange={(e) =>
-                  setTheme(e.target.value as RoomConfig["theme"])
-                }
-              >
-                <option value="modern">暖木办公室</option>
-                <option value="retro">复古资料室</option>
-                <option value="studio">创意工作室</option>
-              </select>
-            </label>
-          </div>
-          <label>
-            主管指定模型
-            <ModelSelector
-              provider={provider}
-              value={leadModel}
-              onChange={setLeadModel}
-              ariaLabel="主管指定模型"
-            />
-          </label>
-          {error && (
-            <p className="form-error" role="alert">
-              {error}
-            </p>
-          )}
-          <button
-            type="submit"
-            className="btn btn-primary full-width"
-            disabled={creating || !roomName.trim() || !folderPath.trim()}
-          >
-            <Icon name="plus" size={16} />
-            {creating ? "创建中…" : "创建工作区"}
-          </button>
-        </form>
-      </dialog>
+      />
     </div>
   );
 }

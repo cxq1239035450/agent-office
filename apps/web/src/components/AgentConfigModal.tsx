@@ -10,6 +10,7 @@ import { api } from "../api/client";
 import { Character } from "./Character";
 import { Icon } from "./Icon";
 import { ModelSelector } from "./ModelSelector";
+import { ENGINE_IDS, ENGINE_LABELS, engineTargetLabel } from "../engines";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import "../styles/memoryModal.css";
 
@@ -428,7 +429,7 @@ export function AgentConfigModal({
                 </div>
                 <div className="memory-folder-line">
                   <span className="muted">
-                    {provider === "codex" ? "Codex CLI" : "Antigravity CLI"} ·{" "}
+                    {ENGINE_LABELS[provider]} ·{" "}
                     {model.trim() || "默认模型"}
                   </span>
                 </div>
@@ -649,7 +650,7 @@ export function AgentConfigModal({
 
               <div className="form-columns">
                 <label className="field-label">
-                  CLI 执行引擎
+                  执行引擎
                   <select
                     className="field-input"
                     value={newProvider}
@@ -658,18 +659,17 @@ export function AgentConfigModal({
                       setNewModel("");
                     }}
                   >
-                    <option value="codex">Codex CLI</option>
-                    <option value="antigravity">Antigravity CLI</option>
+                    {ENGINE_IDS.map((id) => <option value={id} key={id}>{ENGINE_LABELS[id]}</option>)}
                   </select>
                 </label>
                 <label className="field-label">
-                  使用模型
+                  {engineTargetLabel(newProvider)}
                   <ModelSelector
                     key={`new:${newProvider}`}
                     provider={newProvider}
                     value={newModel}
                     onChange={setNewModel}
-                    ariaLabel="新专员使用模型"
+                    ariaLabel={`新专员${engineTargetLabel(newProvider)}`}
                   />
                 </label>
               </div>
@@ -715,7 +715,7 @@ export function AgentConfigModal({
 
               <div className="form-columns">
                 <label className="field-label">
-                  CLI 执行引擎
+                  执行引擎
                   <select
                     className="field-input"
                     value={provider}
@@ -724,18 +724,17 @@ export function AgentConfigModal({
                       setModel("");
                     }}
                   >
-                    <option value="codex">Codex CLI</option>
-                    <option value="antigravity">Antigravity CLI</option>
+                    {ENGINE_IDS.map((id) => <option value={id} key={id}>{ENGINE_LABELS[id]}</option>)}
                   </select>
                 </label>
                 <label className="field-label">
-                  使用模型
+                  {engineTargetLabel(provider)}
                   <ModelSelector
                     key={`${agent?.id}:${provider}`}
                     provider={provider}
                     value={model}
                     onChange={setModel}
-                    ariaLabel="成员使用模型"
+                    ariaLabel={`成员${engineTargetLabel(provider)}`}
                   />
                 </label>
               </div>

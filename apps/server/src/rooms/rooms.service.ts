@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   OnModuleInit,
   Optional,
@@ -93,8 +94,15 @@ interface RegistryFile {
   roomFolders: string[];
 }
 
+function assertProvider(value: unknown): asserts value is CliProvider {
+  if (value !== 'codex' && value !== 'antigravity' && value !== 'factory') {
+    throw new BadRequestException('provider must be codex, antigravity or factory');
+  }
+}
+
 @Injectable()
 export class RoomsService implements OnModuleInit {
+  private readonly logger = new Logger(RoomsService.name);
   private readonly rooms = new Map<string, RoomConfig>();
   private readonly legacyRegistryPath: string;
   private readonly memory: MemoryService;
@@ -125,6 +133,7 @@ export class RoomsService implements OnModuleInit {
   }
 
   async createRoom(dto: CreateRoomDto): Promise<RoomConfig> {
+    if (dto.leadProvider !== undefined) assertProvider(dto.leadProvider);
     if (!dto.name?.trim() || !dto.folderPath?.trim()) {
       throw new BadRequestException('name and folderPath are required');
     }
@@ -135,8 +144,10 @@ export class RoomsService implements OnModuleInit {
     // If this folder already has a room.json, load and register it instead of overwriting
     try {
       const existing = await this.loadRoomFromDisk(absPath);
+      await this.configSync.syncRoom(existing);
       this.stateStore.upsertRegisteredRoom(existing.id, existing.folderPath);
       await this.saveLegacyMirror();
+      this.stateStore.notifyStateChange();
       return existing;
     } catch {
       // Fresh room
@@ -174,8 +185,8 @@ export class RoomsService implements OnModuleInit {
       updatedAt: now,
     };
 
-    await this.persistRoom(room);
     this.rooms.set(room.id, room);
+    await this.persistRoom(room);
     this.stateStore.upsertRegisteredRoom(room.id, room.folderPath);
     await this.saveLegacyMirror();
     return room;
@@ -204,6 +215,7 @@ export class RoomsService implements OnModuleInit {
     }
     this.stateStore.removeRegisteredRoom(roomId);
     await this.saveLegacyMirror();
+    this.stateStore.notifyStateChange();
     return { removed: true };
   }
 
@@ -256,6 +268,7 @@ export class RoomsService implements OnModuleInit {
   }
 
   async addAgent(roomId: string, dto: AddAgentDto): Promise<AgentProfile> {
+    assertProvider(dto.provider);
     const room = this.getRoom(roomId);
     const agent: AgentProfile = {
       id: randomUUID().slice(0, 8),
@@ -286,6 +299,7 @@ export class RoomsService implements OnModuleInit {
     agentId: string,
     dto: UpdateAgentDto,
   ): Promise<AgentProfile> {
+    if (dto.provider !== undefined) assertProvider(dto.provider);
     const room = this.getRoom(roomId);
     const agent = room.agents.find((a) => a.id === agentId);
     if (!agent) {
@@ -294,8 +308,9 @@ export class RoomsService implements OnModuleInit {
     if (dto.name !== undefined) agent.name = dto.name.trim() || agent.name;
     if (dto.title !== undefined) agent.title = dto.title.trim() || agent.title;
     if (dto.provider !== undefined) {
-      if (dto.provider !== agent.provider && dto.model === undefined) {
-        agent.model = undefined;
+      if (dto.provider !== agent.provider) {
+        this.stateStore.clearAgentSession(roomId, agentId);
+        if (dto.model === undefined) agent.model = undefined;
       }
       agent.provider = dto.provider;
     }
@@ -475,8 +490,34 @@ export class RoomsService implements OnModuleInit {
 
   async loadRoomFromDisk(folderPath: string): Promise<RoomConfig> {
     const absPath = resolve(folderPath);
-    const raw = await readFile(join(absPath, '.agent-office', 'room.json'), 'utf-8');
-    const room = JSON.parse(raw) as RoomConfig;
+    const roomPath = join(absPath, '.agent-office', 'room.json');
+    const room = await withFileLock(roomPath, async () => {
+      const raw = await readFile(roomPath, 'utf-8');
+      const config = JSON.parse(raw) as RoomConfig;
+      // Preserve people, memory and task history when retiring the remote engine.
+      // A Mastra Agent ID/session is not a Factory model/session and cannot be reused.
+      const migrated = config.agents.filter(agent => String(agent.provider) === 'mastra');
+      if (migrated.length) {
+        for (const agent of migrated) {
+          agent.provider = 'factory';
+          delete agent.model;
+          this.stateStore.clearAgentSession(config.id, agent.id);
+        }
+        config.updatedAt = new Date().toISOString();
+        try {
+          const backup = roomPath + '.before-factory.json';
+          await writeFile(backup, raw, { encoding: 'utf-8', flag: 'wx' }).catch(error => {
+            if (error.code !== 'EEXIST') throw error;
+          });
+          await atomicWriteFile(roomPath, JSON.stringify(config, null, 2));
+        } catch (error) {
+          // A readable workspace must not disappear merely because migration
+          // cannot be persisted. Keep the safe mapping and retry next load.
+          this.logger.warn(`Factory 配置迁移尚未保存，工作室仍保留：${roomPath} (${error instanceof Error ? error.message : String(error)})`);
+        }
+      }
+      return config;
+    });
     await this.memory.ensureRoomMemoryInitialized(room);
     this.rooms.set(room.id, room);
     return room;
@@ -681,13 +722,13 @@ export class RoomsService implements OnModuleInit {
       '',
     ].join('\n');
 
+    this.rooms.set(room.id, room);
     await this.persistRoom(room);
     await this.memory.ensureRoomMemoryInitialized(room, {
       sharedMemory: sharedSeed,
       overwrite: dto?.overwriteMemory ?? !existingForFolder,
     });
 
-    this.rooms.set(room.id, room);
     this.stateStore.upsertRegisteredRoom(room.id, room.folderPath);
     await this.saveLegacyMirror();
     return room;
@@ -916,8 +957,8 @@ export class RoomsService implements OnModuleInit {
         updatedAt: bp.createdAt,
       };
 
-      await this.persistRoom(room);
       this.rooms.set(room.id, room);
+      await this.persistRoom(room);
       this.stateStore.upsertRegisteredRoom(room.id, room.folderPath);
       createdRooms.push(room);
     }
@@ -951,5 +992,6 @@ export class RoomsService implements OnModuleInit {
     });
     await this.memory.ensureRoomMemoryInitialized(room);
     await this.configSync.syncRoom(room);
+    this.stateStore.notifyStateChange();
   }
 }

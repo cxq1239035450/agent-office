@@ -1,27 +1,73 @@
 import 'reflect-metadata';
 import { existsSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { RoomsService } from './rooms/rooms.service';
 import { ConfigSyncService } from './sync/config-sync.service';
+import {
+  getServerSessionToken,
+  isLoopbackHost,
+  isLoopbackOrigin,
+} from './common/local-auth';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
+  const sessionToken = getServerSessionToken();
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   // Restrict browser CORS strictly to localhost / loopback origins to block cross-site local port abuse
   app.enableCors({
     origin: (origin, callback) => {
-      if (
-        !origin ||
-        /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(origin)
-      ) {
+      if (!origin || isLoopbackOrigin(origin)) {
         callback(null, true);
         return;
       }
-      callback(new Error('Origin not allowed by Agent Office local security policy'), false);
+      callback(null, false);
     },
+    allowedHeaders: ['Content-Type', 'X-Agent-Office-Token'],
+  });
+
+  // Enforce DNS-rebinding Host check, Origin/Referer loopback check, and mutating API session token
+  app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    const rejectJson = (status: number, message: string) => {
+      res.statusCode = status;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ message }));
+    };
+
+    if (!isLoopbackHost(req.headers.host)) {
+      rejectJson(403, 'Forbidden Host header');
+      return;
+    }
+    const refererHeader = Array.isArray(req.headers.referer)
+      ? req.headers.referer[0]
+      : req.headers.referer;
+    if (
+      !isLoopbackOrigin(req.headers.origin) ||
+      !isLoopbackOrigin(refererHeader)
+    ) {
+      rejectJson(403, 'Forbidden cross-origin request');
+      return;
+    }
+    const method = (req.method ?? 'GET').toUpperCase();
+    const pathname = (req.url ?? '/').split('?')[0];
+    const isMutatingApi =
+      (pathname === '/api' || pathname.startsWith('/api/')) &&
+      (method === 'POST' ||
+        method === 'PUT' ||
+        method === 'PATCH' ||
+        method === 'DELETE');
+    if (isMutatingApi) {
+      const rawToken = req.headers['x-agent-office-token'];
+      const token = Array.isArray(rawToken) ? rawToken[0] : rawToken;
+      if (token !== sessionToken) {
+        rejectJson(401, 'Missing or invalid X-Agent-Office-Token');
+        return;
+      }
+    }
+    next();
   });
   app.useWebSocketAdapter(new WsAdapter(app));
   app.enableShutdownHooks();

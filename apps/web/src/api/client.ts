@@ -20,10 +20,15 @@ import type {
   TaskRecord,
   WorktreeDiffResult,
   WorktreeMergeResult,
+  WorkflowRun,
+  WorkflowAvailability,
+  StartWorkflowRequest,
+  ResumeWorkflowRequest,
 } from '@agent-office/shared';
 
 export interface ProviderHealth {
   available: boolean;
+  reason?: string;
   version?: string;
   defaultModel?: string;
   models?: ProviderModelOption[];
@@ -31,9 +36,11 @@ export interface ProviderHealth {
 
 export interface HealthResponse {
   ok: boolean;
+  sessionToken?: string;
   providers: {
     antigravity: ProviderHealth;
     codex: ProviderHealth;
+    factory?: ProviderHealth;
   };
 }
 
@@ -43,16 +50,81 @@ export interface FileEntry {
   path: string;
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+let clientSessionToken = '';
+let pendingTokenFetch: Promise<string> | null = null;
+
+export function setClientSessionToken(token: string | undefined): void {
+  if (token?.trim()) {
+    clientSessionToken = token.trim();
+  }
+}
+
+export async function ensureSessionToken(): Promise<string> {
+  if (clientSessionToken) return clientSessionToken;
+  if (!pendingTokenFetch) {
+    pendingTokenFetch = fetch('/api/health?fast=1')
+      .then(async (r) => {
+        if (!r.ok) return '';
+        const data = (await r.json()) as { sessionToken?: string };
+        if (data.sessionToken) clientSessionToken = data.sessionToken;
+        return clientSessionToken;
+      })
+      .catch(() => '')
+      .finally(() => {
+        pendingTokenFetch = null;
+      });
+  }
+  return pendingTokenFetch;
+}
+
+class HttpResponseError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function request<T>(
+  url: string,
+  init?: RequestInit,
+  retried = false,
+): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const isMutating =
+    method === 'POST' ||
+    method === 'PUT' ||
+    method === 'PATCH' ||
+    method === 'DELETE';
+
+  const token = isMutating ? await ensureSessionToken() : clientSessionToken;
+  const mergedHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(token ? { 'X-Agent-Office-Token': token } : {}),
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
+
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
     ...init,
+    headers: mergedHeaders,
   });
+
+  if (res.status === 401 && isMutating && !retried) {
+    clientSessionToken = '';
+    const refreshed = await ensureSessionToken();
+    if (refreshed) return request<T>(url, init, true);
+  }
+
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
+    throw new HttpResponseError(res.status, text || `HTTP ${res.status}`);
   }
-  return (await res.json()) as T;
+  const json = (await res.json()) as T;
+  if (
+    url === '/api/health' &&
+    json &&
+    typeof json === 'object' &&
+    'sessionToken' in json
+  ) {
+    setClientSessionToken((json as { sessionToken?: string }).sessionToken);
+  }
+  return json;
 }
 
 /**
@@ -60,6 +132,33 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
  * UI components must call methods on `api` rather than invoking raw `fetch` directly.
  */
 export const api = {
+  getWorkflowAvailability: async (roomId: string, signal?: AbortSignal): Promise<WorkflowAvailability> => {
+    try {
+      const status = await request<WorkflowAvailability>(
+        `/api/rooms/${encodeURIComponent(roomId)}/workflows/availability`, { signal },
+      );
+      if (typeof status?.available !== 'boolean') throw new Error('Invalid workflow availability');
+      return status;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (error instanceof HttpResponseError && error.status === 404) {
+        throw new Error('当前后端找不到此工作室的工作流接口，请确认工作室仍在，并重启更新后的后端服务。');
+      }
+      throw new Error('无法检查 内置工作流 运行时，请确认后端服务在线后重试。');
+    }
+  },
+  listWorkflows: (roomId: string, signal?: AbortSignal) =>
+    request<WorkflowRun[]>(`/api/rooms/${encodeURIComponent(roomId)}/workflows`, { signal }),
+  startWorkflow: (roomId: string, body: StartWorkflowRequest) =>
+    request<WorkflowRun>(`/api/rooms/${encodeURIComponent(roomId)}/workflows`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  resumeWorkflow: (roomId: string, runId: string, body: ResumeWorkflowRequest) =>
+    request<WorkflowRun>(`/api/rooms/${encodeURIComponent(roomId)}/workflows/${encodeURIComponent(runId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getSnapshot: (signal?: AbortSignal) => request<OfficeSnapshot>('/api/snapshot', { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) }),
   getHealth: () => request<HealthResponse>('/api/health'),
   listRooms: (signal?: AbortSignal) => request<RoomConfig[]>('/api/rooms', { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) }),
@@ -281,8 +380,10 @@ export const api = {
       `/api/rooms/${roomId}/tasks/${taskId}/rollback`,
       { method: 'POST' },
     ),
-  listTasks: (roomId: string, limit = 30) =>
-    request<TaskRecord[]>(`/api/rooms/${roomId}/tasks?limit=${limit}`),
+  listTasks: (roomId: string, limit = 30, agentId?: string) =>
+    request<TaskRecord[]>(
+      `/api/rooms/${roomId}/tasks?limit=${limit}${agentId ? `&agentId=${encodeURIComponent(agentId)}` : ''}`,
+    ),
   getTask: (roomId: string, taskId: string) =>
     request<TaskRecord>(`/api/rooms/${roomId}/tasks/${taskId}`),
   getTaskDetail: (roomId: string, taskId: string) =>

@@ -20,6 +20,7 @@ import type {
   McpServerConfig,
 } from '@agent-office/shared';
 import { OfficeGateway } from '../gateway/office.gateway';
+import { getServerSessionToken } from '../common/local-auth';
 import { MemoryService } from '../memory/memory.service';
 import { RuntimeService } from '../runtime/runtime.service';
 import { WorktreeService } from '../runtime/worktree.service';
@@ -50,9 +51,28 @@ export class RoomsController {
   }
 
   @Get('health')
-  async health() {
+  async health(@Query('fast') fast?: string) {
+    if (fast === '1' || fast === 'true') {
+      const cached = this.runtimeService.getCachedProviders();
+      if (!cached) {
+        void this.runtimeService.checkProviders().catch(() => {});
+      }
+      return {
+        ok: true,
+        sessionToken: getServerSessionToken(),
+        providers: cached ?? {
+          antigravity: { available: false },
+          codex: { available: false },
+          factory: { available: false },
+        },
+      };
+    }
     const providers = await this.runtimeService.checkProviders();
-    return { ok: true, providers };
+    return {
+      ok: true,
+      sessionToken: getServerSessionToken(),
+      providers,
+    };
   }
 
   @Get('rooms')
@@ -492,11 +512,13 @@ export class RoomsController {
   listTasks(
     @Param('roomId') roomId: string,
     @Query('limit') limit?: string,
+    @Query('agentId') agentId?: string,
   ) {
     this.roomsService.getRoom(roomId);
     return this.runtimeService.listRoomTasks(
       roomId,
       limit ? Number(limit) : 50,
+      typeof agentId === 'string' && agentId.trim() ? agentId.trim() : undefined,
     );
   }
 
@@ -561,11 +583,7 @@ export class RoomsController {
     @Param('taskId') taskId: string,
   ) {
     const room = this.roomsService.getRoom(roomId);
-    const task = this.runtimeService.getTaskOrThrow(roomId, taskId);
-    if (!task.worktreePath) {
-      return { removed: false };
-    }
-    return this.worktreeService.removeWorktree(room.folderPath, task.worktreePath);
+    return this.runtimeService.cleanupTaskWorktree(room, taskId);
   }
 
   @Get('rooms/:roomId/tasks/:taskId/diff')

@@ -1,6 +1,6 @@
 # Agent Office
 
-一个采用 **Minimalist Linear × 2.5D 等轴测办公场景** 的多项目、多 Agent 协同研发与运营工作台，原生支持 **Codex CLI (`codex`)** 与 **Antigravity CLI (`agy`)** 双引擎混编调度，并提供 Web 端与 **Electron 桌面端** 双形态运行。
+一个采用 **2.5D 等轴测办公场景** 的多项目、多 Agent 协作工作台。每位成员可使用 Codex CLI（`codex`）、Antigravity CLI（`agy`）或 Factory CLI（`droid`，引擎 ID 为 `factory`）。Web 和 Electron 共用 NestJS 调度服务。
 
 核心隐喻：**1 个本地项目文件夹 = 1 层独立办公区（工作室）**。每层楼配备 **1 名统筹主管（Thin Router）** 与 **多名专业专员（Isolated Workers）**，各自拥有独立的模型配置、专业 Skills、文件夹级长期记忆（`memory.md`）与自我进化执行准则（`playbook.md`）。
 
@@ -8,10 +8,35 @@
 
 ## 核心特性
 
+### 内置工作流与 Factory CLI
+
+工作室的「工作流」入口可以把目标交给主管或指定专员。勾选人工确认后，任务停在审批步骤，刷新页面或重启服务后可从同一条记录继续或拒绝。主管也可以通过 `start_workflow` 提交专员任务，通过 `check_workflow_status` 查看进度。普通并行拆单仍可使用 `delegate_task` 和 `wait_for_tasks`。
+
+工作流使用内置执行器，审批和执行记录存储在 agent-office.sqlite，无需额外安装运行时。旧版等待审批的任务需重新发起。
+
+**Factory CLI 接入**：在运行 Office 后端的同一台电脑上安装官方 Droid CLI，并先完成 Factory 登录或在启动后端的环境中设置 FACTORY_API_KEY。执行 droid --version 和 droid exec --help 检查安装；GUI 程序本身不等于 CLI 已安装。
+
+打开工作室成员配置，选择 **Factory CLI**，选择发现的模型或输入模型 ID。也可留空使用 CLI 默认值。后端使用 droid exec --output-format stream-json --auto medium 调用，支持实时日志、会话续接、停止任务和 Git worktree 隔离。不会使用 --skip-permissions-unsafe。
+
+若 droid 未加入 PATH，在启动后端的 PowerShell 中设置原生可执行文件的完整路径：
+
+```powershell
+$env:AGENT_OFFICE_FACTORY_BIN = 'C:\Users\你的用户名\.local\bin\droid.exe'
+pnpm dev
+```
+
+Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配置。主管通过内置 Orchestrator MCP 派单，运行时传递当前成员身份。权限不足或凭据无效时任务会失败并显示错误，不会绕过限制。
+
+**旧配置迁移**：加载工作室时，原 Mastra 成员改为 Factory；保留成员、记忆和历史任务，清除不兼容的 Agent ID / 会话。原 room.json 备份为 room.json.before-factory.json。请在成员配置里选择 Factory 模型。AGENT_OFFICE_MASTRA_URL / TOKEN / AGENT_ID 已不再用于执行连接。
+
+官方使用说明：https://docs.factory.com/droid-exec/overview
+
+### 办公区与任务执行
+
 - **2.5D 等轴测大楼与工位直觉交互**
   - **办公区视图**：9 工位开放式玻璃办公区，**单击工位人物/铭牌**切换对话对象（主管统筹拆单 / 专员 `Pass-Through` 直通续聊），**双击人物/铭牌**打开四合一「成员工作台」（基础与模型、Skills & MCP、长期记忆、进化 SOP），**悬停点击空办公桌**直接入座新专员；专员执行任务时自动亮起**主管→专员动态派单连线、绿色工位光圈与实时步骤铭牌**。
   - **大楼总览视图**：多层立体剖面办公楼，实时展示各楼层成员状态；在总览视图发送目标将自动**向所有楼层主管并行广播**。
-- **双 CLI 引擎与员工级模型精准指定**
+- **三 CLI 引擎与员工级模型精准指定**
   - 动态探测本机 `codex`（读取 `~/.codex/models_cache.json` 与 `config.toml`）与 `agy`（解析 `agy models`）可用模型列表，支持为每位员工单独指定引擎及具体模型（如 `gpt-6.2-astra`、`gpt-6.1-terra`、`gemini-4-carbon-high` 等），并以 `shell: false` 无 Shell 方式安全调用。
 - **Super-Agent 主从异步编排（内置 Orchestrator MCP）**
   - 自动注入 `@agent-office/orchestrator-mcp`，主管通过 `delegate_task` 携带授权边界（`Mandate`）非阻塞并行派单；通过 `check_task_status` 与 `recall_task_log`（**Inline & Spill** 流式日志溢写与按行召回）轻量验收；遇到高风险操作调用 `ask_user` 弹出人工审批卡片（自动暂停 Watchdog 超时计时）。
@@ -48,8 +73,8 @@ flowchart TB
     Snapshot["SnapshotService & WS：实时事件广播 + revision 断线全量快照恢复"]
   end
 
-  subgraph Runtime["双 CLI 执行池 + 内置 Orchestrator MCP"]
-    LeadCLI["统筹主管进程 (Codex CLI / Antigravity CLI)"]
+  subgraph Runtime["CLI 与主管调度"]
+    LeadCLI["统筹主管进程 (Codex CLI / Antigravity CLI / Factory CLI)"]
     McpBus["@agent-office/orchestrator-mcp (delegate_task / recall_task_log / ask_user / record_memory)"]
     WorkerPool["并行专员进程池 (各自独立 Worktree + 独立模型)"]
   end
@@ -235,6 +260,8 @@ Agent Office 采用**计算与状态分离**设计：SQLite 仅保存房间路�
 
 ## 核心接口速览
 
+工作流接口以 `/api/rooms/:roomId/workflows` 为前缀。使用 `GET` 读取房间历史，`GET /availability` 检查运行时，`GET /:runId` 查询单次运行，`POST` 创建流程，`POST /:runId/resume` 提交审批决定。写请求沿用本机会话认证。
+
 - **系统与快照**：`GET /api/health`、`GET /api/snapshot`（返回 `serverId`、`revision`、房间、活跃/近期任务、待办审批与派生员工状态，供初次加载与 WS 重连全量对齐）、`GET /api/rooms`、`POST /api/rooms`、`POST /api/rooms/presets/standalone-site`、`POST /api/rooms/broadcast`
 - **文件与安全预览**：`GET /api/rooms/:roomId/files`、`GET /api/rooms/:roomId/file-content`（48KB 定长读取，自动屏蔽 `.env` 明文）
 - **任务调度与分支合并**：`POST /api/rooms/:roomId/agents/:agentId/dispatch`、`POST .../reset-session`、`GET /api/rooms/:roomId/tasks/:taskId/detail`、`GET .../log`、`GET .../diff`、`POST .../merge`、`POST .../rollback`（合并回滚前校验目标文件合并后 SHA-256，防止覆盖后续人工新改动）
@@ -280,3 +307,13 @@ pnpm test
 - **快照驱动断线恢复**：`GET /api/snapshot` 提供带 `revision` 的权威全量状态投影；WebSocket `snapshot-invalidated` 事件触发增量拉取，断线重连始终拉取完整快照对齐。
 - **桌面端端口就绪保证**：Electron 桌面端在完成实际绑定端口的 MCP 配置刷新后才宣告服务就绪。
 - **SHA-256 防误删回滚**：每次撤销合并前均校验目标文件当前的 SHA-256 与合并后快照一致，若文件在合并后又被人工或其他任务修改则拒绝回滚以防丢失新改动。
+
+### CLI 调度与超时诊断
+
+Factory 主管使用 High 编排权限并限制为工作室 MCP、只读检索和 Script 工具；不开放 shell、文件编辑或其他 MCP。Factory 员工维持 Medium。工具权限取消会报告失败，不能当作交付完成。独立复查由主管派发，员工不得递归委派。
+
+看门狗默认允许启动静默 5 分钟、模型响应静默 10 分钟、工具静默 15 分钟；单次工具执行上限 30 分钟。人工审批和等待子任务暂停计时。不伪造心跳；超时提示包含阶段。可分别使用 AGENT_OFFICE_WATCHDOG_STARTUP_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TOOL_IDLE_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TOOL_TIMEOUT_MS 配置毫秒值。旧通用超时设置仍覆盖未单独配置的阶段。
+
+Codex Orchestrator MCP 超时为 1860 秒以覆盖服务端最长等待；只在工作室调用中关闭无限重连。agy 认证失败会立即提示重新登录，支持当前 step_update/result 协议并将复查结论交回主管。CLI 已安装不等同于已登录或网络正常，实际请求失败请查看任务日志。
+
+开发模式监控源码并重启后端；运行验收或业务任务期间不要重新构建后端，否则任务会因服务重启而中断。

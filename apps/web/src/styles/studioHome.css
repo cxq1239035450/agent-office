@@ -748,6 +748,17 @@
   color: #4338ca;
 }
 
+@media (min-width: 1101px) and (max-width: 1550px) {
+  .header-engines {
+    min-width: 0;
+  }
+  .header-view-switch {
+    position: static;
+    transform: none;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+}
 @media (max-width: 1100px) {
   .header-engines {
     display: none;

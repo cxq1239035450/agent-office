@@ -34,3 +34,11 @@ test('invalid snapshot uses workspace fallback instead of clearing studios',asyn
  const result=await loadOfficeState({listRooms:async()=>rooms,getSnapshot:async()=>({})},new AbortController().signal,r=>restored=r);
  assert.deepEqual(restored,rooms);assert.equal(result.snapshot,null);
 });
+test('skipEagerRooms avoids duplicate listRooms call when snapshot succeeds but still falls back on error',async()=>{
+ let listCalls=0;
+ const okRes=await loadOfficeState({listRooms:async()=>{listCalls++;return rooms;},getSnapshot:async()=>snapshot},new AbortController().signal,()=>{},{skipEagerRooms:true});
+ assert.equal(listCalls,0);assert.equal(okRes.snapshot,snapshot);
+ let fallbackRestored;
+ const fbRes=await loadOfficeState({listRooms:async()=>{listCalls++;return rooms;},getSnapshot:async()=>{throw Error('500');}},new AbortController().signal,r=>fallbackRestored=r,{skipEagerRooms:true});
+ assert.equal(listCalls,1);assert.deepEqual(fallbackRestored,rooms);assert.equal(fbRes.snapshot,null);
+});

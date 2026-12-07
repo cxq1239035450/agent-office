@@ -651,6 +651,7 @@ export class MemoryService {
         ? [
             '',
             `[主管并行派单与汇聚唤醒协议 (Fork-Join Barrier)]`,
+            `- 需要人工确认或跨重启跟进时，用 start_workflow 指定专员并返回运行 ID。已提交的工作流在工作室内跟进，同一事项不要再用 delegate_task 重复派发。`,
             `- 当你向多名专员派发任务时：先连续调用 \`delegate_task(..., wait=false)\` 并行派发拿到全部 \`taskId\`，随后立即调用一次 \`wait_for_tasks(taskIds=[...])\` 进入挂起等待状态。`,
             `- 等待期间无需也不能循环调用 \`check_task_status\` 轮询；每名专员完成后会自动向屏障报到，收齐全部通知后系统会自动唤醒你并一次性返回所有专员的 Inline 摘要，届时再统一验收汇总（仅需深挖某份日志细节时再调用 \`recall_task_log\`）。`,
           ]

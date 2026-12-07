@@ -296,8 +296,10 @@ export class WorktreeService {
   async removeWorktree(
     roomFolderPath: string,
     worktreePath: string,
+    worktreeBranch?: string,
   ): Promise<{ removed: boolean }> {
-    const worktreesRoot = join(resolve(roomFolderPath), '.agent-office', 'worktrees');
+    const absRoom = resolve(roomFolderPath);
+    const worktreesRoot = join(absRoom, '.agent-office', 'worktrees');
     let absWt: string;
     try {
       absWt = await assertPathInsideRoot(worktreesRoot, worktreePath);
@@ -306,14 +308,29 @@ export class WorktreeService {
     }
     try {
       await execFileAsync(gitBin(), ['worktree', 'remove', '--force', absWt], {
-        cwd: resolve(roomFolderPath),
+        cwd: absRoom,
         timeout: 10_000,
         windowsHide: true,
       });
-      return { removed: true };
     } catch {
-      return { removed: false };
+      await rm(absWt, { recursive: true, force: true }).catch(() => {});
+      await execFileAsync(gitBin(), ['worktree', 'prune'], {
+        cwd: absRoom,
+        timeout: 5_000,
+        windowsHide: true,
+      }).catch(() => {});
     }
+    if (
+      worktreeBranch &&
+      worktreeBranch.startsWith('agent-office/')
+    ) {
+      await execFileAsync(gitBin(), ['branch', '-D', worktreeBranch], {
+        cwd: absRoom,
+        timeout: 5_000,
+        windowsHide: true,
+      }).catch(() => {});
+    }
+    return { removed: true };
   }
 
   async getWorktreeDiff(

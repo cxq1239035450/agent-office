@@ -14,8 +14,11 @@ import {
   resolveSafeCliBinary,
   sanitizeCliIdentifier,
 } from '../common/fs-safety';
+import { getServerSessionToken } from '../common/local-auth';
 
 const MAX_CAPTURE_CHARS = 256_000;
+const AGY_AUTH_MESSAGE = 'agy 登录已失效或尚未登录。请在本机终端运行 agy 完成登录，再重试任务。';
+const needsLogin = (text: string) => /Authentication required|Please (?:visit .* to )?log in|not (?:logged|signed) in|unauthenticated/i.test(text);
 
 function appendBounded(buf: string, chunk: string): string {
   const next = buf + chunk;
@@ -59,6 +62,7 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
   private activeByTask = new Map<string, ChildProcess>();
   private tasksByAgent = new Map<string, Set<string>>();
   private cachedModels: ProviderModelOption[] | null = null;
+  private modelProbeReason?: string;
 
   private fetchModelsOnce(): Promise<ProviderModelOption[]> {
     if (this.cachedModels) {
@@ -71,17 +75,38 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
         windowsHide: true,
       });
       let out = '';
+      let stderr = '';
+      let settled = false;
+      this.modelProbeReason = undefined;
+      const finish = (models: ProviderModelOption[]) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(models);
+      };
       const timer = setTimeout(() => {
         killProcessTree(child);
-        resolve(FALLBACK_AGY_MODELS);
+        this.modelProbeReason = 'agy 模型列表请求超时，暂用本地预设；请检查网络或运行 agy usage 检查登录。';
+        finish(FALLBACK_AGY_MODELS);
       }, 6000);
-      child.stdout.on('data', (chunk) => (out += chunk.toString()));
-      child.on('error', () => {
-        clearTimeout(timer);
-        resolve(FALLBACK_AGY_MODELS);
+      child.stdin.end();
+      child.stdout.on('data', (chunk) => (out = appendBounded(out, chunk.toString())));
+      child.stderr.on('data', (chunk) => {
+        stderr = appendBounded(stderr, chunk.toString());
+        if (needsLogin(stderr)) {
+          this.modelProbeReason = AGY_AUTH_MESSAGE;
+          killProcessTree(child);
+          finish(FALLBACK_AGY_MODELS);
+        }
       });
-      child.on('close', () => {
-        clearTimeout(timer);
+      child.on('error', () => {
+        this.modelProbeReason = 'agy 模型列表检测失败。';
+        finish(FALLBACK_AGY_MODELS);
+      });
+      child.on('close', (code) => {
+        if (settled) return;
+        if (needsLogin(out + stderr)) this.modelProbeReason = AGY_AUTH_MESSAGE;
+        if (code !== 0 || this.modelProbeReason) { finish(FALLBACK_AGY_MODELS); return; }
         const parsed: ProviderModelOption[] = [];
         for (const rawLine of out.split(/\r?\n/)) {
           const line = rawLine.trim();
@@ -96,9 +121,9 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
         }
         if (parsed.length > 0) {
           this.cachedModels = parsed;
-          resolve(parsed);
+          finish(parsed);
         } else {
-          resolve(FALLBACK_AGY_MODELS);
+          finish(FALLBACK_AGY_MODELS);
         }
       });
     });
@@ -109,16 +134,30 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
     const versionRes = await new Promise<{
       available: boolean;
       version?: string;
+      reason?: string;
     }>((resolve) => {
       const child = spawn(bin.command, ['--version'], {
         shell: bin.useShell,
         windowsHide: true,
       });
       let out = '';
-      child.stdout.on('data', (chunk) => (out += chunk.toString()));
-      child.on('error', () => resolve({ available: false }));
+      let settled = false;
+      const finish = (result: { available: boolean; version?: string; reason?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        killProcessTree(child);
+        finish({ available: false, reason: 'agy CLI 版本检测超时，请检查 CLI 是否能正常启动。' });
+      }, 10_000);
+      child.stdin.end();
+      child.stdout.on('data', (chunk) => (out = appendBounded(out, chunk.toString())));
+      child.stderr.resume();
+      child.on('error', () => finish({ available: false }));
       child.on('close', (code) => {
-        resolve({ available: code === 0, version: out.trim() || undefined });
+        finish({ available: code === 0, version: out.trim() || undefined });
       });
     });
 
@@ -128,6 +167,8 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
 
     return {
       ...versionRes,
+      ...(this.modelProbeReason ? { reason: this.modelProbeReason } : {}),
+      ...(this.modelProbeReason === AGY_AUTH_MESSAGE ? { available: false } : {}),
       models,
     };
   }
@@ -228,8 +269,10 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
         shell: bin.useShell,
         windowsHide: true,
         env: buildEnvWithGit({
+          AGENT_OFFICE_SESSION_TOKEN: getServerSessionToken(),
           AGENT_OFFICE_ROOM_ID: request.room.id,
           AGENT_OFFICE_AGENT_ID: request.agent.id,
+          AGENT_OFFICE_ROLE: request.agent.roleType === 'lead' ? 'lead' : 'worker',
           ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
         }),
       });
@@ -248,6 +291,8 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
       let lineBuf = '';
       let stderrBuf = '';
       let detectedSessionId = safeSessionId;
+      let runFailure: string | undefined;
+      let finalResponse: string | undefined;
 
       const handleJsonLine = (rawLine: string) => {
         const line = rawLine.trim();
@@ -259,7 +304,25 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
           } else if (typeof parsed.conversation_id === 'string') {
             detectedSessionId = parsed.conversation_id;
           }
-          const type = String(parsed.type ?? '');
+          const type = String(parsed.event ?? parsed.type ?? '');
+          // agy 1.5+ uses event/step_update/result, older versions use type.
+          const result = parsed.result && typeof parsed.result === 'object'
+            ? parsed.result as Record<string, unknown> : undefined;
+          if (typeof result?.conversation_id === 'string') detectedSessionId = result.conversation_id;
+          if (type === 'result' && typeof result?.response === 'string') finalResponse = result.response;
+          if (type === 'result' && result?.status && result.status !== 'SUCCESS') {
+            runFailure = `agy 执行未完成（${String(result.status)}）：${String(result.error ?? result.response ?? '请查看任务日志')}`;
+          }
+          if (type === 'step_update' && parsed.step_update && typeof parsed.step_update === 'object') {
+            const step = parsed.step_update as Record<string, unknown>;
+            const stepType = String(step.step_type ?? '');
+            if (step.state === 'ACTIVE' && /tool|command|mcp/.test(stepType)) {
+              emit('calling_mcp', `调用工具: ${stepType}`, line);
+            } else if (stepType === 'agent_response' && typeof step.text_delta === 'string') {
+              emit('writing', '生成回复中...', line);
+            }
+            return;
+          }
           if (type.includes('tool')) {
             emit(
               'calling_mcp',
@@ -290,6 +353,13 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
         const text = chunk.toString();
         stderrBuf = appendBounded(stderrBuf, text);
         onOutput?.(text, 'stderr');
+        if (!runFailure && needsLogin(stderrBuf)) {
+          runFailure = AGY_AUTH_MESSAGE;
+          emit('error', 'agy 需要重新登录', AGY_AUTH_MESSAGE);
+          // This non-interactive process cannot complete OAuth. Return promptly so
+          // the supervisor does not mistake an authentication prompt for a deadlock.
+          killProcessTree(child);
+        }
       });
 
       child.on('error', (err) => {
@@ -309,20 +379,23 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
           lineBuf = '';
         }
         this.untrackProcess(agentKey, taskKey);
-        if (code === 0) {
+        if (code === 0 && !runFailure) {
+          if (finalResponse !== undefined) {
+            onOutput?.(JSON.stringify({ type: 'agy.result', text: finalResponse, conversation_id: detectedSessionId }) + '\n', 'stdout');
+          }
           emit('idle', '任务完成');
           resolve({
             success: true,
-            output: stdoutBuf.trim(),
+            output: finalResponse?.trim() ?? stdoutBuf.trim(),
             sessionId: detectedSessionId,
           });
         } else {
-          emit('error', `执行异常 (exit ${code})`, stderrBuf.trim());
+          emit('error', `执行异常 (exit ${code})`, runFailure || stderrBuf.trim());
           resolve({
             success: false,
             output: stdoutBuf.trim(),
             sessionId: detectedSessionId,
-            error: stderrBuf.trim() || `Process exited with code ${code}`,
+            error: runFailure || stderrBuf.trim() || `Process exited with code ${code}`,
           });
         }
       });

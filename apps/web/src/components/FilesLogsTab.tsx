@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   OfficeEvent,
   RoomConfig,
@@ -12,7 +12,10 @@ import { Icon } from "./Icon";
 
 interface Props {
   room: RoomConfig;
+  /** Live room tasks from the office snapshot, newest first. */
+  tasks: TaskRecord[];
   events: OfficeEvent[];
+  onRefreshTasks: () => void;
   onRefreshRoom: () => Promise<void>;
   onRemoveRoom: (roomId: string) => Promise<void>;
   onOpenFilePreview: (filePath: string) => void;
@@ -49,9 +52,13 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   cancelled: "已停止",
 };
 
+const TASK_LIST_LIMIT = 25;
+
 export function FilesLogsTab({
   room,
+  tasks: roomTasks,
   events,
+  onRefreshTasks,
   onRefreshRoom,
   onRemoveRoom,
   onOpenFilePreview,
@@ -67,7 +74,9 @@ export function FilesLogsTab({
     room.previewUrl ?? "",
   );
   const [files, setFiles] = useState<FileEntry[]>([]);
-  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const tasks = roomTasks
+    .filter((task) => task.roomId === room.id)
+    .slice(0, TASK_LIST_LIMIT);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [logSearch, setLogSearch] = useState("");
   const [recalledLog, setRecalledLog] = useState<TaskLogRecallResult | null>(
@@ -93,19 +102,6 @@ export function FilesLogsTab({
       );
   }, [room.id, subPath]);
 
-  const loadTasks = useCallback(() => {
-    api
-      .listTasks(room.id, 25)
-      .then(setTasks)
-      .catch(() => {
-        /* Ignore background refresh errors */
-      });
-  }, [room.id]);
-
-  useEffect(() => {
-    loadTasks();
-  }, [loadTasks, events.length]);
-
   const handleRecallLog = async (taskId: string, grep?: string) => {
     setSelectedTaskId(taskId);
     setLoadingLog(true);
@@ -123,8 +119,12 @@ export function FilesLogsTab({
   };
 
   const handleCleanupWorktree = async (taskId: string) => {
-    await api.cleanupWorktree(room.id, taskId);
-    loadTasks();
+    try {
+      await api.cleanupWorktree(room.id, taskId);
+      onRefreshTasks();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const roomEvents = events.filter((e) => e.roomId === room.id);
@@ -152,7 +152,7 @@ export function FilesLogsTab({
             <Icon name="terminal" size={16} />
             任务 ({tasks.length})
           </h3>
-          <button type="button" className="btn btn-sm" onClick={loadTasks}>
+          <button type="button" className="btn btn-sm" onClick={onRefreshTasks}>
             <Icon name="refresh" size={13} />
             刷新
           </button>
@@ -202,10 +202,7 @@ export function FilesLogsTab({
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
-                          onClick={async () => {
-                            await onMergeWorktree(t.id);
-                            loadTasks();
-                          }}
+                          onClick={() => void onMergeWorktree(t.id)}
                         >
                           合并到主目录
                         </button>
@@ -214,10 +211,7 @@ export function FilesLogsTab({
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={async () => {
-                            await onRollbackMerge(t.id);
-                            loadTasks();
-                          }}
+                          onClick={() => void onRollbackMerge(t.id)}
                         >
                           撤销合并
                         </button>

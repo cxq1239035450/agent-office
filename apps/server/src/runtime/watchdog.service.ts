@@ -13,6 +13,10 @@ export interface WatchedTaskEntry {
   lastPersistedMs: number;
   pausedForApproval: boolean;
   pausedForChildrenCount: number;
+  phase: 'startup' | 'thinking';
+  outputBuffer: string;
+  pausedAtMs?: number;
+  activeTools: Map<string, number>;
   onStall: () => Promise<void> | void;
 }
 
@@ -20,7 +24,8 @@ export interface WatchedTaskEntry {
  * Supervises active CLI child processes via stream heartbeats:
  * - Throttles SQLite `heartbeat_at` writes to at most once every 3 seconds per task.
  * - Pauses timeout enforcement while a task awaits human approval (`waiting_approval`).
- * - Terminates silent/deadlocked processes exceeding `stallTimeoutMs` and marks them `stalled`.
+ * - Uses bounded startup/thinking/tool budgets; silence is not proof of a deadlock.
+ * - A tool also has a hard runtime budget, so noisy hung tools cannot run forever.
  */
 @Injectable()
 export class WatchdogService implements OnModuleInit, OnModuleDestroy {
@@ -28,17 +33,26 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
   readonly checkIntervalMs: number;
   readonly stallTimeoutMs: number;
+  readonly startupTimeoutMs: number;
+  readonly toolIdleTimeoutMs: number;
+  readonly toolTimeoutMs: number;
 
   constructor(
     private readonly stateStore: StateStoreService,
     private readonly gateway: OfficeGateway,
   ) {
-    this.checkIntervalMs = Number(
-      process.env.AGENT_OFFICE_WATCHDOG_INTERVAL_MS ?? 15_000,
-    );
-    this.stallTimeoutMs = Number(
-      process.env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS ?? 120_000,
-    );
+    const duration = (name: string, fallback: number, min = 1000, max = 86_400_000) => {
+      const raw = process.env[name]?.trim();
+      const value = raw ? Number(raw) : NaN;
+      return Number.isFinite(value) && value >= min && value <= max ? Math.floor(value) : fallback;
+    };
+    this.checkIntervalMs = duration('AGENT_OFFICE_WATCHDOG_INTERVAL_MS', 15_000, 1000, 60_000);
+    this.stallTimeoutMs = duration('AGENT_OFFICE_WATCHDOG_TIMEOUT_MS', 600_000);
+    const legacyValue = Number(process.env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS);
+    const legacy = Number.isFinite(legacyValue) && legacyValue >= 1000 && legacyValue <= 86_400_000;
+    this.startupTimeoutMs = duration('AGENT_OFFICE_WATCHDOG_STARTUP_TIMEOUT_MS', legacy ? this.stallTimeoutMs : 300_000);
+    this.toolIdleTimeoutMs = duration('AGENT_OFFICE_WATCHDOG_TOOL_IDLE_TIMEOUT_MS', legacy ? this.stallTimeoutMs : 900_000);
+    this.toolTimeoutMs = duration('AGENT_OFFICE_WATCHDOG_TOOL_TIMEOUT_MS', 1_800_000);
   }
 
   onModuleInit(): void {
@@ -69,6 +83,9 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
       lastPersistedMs: now,
       pausedForApproval: false,
       pausedForChildrenCount: 0,
+      phase: 'startup',
+      outputBuffer: '',
+      activeTools: new Map(),
     });
   }
 
@@ -82,20 +99,72 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  setApprovalPause(taskId: string, paused: boolean): void {
+  /** Observe real CLI output only; do not generate synthetic liveness heartbeats. */
+  observeOutput(taskId: string, chunk: string, stream: 'stdout' | 'stderr', nowMs = Date.now()): void {
+    const item = this.watched.get(taskId);
+    if (!item) return;
+    this.heartbeat(taskId, nowMs);
+    if (stream !== 'stdout') return;
+    item.outputBuffer += chunk;
+    const lines = item.outputBuffer.split('\n');
+    item.outputBuffer = (lines.pop() ?? '').slice(-1_048_576);
+    for (const line of lines) {
+      let event: Record<string, any>;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (!event || typeof event !== 'object') continue;
+      const type = event.type ?? event.event;
+      // agy 1.5+ streams indexed steps instead of type/item envelopes.
+      const step = event.step_update;
+      if (type === 'step_update' && step && typeof step === 'object') {
+        item.phase = 'thinking';
+        if (step.step_type === 'tool' && typeof step.step_index === 'number') {
+          const id = `agy-step-${step.step_index}`;
+          if (step.state === 'ACTIVE' && !item.activeTools.has(id)) item.activeTools.set(id, nowMs);
+          if (['DONE', 'ERROR', 'CANCELLED'].includes(step.state)) item.activeTools.delete(id);
+        }
+      }
+      const tool = event.item && typeof event.item === 'object' ? event.item : event;
+      const id = String(tool.id ?? event.tool_call_id ?? event.toolCallId ?? 'current-tool');
+      // Codex, Droid, and agy stream different event names but all pair tool IDs.
+      const codexTool = ['command_execution', 'mcp_tool_call', 'collab_tool_call'].includes(tool.type);
+      const starts = (type === 'item.started' && codexTool) || type === 'tool_call' || type === 'tool_use';
+      const ends = (type === 'item.completed' && codexTool) || type === 'tool_result';
+      if (starts && !item.activeTools.has(id)) item.activeTools.set(id, nowMs);
+      if (ends) item.activeTools.delete(id);
+      if (['turn.started', 'item.started', 'item.completed', 'message', 'assistant', 'tool_call', 'tool_use', 'tool_result'].includes(type)) {
+        item.phase = 'thinking';
+      }
+      if (['turn.completed', 'completion', 'result'].includes(type)) item.activeTools.clear();
+    }
+  }
+
+  private pauseChanged(item: WatchedTaskEntry, nowMs: number): void {
+    const paused = item.pausedForApproval || item.pausedForChildrenCount > 0;
+    if (paused && item.pausedAtMs === undefined) item.pausedAtMs = nowMs;
+    if (!paused && item.pausedAtMs !== undefined) {
+      const elapsed = Math.max(0, nowMs - item.pausedAtMs);
+      for (const [id, start] of item.activeTools) {
+        item.activeTools.set(id, start + Math.min(elapsed, Math.max(0, nowMs - start)));
+      }
+      item.pausedAtMs = undefined;
+      item.lastHeartbeatMs = nowMs;
+    }
+  }
+
+  setApprovalPause(taskId: string, paused: boolean, nowMs = Date.now()): void {
     const item = this.watched.get(taskId);
     if (!item) return;
     item.pausedForApproval = paused;
-    item.lastHeartbeatMs = Date.now();
+    this.pauseChanged(item, nowMs);
   }
 
-  setChildrenWaitPause(taskId: string, paused: boolean): void {
+  setChildrenWaitPause(taskId: string, paused: boolean, nowMs = Date.now()): void {
     const item = this.watched.get(taskId);
     if (!item) return;
     item.pausedForChildrenCount = paused
       ? item.pausedForChildrenCount + 1
       : Math.max(0, item.pausedForChildrenCount - 1);
-    item.lastHeartbeatMs = Date.now();
+    this.pauseChanged(item, nowMs);
   }
 
   unregister(taskId: string): void {
@@ -110,24 +179,37 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
 
     for (const [taskId, item] of Array.from(this.watched.entries())) {
       if (item.pausedForApproval || item.pausedForChildrenCount > 0) continue;
-      if (nowMs - item.lastHeartbeatMs <= this.stallTimeoutMs) continue;
+      const toolRunning = item.activeTools.size > 0;
+      const budget = toolRunning ? this.toolIdleTimeoutMs : item.phase === 'startup' ? this.startupTimeoutMs : this.stallTimeoutMs;
+      const toolExpired = [...item.activeTools.values()].some(start => nowMs - start > this.toolTimeoutMs);
+      if (!toolExpired && nowMs - item.lastHeartbeatMs <= budget) continue;
+      const task = this.stateStore.getTask(taskId);
+      if (!task || !['running', 'queued', 'waiting_approval'].includes(task.status)) {
+        this.watched.delete(taskId);
+        continue;
+      }
+      const phase = toolRunning ? '工具执行' : item.phase === 'startup' ? 'CLI 启动' : '模型响应';
+      const reason = toolExpired
+        ? `Watchdog：工具执行超过 ${Math.round(this.toolTimeoutMs / 1000)}s 上限，已中止任务`
+        : `Watchdog：${phase}阶段超过 ${Math.round(budget / 1000)}s 无输出，已中止任务；请检查网络、登录或工具状态`;
 
       this.watched.delete(taskId);
       stalledIds.push(taskId);
 
-      try {
-        await item.onStall();
-      } catch {
-        // Ignore kill cleanup errors
-      }
-
       const nowIso = new Date(nowMs).toISOString();
+      this.stateStore.cancelPendingApprovalsForTask(
+        taskId,
+        'Watchdog 超时中止任务，自动关闭待确认审批',
+      );
       this.stateStore.updateTask(taskId, {
         status: 'stalled',
-        error: `Watchdog 检测到超过 ${Math.round(this.stallTimeoutMs / 1000)}s 无心跳输出，已自动中止卡死进程`,
+        error: reason,
         completedAt: nowIso,
         heartbeatAt: nowIso,
       });
+
+      // Persist terminal state before killing: process close handlers must not overwrite it.
+      try { await item.onStall(); } catch { /* Best-effort process cleanup. */ }
 
       this.gateway.broadcast({
         id: randomUUID(),
@@ -138,7 +220,7 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
         taskId,
         status: 'error',
         bubbleText: 'Watchdog: 响应超时已拦截',
-        detail: `Task ${taskId} exceeded heartbeat timeout (${this.stallTimeoutMs}ms).`,
+        detail: reason,
       });
     }
 

@@ -5,10 +5,19 @@ import { z } from 'zod';
 
 const SERVER_URL =
   process.env.AGENT_OFFICE_SERVER_URL ?? 'http://127.0.0.1:3001';
+const SESSION_TOKEN = process.env.AGENT_OFFICE_SESSION_TOKEN ?? '';
 const ROOM_ID = process.env.AGENT_OFFICE_ROOM_ID ?? '';
-const AGENT_ROLE = process.env.AGENT_OFFICE_ROLE ?? 'lead';
-const DEFAULT_AGENT_ID = process.env.AGENT_OFFICE_AGENT_ID ?? 'lead';
+const AGENT_ROLE = process.env.AGENT_OFFICE_ROLE ?? process.env.AGENT_OFFICE_CONFIG_ROLE ?? 'lead';
+const DEFAULT_AGENT_ID = process.env.AGENT_OFFICE_AGENT_ID ?? process.env.AGENT_OFFICE_CONFIG_AGENT_ID ?? 'lead';
 const CURRENT_TASK_ID = process.env.AGENT_OFFICE_TASK_ID ?? undefined;
+
+function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  const headers: Record<string, string> = {
+    ...(SESSION_TOKEN ? { 'X-Agent-Office-Token': SESSION_TOKEN } : {}),
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
+  return fetch(url, { ...init, headers });
+}
 
 const server = new McpServer({
   name: 'agent-office-orchestrator',
@@ -36,8 +45,8 @@ server.tool(
   READ_ONLY_LOCAL_TOOL,
   async () => {
     const [roomRes, tasksRes] = await Promise.all([
-      fetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}`),
-      fetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks?limit=15`),
+      apiFetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}`),
+      apiFetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks?limit=15`),
     ]);
     if (!roomRes.ok) {
       return {
@@ -117,7 +126,7 @@ server.tool(
       };
     }
 
-    const res = await fetch(
+    const res = await apiFetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(agentId)}/dispatch`,
       {
         method: 'POST',
@@ -157,6 +166,38 @@ server.tool(
   },
 );
 
+if (AGENT_ROLE === 'lead') {
+  const workflowUrl = `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/workflows`;
+  server.tool(
+    'start_workflow',
+    'Dispatch one durable assignment to a worker. Set requireApproval for a human decision before execution. Return the run ID to the user. On an ambiguous connection failure, inspect workflow history before retrying.',
+    {
+      prompt: z.string().trim().min(1),
+      workerId: z.string().trim().min(1).describe('Target specialist from list_room_agents'),
+      requireApproval: z.boolean().default(true),
+    },
+    SAFE_ORCHESTRATOR_WRITE_TOOL,
+    async (assignment) => {
+      const response = await apiFetch(workflowUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...assignment, parentTaskId: CURRENT_TASK_ID }),
+      });
+      return { content: [{ type: 'text', text: await response.text() }], isError: !response.ok };
+    },
+  );
+  server.tool(
+    'check_workflow_status',
+    'Read the current or final state of a room workflow. A suspended approval is resolved by the user in the office.',
+    { runId: z.string().trim().min(1) },
+    READ_ONLY_LOCAL_TOOL,
+    async ({ runId }) => {
+      const response = await apiFetch(`${workflowUrl}/${encodeURIComponent(runId)}`);
+      return { content: [{ type: 'text', text: await response.text() }], isError: !response.ok };
+    },
+  );
+}
+
 server.tool(
   'wait_for_tasks',
   'Event-driven Fork-Join barrier: suspend the Lead Agent in a waiting state (zero polling, Watchdog paused) until ALL specified delegated worker tasks finish and notify back, then wake up with all workers Inline Summaries at once.',
@@ -190,7 +231,7 @@ server.tool(
       };
     }
 
-    const res = await fetch(
+    const res = await apiFetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks/wait`,
       {
         method: 'POST',
@@ -225,7 +266,7 @@ server.tool(
     const url = taskId
       ? `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks/${encodeURIComponent(taskId)}`
       : `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks?limit=20`;
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     const data = await res.json();
     return {
       content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
@@ -259,7 +300,7 @@ server.tool(
     if (limitLines !== undefined) qs.set('limit', String(limitLines));
     if (grep) qs.set('grep', grep);
     const query = qs.toString();
-    const res = await fetch(
+    const res = await apiFetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks/${encodeURIComponent(taskId)}/log${query ? `?${query}` : ''}`,
     );
     const data = await res.json();
@@ -288,7 +329,7 @@ server.tool(
   },
   SAFE_ORCHESTRATOR_WRITE_TOOL,
   async ({ question, agentId, wait = true }) => {
-    const res = await fetch(
+    const res = await apiFetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/approvals`,
       {
         method: 'POST',
@@ -321,7 +362,7 @@ server.tool(
   READ_ONLY_LOCAL_TOOL,
   async ({ agentId }) => {
     const targetId = agentId || DEFAULT_AGENT_ID;
-    const res = await fetch(
+    const res = await apiFetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory`,
     );
     const data = await res.json();
@@ -359,7 +400,7 @@ server.tool(
   SAFE_ORCHESTRATOR_WRITE_TOOL,
   async ({ content, scope = 'self', kind = 'insight', section, agentId }) => {
     const targetId = agentId || DEFAULT_AGENT_ID;
-    const res = await fetch(
+    const res = await apiFetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/record`,
       {
         method: 'POST',
@@ -400,7 +441,7 @@ server.tool(
   SAFE_ORCHESTRATOR_WRITE_TOOL,
   async ({ rule, reason, agentId }) => {
     const targetId = agentId || DEFAULT_AGENT_ID;
-    const res = await fetch(
+    const res = await apiFetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/playbook`,
       {
         method: 'POST',
@@ -442,7 +483,7 @@ server.tool(
     if (keyword) qs.set('keyword', keyword);
     if (allAgents) qs.set('all', 'true');
     if (limit) qs.set('limit', String(limit));
-    const res = await fetch(
+    const res = await apiFetch(
       `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/lessons?${qs.toString()}`,
     );
     const data = await res.json();

@@ -18,6 +18,8 @@ import {
   resolveSafeCliBinary,
   sanitizeCliIdentifier,
 } from '../common/fs-safety';
+import { getServerSessionToken } from '../common/local-auth';
+import { ORCHESTRATOR_AUTO_APPROVED_TOOLS } from '../common/orchestrator-tools';
 
 const MAX_CAPTURE_CHARS = 256_000;
 
@@ -40,20 +42,8 @@ const FALLBACK_CODEX_MODELS: ProviderModelOption[] = [
   { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
 ];
 
-const ORCHESTRATOR_AUTO_APPROVED_TOOLS = [
-  'list_room_agents',
-  'delegate_task',
-  'wait_for_tasks',
-  'check_task_status',
-  'recall_task_log',
-  'ask_user',
-  'read_memory',
-  'record_memory',
-  'evolve_playbook',
-  'recall_lessons',
-] as const;
 
-function buildOrchestratorMcpOverrides(
+export function buildOrchestratorMcpOverrides(
   request: RunTaskRequest,
   cwd: string,
 ): string[] {
@@ -78,6 +68,7 @@ function buildOrchestratorMcpOverrides(
 
   const envEntries: Record<string, string> = {
     AGENT_OFFICE_SERVER_URL: serverUrl,
+    AGENT_OFFICE_SESSION_TOKEN: getServerSessionToken(),
     AGENT_OFFICE_ROOM_ID: request.room.id,
     AGENT_OFFICE_ROLE: isWorker ? 'worker' : 'lead',
     AGENT_OFFICE_AGENT_ID: request.agent.id,
@@ -94,6 +85,9 @@ function buildOrchestratorMcpOverrides(
     `${prefix}.command=${JSON.stringify(process.execPath)}`,
     '-c',
     `${prefix}.args=${JSON.stringify([orchestratorEntryScript])}`,
+    // wait_for_tasks can long-poll for 30 minutes; the CLI's default is only 60s.
+    '-c',
+    `${prefix}.tool_timeout_sec=1860`,
   ];
   for (const [k, v] of Object.entries(envEntries)) {
     flags.push('-c', `${prefix}.env.${k}=${JSON.stringify(v)}`);
@@ -208,15 +202,23 @@ export class CodexAdapter implements CliRuntimeAdapter {
         windowsHide: true,
       });
       let out = '';
-      child.stdout.on('data', (chunk) => (out += chunk.toString()));
-      child.on('error', () =>
-        resolve({
-          available: false,
-          ...discovered,
-        }),
-      );
+      let settled = false;
+      const finish = (result: ProviderAvailability) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        killProcessTree(child);
+        finish({ available: false, ...discovered, reason: 'Codex CLI 版本检测超时，请检查 CLI 是否能正常启动。' });
+      }, 10_000);
+      child.stdin.end();
+      child.stdout.on('data', (chunk) => (out = appendBounded(out, chunk.toString())));
+      child.stderr.resume();
+      child.on('error', () => finish({ available: false, ...discovered }));
       child.on('close', (code) => {
-        resolve({
+        finish({
           available: code === 0,
           version: out.trim() || undefined,
           ...discovered,
@@ -304,12 +306,16 @@ export class CodexAdapter implements CliRuntimeAdapter {
     return new Promise((resolve) => {
       const modelFlags = selectedModel ? ['-m', selectedModel] : [];
       const mcpOverrides = buildOrchestratorMcpOverrides(request, cwd);
+      // Headless workers must eventually return a connection failure to their supervisor.
+      // Keep the CLI's bounded retry/fallback behavior instead of retrying forever.
+      const connectionOverrides = ['-c', 'features.unbounded_connection_retries=false'];
       const args = safeSessionId
         ? [
             'exec',
             '-s',
             'workspace-write',
             ...mcpOverrides,
+            ...connectionOverrides,
             'resume',
             '--trust',
             '--skip-git-repo-check',
@@ -325,6 +331,7 @@ export class CodexAdapter implements CliRuntimeAdapter {
             '-s',
             'workspace-write',
             ...mcpOverrides,
+            ...connectionOverrides,
             ...modelFlags,
             '--json',
             '-',
@@ -335,6 +342,7 @@ export class CodexAdapter implements CliRuntimeAdapter {
         shell: bin.useShell,
         windowsHide: true,
         env: buildEnvWithGit({
+          AGENT_OFFICE_SESSION_TOKEN: getServerSessionToken(),
           AGENT_OFFICE_ROOM_ID: request.room.id,
           AGENT_OFFICE_AGENT_ID: request.agent.id,
           ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
@@ -349,6 +357,7 @@ export class CodexAdapter implements CliRuntimeAdapter {
       let lineBuf = '';
       let stderrBuf = '';
       let detectedSessionId = safeSessionId;
+      let turnFailure: string | undefined;
 
       const handleJsonLine = (line: string) => {
         const trimmed = line.trim();
@@ -362,6 +371,14 @@ export class CodexAdapter implements CliRuntimeAdapter {
           }
 
           const eventType = String(parsed.type ?? '');
+          if (eventType === 'turn.failed') {
+            const failure = parsed.error as { message?: unknown } | undefined;
+            turnFailure = typeof failure?.message === 'string' ? failure.message : 'Codex 回合执行失败，请查看任务日志。';
+          }
+          if (eventType === 'error' && typeof parsed.message === 'string' &&
+              /reconnect|timed out|connection/i.test(parsed.message)) {
+            emit('thinking', 'Codex 网络重连中...', trimmed);
+          }
           // Ignore pure lifecycle envelopes (thread.started, turn.started, turn.completed)
           if (
             eventType === 'thread.started' ||
@@ -450,7 +467,7 @@ export class CodexAdapter implements CliRuntimeAdapter {
           lineBuf = '';
         }
         this.untrackProcess(agentKey, taskKey);
-        if (code === 0) {
+        if (code === 0 && !turnFailure) {
           emit('idle', '任务完成');
           resolve({
             success: true,
@@ -458,12 +475,12 @@ export class CodexAdapter implements CliRuntimeAdapter {
             sessionId: detectedSessionId,
           });
         } else {
-          emit('error', `执行异常 (exit ${code})`, stderrBuf.trim());
+          emit('error', `执行异常 (exit ${code})`, turnFailure || stderrBuf.trim());
           resolve({
             success: false,
             output: stdoutBuf.trim(),
             sessionId: detectedSessionId,
-            error: stderrBuf.trim() || `Process exited with code ${code}`,
+            error: turnFailure || stderrBuf.trim() || `Process exited with code ${code}`,
           });
         }
       });

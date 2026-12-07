@@ -1,4 +1,4 @@
-import { execSync, spawn } from 'node:child_process';
+import { execSync, spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,22 @@ async function isUp(url) {
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+function killProcessTree(proc) {
+  if (!proc || !proc.pid || proc.exitCode !== null) return;
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } else {
+      proc.kill('SIGTERM');
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -48,28 +64,31 @@ const electronProc = spawn(electronBin, ['.'], {
   },
 });
 
-const cleanup = () => {
+let cleanedUp = false;
+const cleanup = (includeElectron = false) => {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  if (includeElectron) {
+    killProcessTree(electronProc);
+  }
   for (const proc of children) {
-    if (!proc.killed) {
-      try {
-        proc.kill();
-      } catch {
-        // ignore
-      }
-    }
+    killProcessTree(proc);
   }
 };
 
 electronProc.on('exit', (code) => {
-  cleanup();
+  cleanup(false);
   process.exit(code ?? 0);
 });
 
 process.on('SIGINT', () => {
-  cleanup();
+  cleanup(true);
   process.exit(0);
 });
 process.on('SIGTERM', () => {
-  cleanup();
+  cleanup(true);
   process.exit(0);
+});
+process.on('exit', () => {
+  cleanup(true);
 });

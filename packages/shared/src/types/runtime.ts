@@ -154,6 +154,7 @@ export interface ProviderModelOption {
 
 export interface ProviderAvailability {
   available: boolean;
+  reason?: string;
   version?: string;
   defaultModel?: string;
   models?: ProviderModelOption[];
