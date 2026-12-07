@@ -1,24 +1,33 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  CHARACTER_PRESETS,
-  type AgentMemorySnapshot,
-  type CliProvider,
-  type LessonEntry,
-  type RoomConfig,
-} from "@agent-office/shared";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { CHARACTER_PRESETS, type RoomConfig } from "@agent-office/shared";
 import { api } from "../api/client";
-import { Character } from "./Character";
 import { Icon } from "./Icon";
-import { ModelSelector } from "./ModelSelector";
-import { ENGINE_IDS, ENGINE_LABELS, engineTargetLabel } from "../engines";
-import { resolveSpriteKey } from "../game/pixelSprites";
+import { AbilitiesTab } from "./agentWorkbench/AbilitiesTab";
+import {
+  CREATE_SPECIALIST_FORM_ID,
+  CreateSpecialistForm,
+} from "./agentWorkbench/CreateSpecialistForm";
+import { MemberStrip } from "./agentWorkbench/MemberStrip";
+import { MemoryTab, type MemoryScope } from "./agentWorkbench/MemoryTab";
+import { PlaybookTab, type PlaybookView } from "./agentWorkbench/PlaybookTab";
+import { ProfileTab } from "./agentWorkbench/ProfileTab";
+import {
+  initialSpecialistDraft,
+  isProfileDraftDirty,
+  profileDraftFromAgent,
+  toggleListItem,
+  type ProfileDraft,
+  type SpecialistDraft,
+} from "./agentWorkbench/profileDraft";
+import { useAgentMemory } from "./agentWorkbench/useAgentMemory";
+import { WorkbenchHeader } from "./agentWorkbench/WorkbenchHeader";
+import {
+  WorkbenchTabs,
+  type AgentWorkbenchTab,
+} from "./agentWorkbench/WorkbenchTabs";
 import "../styles/memoryModal.css";
 
-export type AgentWorkbenchTab =
-  | "profile"
-  | "abilities"
-  | "memory"
-  | "playbook";
+export type { AgentWorkbenchTab } from "./agentWorkbench/WorkbenchTabs";
 
 interface Props {
   room: RoomConfig;
@@ -35,13 +44,14 @@ interface Props {
   ) => void;
 }
 
-const KIND_LABELS: Record<LessonEntry["kind"], string> = {
-  insight: "项目认知",
-  playbook: "SOP进化",
-  pitfall: "避坑记录",
-  feedback: "人工反馈",
-};
+const MAX_ROOM_AGENTS = 9;
+const errorText = (err: unknown) =>
+  err instanceof Error ? err.message : String(err);
 
+/**
+ * 成员工作台弹窗：编辑资料与能力、长期记忆、进化 SOP，或在空工位入座新专员。
+ * 切换成员 / 页签 / 关闭前统一经过 confirmDiscardIfDirty，防止未保存的草稿被静默丢弃。
+ */
 export function AgentConfigModal({
   room,
   initialAgentId,
@@ -59,61 +69,29 @@ export function AgentConfigModal({
     initialAgentId ?? room.leadAgentId,
   );
   const [tab, setTab] = useState<AgentWorkbenchTab>(initialTab);
-  const [memorySubView, setMemorySubView] = useState<"self" | "shared">("self");
-  const [sopSubView, setSopSubView] = useState<"playbook" | "lessons">(
-    "playbook",
-  );
+  const [memoryScope, setMemoryScope] = useState<MemoryScope>("self");
+  const [playbookView, setPlaybookView] = useState<PlaybookView>("playbook");
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  // -------- Edit Member Profile & Abilities State --------
-  const agent =
-    room.agents.find((a) => a.id === agentId) ?? room.agents[0];
+  const agent = room.agents.find((a) => a.id === agentId) ?? room.agents[0];
 
-  const [name, setName] = useState(agent?.name ?? "");
-  const [title, setTitle] = useState(agent?.title ?? "");
-  const [provider, setProvider] = useState<CliProvider>(
-    agent?.provider ?? "codex",
+  const [profile, setProfile] = useState<ProfileDraft>(() =>
+    profileDraftFromAgent(agent),
   );
-  const [model, setModel] = useState(agent?.model ?? "");
-  const [sprite, setSprite] = useState(
-    resolveSpriteKey(
-      agent?.avatar?.sprite,
-      agent?.roleType ?? "worker",
-      agent?.provider ?? "codex",
-    ),
-  );
-  const [instructions, setInstructions] = useState(agent?.instructions ?? "");
-  const [skills, setSkills] = useState<string[]>(agent?.skills ?? []);
-  const [mcpServers, setMcpServers] = useState<string[]>(
-    agent?.mcpServers ?? [],
-  );
+  const patchProfile = (patch: Partial<ProfileDraft>) =>
+    setProfile((prev) => ({ ...prev, ...patch }));
 
-  // -------- Edit Member Memory & Playbook State --------
-  const [snapshot, setSnapshot] = useState<AgentMemorySnapshot | null>(null);
-  const [memoryLoading, setMemoryLoading] = useState(false);
-  const [memoryLoadedFor, setMemoryLoadedFor] = useState<string | null>(null);
-  const [memoryDraft, setMemoryDraft] = useState("");
-  const [playbookDraft, setPlaybookDraft] = useState("");
-  const [sharedDraft, setSharedDraft] = useState("");
+  const memory = useAgentMemory(room.id, setError);
   const [quickInput, setQuickInput] = useState("");
 
-  // -------- New Specialist ("+ 入座") State --------
-  const defaultPreset = CHARACTER_PRESETS[1] ?? CHARACTER_PRESETS[0];
-  const [newSprite, setNewSprite] = useState<string>(
-    defaultPreset?.id ?? "developer",
+  const [specialist, setSpecialist] = useState<SpecialistDraft>(
+    initialSpecialistDraft,
   );
-  const [newName, setNewName] = useState<string>(
-    defaultPreset?.label ?? "新专员",
-  );
-  const [newTitle, setNewTitle] = useState<string>(
-    defaultPreset?.defaultTitle ?? "专业专员",
-  );
-  const [newProvider, setNewProvider] = useState<CliProvider>("codex");
-  const [newModel, setNewModel] = useState<string>("");
-  const [newInstructions, setNewInstructions] = useState<string>("");
+  const patchSpecialist = (patch: Partial<SpecialistDraft>) =>
+    setSpecialist((prev) => ({ ...prev, ...patch }));
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -122,68 +100,32 @@ export function AgentConfigModal({
     }
   }, []);
 
-  // Sync profile fields when switching selected agent or room updates
+  /** 保存后 room.updatedAt 变化，草稿需要重置为服务端的最新配置。 */
   useEffect(() => {
     if (!agent) return;
-    setName(agent.name);
-    setTitle(agent.title);
-    setProvider(agent.provider);
-    setModel(agent.model ?? "");
-    setSprite(
-      resolveSpriteKey(agent.avatar?.sprite, agent.roleType, agent.provider),
-    );
-    setInstructions(agent.instructions);
-    setSkills(agent.skills ?? []);
-    setMcpServers(agent.mcpServers ?? []);
+    setProfile(profileDraftFromAgent(agent));
   }, [agent?.id, room.updatedAt]);
 
-  const loadMemory = async (targetAgentId: string) => {
-    setMemoryLoading(true);
-    try {
-      const data = await api.getAgentMemory(room.id, targetAgentId);
-      setSnapshot(data);
-      setMemoryDraft(data.memory);
-      setPlaybookDraft(data.playbook);
-      setSharedDraft(data.sharedMemory);
-      setMemoryLoadedFor(targetAgentId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setMemoryLoading(false);
-    }
-  };
-
-  // Lazy-load memory files whenever viewing memory/playbook tabs or switching agent
   useEffect(() => {
     if (isCreateMode || !agent) return;
     if (
       (tab === "memory" || tab === "playbook") &&
-      memoryLoadedFor !== agent.id
+      memory.memoryLoadedFor !== agent.id
     ) {
-      void loadMemory(agent.id);
+      void memory.loadMemory(agent.id);
     }
-  }, [isCreateMode, agent?.id, tab, memoryLoadedFor]);
+  }, [isCreateMode, agent?.id, tab, memory.memoryLoadedFor]);
 
   const isProfileDirty =
-    !isCreateMode &&
-    Boolean(agent) &&
-    (name !== agent.name ||
-      title !== agent.title ||
-      provider !== agent.provider ||
-      model !== (agent.model ?? "") ||
-      sprite !==
-        resolveSpriteKey(agent.avatar?.sprite, agent.roleType, agent.provider) ||
-      instructions !== agent.instructions ||
-      JSON.stringify(skills) !== JSON.stringify(agent.skills ?? []) ||
-      JSON.stringify(mcpServers) !== JSON.stringify(agent.mcpServers ?? []));
+    !isCreateMode && Boolean(agent) && isProfileDraftDirty(profile, agent);
 
   const isMemoryDirty =
     !isCreateMode &&
-    Boolean(snapshot) &&
-    memoryLoadedFor === agent?.id &&
-    (memoryDraft !== snapshot!.memory ||
-      playbookDraft !== snapshot!.playbook ||
-      sharedDraft !== snapshot!.sharedMemory);
+    Boolean(memory.snapshot) &&
+    memory.memoryLoadedFor === agent?.id &&
+    (memory.memoryDraft !== memory.snapshot!.memory ||
+      memory.playbookDraft !== memory.snapshot!.playbook ||
+      memory.sharedDraft !== memory.snapshot!.sharedMemory);
 
   const hasAnyDirty = isProfileDirty || isMemoryDirty;
 
@@ -215,26 +157,33 @@ export function AgentConfigModal({
     setIsCreateMode(true);
   };
 
+  const switchTab = (next: AgentWorkbenchTab) => {
+    setError("");
+    setNotice("");
+    setTab(next);
+  };
+
   const toggleSkill = (id: string) => {
     setNotice("");
-    setSkills((prev) =>
-      prev.includes(id) ? prev.filter((s) => s !== id) : [...prev, id],
-    );
+    setProfile((prev) => ({ ...prev, skills: toggleListItem(prev.skills, id) }));
   };
 
   const toggleMcp = (serverName: string) => {
     setNotice("");
-    setMcpServers((prev) =>
-      prev.includes(serverName)
-        ? prev.filter((m) => m !== serverName)
-        : [...prev, serverName],
-    );
+    setProfile((prev) => ({
+      ...prev,
+      mcpServers: toggleListItem(prev.mcpServers, serverName),
+    }));
   };
 
-  const handleSaveProfile = async (e?: React.FormEvent) => {
+  const handleSaveProfile = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!agent) return;
-    if (!name.trim() || !title.trim() || !instructions.trim()) {
+    if (
+      !profile.name.trim() ||
+      !profile.title.trim() ||
+      !profile.instructions.trim()
+    ) {
       setError("请完整填写成员姓名、职位与职责说明。");
       setTab("profile");
       return;
@@ -244,19 +193,19 @@ export function AgentConfigModal({
     setNotice("");
     try {
       await api.updateAgent(room.id, agent.id, {
-        name: name.trim(),
-        title: title.trim(),
-        provider,
-        model: model.trim(),
-        sprite,
-        instructions: instructions.trim(),
-        skills,
-        mcpServers,
+        name: profile.name.trim(),
+        title: profile.title.trim(),
+        provider: profile.provider,
+        model: profile.model.trim(),
+        sprite: profile.sprite,
+        instructions: profile.instructions.trim(),
+        skills: profile.skills,
+        mcpServers: profile.mcpServers,
       });
       await onRefreshRoom();
       setNotice("成员配置已保存并生效");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -269,23 +218,21 @@ export function AgentConfigModal({
     setNotice("");
     try {
       const updated = await api.updateAgentMemory(room.id, agent.id, {
-        memory: memoryDraft,
-        playbook: playbookDraft,
-        sharedMemory: sharedDraft,
+        memory: memory.memoryDraft,
+        playbook: memory.playbookDraft,
+        sharedMemory: memory.sharedDraft,
       });
-      setSnapshot(updated);
-      setMemoryDraft(updated.memory);
-      setPlaybookDraft(updated.playbook);
-      setSharedDraft(updated.sharedMemory);
+      memory.applySnapshot(updated);
       setNotice("长期记忆与 SOP 文件已保存至本地目录");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleQuickAddMemory = async (e: React.FormEvent) => {
+  /** SOP 页追加执行准则；记忆页按当前范围追加到个人或团队公共记忆。 */
+  const handleQuickAddMemory = async (e: FormEvent) => {
     e.preventDefault();
     const text = quickInput.trim();
     if (!text || !agent) return;
@@ -295,7 +242,7 @@ export function AgentConfigModal({
     try {
       if (tab === "playbook") {
         await api.evolveAgentPlaybook(room.id, agent.id, { rule: text });
-      } else if (memorySubView === "shared") {
+      } else if (memoryScope === "shared") {
         await api.recordAgentMemory(room.id, agent.id, {
           scope: "shared",
           content: text,
@@ -308,10 +255,10 @@ export function AgentConfigModal({
         });
       }
       setQuickInput("");
-      await loadMemory(agent.id);
+      await memory.loadMemory(agent.id);
       setNotice("已追加写入本地记忆文件");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -322,12 +269,12 @@ export function AgentConfigModal({
     setError("");
     try {
       await api.resetAgentSession(room.id, agent.id);
-      if (memoryLoadedFor === agent.id) {
-        await loadMemory(agent.id);
+      if (memory.memoryLoadedFor === agent.id) {
+        await memory.loadMemory(agent.id);
       }
       setNotice("短期会话已轻装重置，文件夹长期记忆完整保留");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   };
 
@@ -340,27 +287,28 @@ export function AgentConfigModal({
       await onRefreshRoom();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
       setSaving(false);
     }
   };
 
-  const handleCreateSpecialist = async (e: React.FormEvent) => {
+  const handleCreateSpecialist = async (e: FormEvent) => {
     e.preventDefault();
-    const preset = CHARACTER_PRESETS.find((p) => p.id === newSprite);
-    const finalName = newName.trim() || preset?.label || "新专员";
-    const finalTitle = newTitle.trim() || preset?.defaultTitle || "专业专员";
+    const preset = CHARACTER_PRESETS.find((p) => p.id === specialist.sprite);
+    const finalName = specialist.name.trim() || preset?.label || "新专员";
+    const finalTitle =
+      specialist.title.trim() || preset?.defaultTitle || "专业专员";
     setSaving(true);
     setError("");
     try {
       const created = await api.addAgent(room.id, {
         name: finalName,
         title: finalTitle,
-        provider: newProvider,
-        model: newModel.trim() || undefined,
-        sprite: newSprite,
+        provider: specialist.provider,
+        model: specialist.model.trim() || undefined,
+        sprite: specialist.sprite,
         instructions:
-          newInstructions.trim() ||
+          specialist.instructions.trim() ||
           `你是${finalName}（${finalTitle}），负责协助主管高质量推进当前工作区内的专业任务。`,
       });
       await onRefreshRoom();
@@ -369,14 +317,97 @@ export function AgentConfigModal({
       }
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const canAddMore = room.agents.length < 9;
+  const canAddMore = room.agents.length < MAX_ROOM_AGENTS;
   const seatBadge = initialSeatNumber ?? room.agents.length + 1;
+  const lessonCount = memory.snapshot?.recentLessons.length;
+
+  const tabLabels: Record<AgentWorkbenchTab, string> = {
+    profile: `基础与模型${isProfileDirty ? " •" : ""}`,
+    abilities: `Skills (${profile.skills.length}) & MCP (${profile.mcpServers.length})`,
+    memory: `长期记忆${isMemoryDirty ? " •" : ""}`,
+    playbook: `进化 SOP 与复盘${lessonCount ? ` (${lessonCount})` : ""}`,
+  };
+
+  const renderBody = () => {
+    if (isCreateMode) {
+      return (
+        <CreateSpecialistForm
+          draft={specialist}
+          onChange={patchSpecialist}
+          onSubmit={handleCreateSpecialist}
+        />
+      );
+    }
+    switch (tab) {
+      case "profile":
+        return (
+          <ProfileTab
+            agentId={agent?.id}
+            draft={profile}
+            onChange={patchProfile}
+            onSubmit={handleSaveProfile}
+          />
+        );
+      case "abilities":
+        return (
+          <AbilitiesTab
+            room={room}
+            skills={profile.skills}
+            mcpServers={profile.mcpServers}
+            onToggleSkill={toggleSkill}
+            onToggleMcp={toggleMcp}
+            onOpenLibrary={
+              onOpenGlobalLibrary && agent
+                ? (page) => {
+                    if (!confirmDiscardIfDirty()) return;
+                    onOpenGlobalLibrary(page, agent.id);
+                  }
+                : undefined
+            }
+          />
+        );
+      case "memory":
+        return (
+          <MemoryTab
+            scope={memoryScope}
+            onScopeChange={setMemoryScope}
+            snapshot={memory.snapshot}
+            loading={memory.memoryLoading}
+            agentName={agent?.name}
+            saving={saving}
+            quickInput={quickInput}
+            onQuickInputChange={setQuickInput}
+            onQuickSubmit={handleQuickAddMemory}
+            memoryDraft={memory.memoryDraft}
+            sharedDraft={memory.sharedDraft}
+            onMemoryDraftChange={memory.setMemoryDraft}
+            onSharedDraftChange={memory.setSharedDraft}
+          />
+        );
+      case "playbook":
+        return (
+          <PlaybookTab
+            view={playbookView}
+            onViewChange={setPlaybookView}
+            snapshot={memory.snapshot}
+            loading={memory.memoryLoading}
+            agentName={agent?.name}
+            saving={saving}
+            quickInput={quickInput}
+            onQuickInputChange={setQuickInput}
+            onQuickSubmit={handleQuickAddMemory}
+            playbookDraft={memory.playbookDraft}
+            onPlaybookDraftChange={memory.setPlaybookDraft}
+          />
+        );
+    }
+  };
 
   return (
     <dialog
@@ -392,181 +423,32 @@ export function AgentConfigModal({
       }}
     >
       <div className="memory-modal-shell">
-        <header className="memory-modal-header">
-          {isCreateMode ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <Character id={newSprite} label={newName || "新专员"} size={44} />
-              <div className="memory-modal-title-wrap">
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <h2 id="agent-config-title">
-                    工位 #{seatBadge} · 入座新专员
-                  </h2>
-                  <span className="tl-meta-tag">{room.name}</span>
-                </div>
-                <div className="memory-folder-line">
-                  <span className="muted">
-                    选择角色形象、模型与岗位职责，确认后即刻入座办公区
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 12,
-                minWidth: 0,
-              }}
-            >
-              <Character id={sprite} label={name || agent?.name} size={44} />
-              <div className="memory-modal-title-wrap">
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <h2 id="agent-config-title">{agent?.name} · 成员工作台</h2>
-                  <span className="tl-meta-tag">
-                    {agent?.roleType === "lead" ? "工作室主管" : "专业专员"}
-                  </span>
-                </div>
-                <div className="memory-folder-line">
-                  <span className="muted">
-                    {ENGINE_LABELS[provider]} ·{" "}
-                    {model.trim() || "默认模型"}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
+        <WorkbenchHeader
+          roomName={room.name}
+          isCreateMode={isCreateMode}
+          seatBadge={seatBadge}
+          agent={agent}
+          sprite={isCreateMode ? specialist.sprite : profile.sprite}
+          name={isCreateMode ? specialist.name : profile.name}
+          provider={profile.provider}
+          model={profile.model}
+          saving={saving}
+          onResetSession={() => void handleResetSession()}
+          onDelete={() => void handleDelete()}
+          onClose={handleClose}
+        />
 
-          <div className="memory-modal-head-actions">
-            {!isCreateMode && agent && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={saving}
-                  onClick={() => void handleResetSession()}
-                  title="清空短期 CLI 会话 ID 提速，同时完整保留文件夹长期记忆"
-                >
-                  <Icon name="refresh" size={13} />
-                  轻装重置会话
-                </button>
-                {agent.roleType !== "lead" && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger-ghost"
-                    disabled={saving}
-                    onClick={() => void handleDelete()}
-                  >
-                    <Icon name="trash" size={13} />
-                    移除
-                  </button>
-                )}
-              </>
-            )}
-            <button
-              type="button"
-              className="btn-icon"
-              aria-label="关闭窗口"
-              onClick={handleClose}
-            >
-              <Icon name="close" size={16} />
-            </button>
-          </div>
-        </header>
+        <MemberStrip
+          agents={room.agents}
+          activeAgentId={isCreateMode ? undefined : agent?.id}
+          isCreateMode={isCreateMode}
+          canAddMore={canAddMore}
+          onSelect={switchToAgent}
+          onCreate={switchToCreate}
+        />
 
-        {/* Studio Member Switcher Strip + "+ 入座新专员" */}
-        <div className="memory-agent-strip" role="tablist" aria-label="切换工作区成员">
-          {room.agents.map((ag) => {
-            const active = !isCreateMode && ag.id === agent?.id;
-            const agSprite = resolveSpriteKey(
-              ag.avatar?.sprite,
-              ag.roleType,
-              ag.provider,
-            );
-            return (
-              <button
-                key={ag.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`memory-agent-pill ${active ? "is-active" : ""}`}
-                onClick={() => switchToAgent(ag.id)}
-              >
-                <Character id={agSprite} label={ag.name} size={24} />
-                <span>{ag.name}</span>
-                {ag.roleType === "lead" && <em>主管</em>}
-              </button>
-            );
-          })}
-          {canAddMore && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isCreateMode}
-              className={`memory-agent-pill is-add-pill ${isCreateMode ? "is-active" : ""}`}
-              onClick={switchToCreate}
-            >
-              <Icon name="plus" size={13} />
-              <span>新增专员</span>
-            </button>
-          )}
-        </div>
-
-        {/* 4 Reversible Tabs when inspecting/configuring an existing member */}
         {!isCreateMode && (
-          <div className="memory-subtabs" role="tablist" aria-label="成员工作台分组">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "profile"}
-              onClick={() => {
-                setError("");
-                setNotice("");
-                setTab("profile");
-              }}
-            >
-              基础与模型{isProfileDirty ? " •" : ""}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "abilities"}
-              onClick={() => {
-                setError("");
-                setNotice("");
-                setTab("abilities");
-              }}
-            >
-              Skills ({skills.length}) & MCP ({mcpServers.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "memory"}
-              onClick={() => {
-                setError("");
-                setNotice("");
-                setTab("memory");
-              }}
-            >
-              长期记忆{isMemoryDirty ? " •" : ""}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "playbook"}
-              onClick={() => {
-                setError("");
-                setNotice("");
-                setTab("playbook");
-              }}
-            >
-              进化 SOP 与复盘
-              {snapshot?.recentLessons.length
-                ? ` (${snapshot.recentLessons.length})`
-                : ""}
-            </button>
-          </div>
+          <WorkbenchTabs tab={tab} labels={tabLabels} onSelect={switchTab} />
         )}
 
         {error && (
@@ -580,462 +462,8 @@ export function AgentConfigModal({
           </div>
         )}
 
-        {/* ==================== BODY ==================== */}
-        {isCreateMode ? (
-          <form
-            id="create-specialist-form"
-            className="memory-modal-body task-detail-scroll"
-            onSubmit={handleCreateSpecialist}
-          >
-            <div className="agent-cfg-grid">
-              <div className="field-label">
-                <span>选择角色形象</span>
-                <div className="agent-cfg-sprites">
-                  {CHARACTER_PRESETS.map((preset) => {
-                    const active = newSprite === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`agent-sprite-option ${active ? "is-active" : ""}`}
-                        aria-pressed={active}
-                        onClick={() => {
-                          const prevPreset = CHARACTER_PRESETS.find(
-                            (x) => x.id === newSprite,
-                          );
-                          setNewSprite(preset.id);
-                          if (!newName.trim() || newName === prevPreset?.label) {
-                            setNewName(preset.label);
-                          }
-                          if (
-                            !newTitle.trim() ||
-                            newTitle === prevPreset?.defaultTitle
-                          ) {
-                            setNewTitle(preset.defaultTitle);
-                          }
-                        }}
-                      >
-                        <Character
-                          id={preset.id}
-                          label={preset.label}
-                          size={38}
-                        />
-                        <span>{preset.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+        {renderBody()}
 
-              <div className="form-columns">
-                <label className="field-label">
-                  专员姓名
-                  <input
-                    className="field-input"
-                    required
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                  />
-                </label>
-                <label className="field-label">
-                  职位头衔
-                  <input
-                    className="field-input"
-                    required
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              <div className="form-columns">
-                <label className="field-label">
-                  执行引擎
-                  <select
-                    className="field-input"
-                    value={newProvider}
-                    onChange={(e) => {
-                      setNewProvider(e.target.value as CliProvider);
-                      setNewModel("");
-                    }}
-                  >
-                    {ENGINE_IDS.map((id) => <option value={id} key={id}>{ENGINE_LABELS[id]}</option>)}
-                  </select>
-                </label>
-                <label className="field-label">
-                  {engineTargetLabel(newProvider)}
-                  <ModelSelector
-                    key={`new:${newProvider}`}
-                    provider={newProvider}
-                    value={newModel}
-                    onChange={setNewModel}
-                    ariaLabel={`新专员${engineTargetLabel(newProvider)}`}
-                  />
-                </label>
-              </div>
-
-              <label className="field-label">
-                岗位职责说明（可选，留空自动生成）
-                <textarea
-                  className="memory-editor"
-                  style={{ minHeight: 100 }}
-                  placeholder="描述该专员负责的模块、专业要求或工作边界…"
-                  value={newInstructions}
-                  onChange={(e) => setNewInstructions(e.target.value)}
-                />
-              </label>
-            </div>
-          </form>
-        ) : tab === "profile" ? (
-          <form
-            className="memory-modal-body task-detail-scroll"
-            onSubmit={handleSaveProfile}
-          >
-            <div className="agent-cfg-grid">
-              <div className="form-columns">
-                <label className="field-label">
-                  成员姓名
-                  <input
-                    className="field-input"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                  />
-                </label>
-                <label className="field-label">
-                  职位头衔
-                  <input
-                    className="field-input"
-                    required
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              <div className="form-columns">
-                <label className="field-label">
-                  执行引擎
-                  <select
-                    className="field-input"
-                    value={provider}
-                    onChange={(e) => {
-                      setProvider(e.target.value as CliProvider);
-                      setModel("");
-                    }}
-                  >
-                    {ENGINE_IDS.map((id) => <option value={id} key={id}>{ENGINE_LABELS[id]}</option>)}
-                  </select>
-                </label>
-                <label className="field-label">
-                  {engineTargetLabel(provider)}
-                  <ModelSelector
-                    key={`${agent?.id}:${provider}`}
-                    provider={provider}
-                    value={model}
-                    onChange={setModel}
-                    ariaLabel={`成员${engineTargetLabel(provider)}`}
-                  />
-                </label>
-              </div>
-
-              <div className="field-label">
-                <span>角色形象</span>
-                <div className="agent-cfg-sprites">
-                  {CHARACTER_PRESETS.map((preset) => {
-                    const active = sprite === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`agent-sprite-option ${active ? "is-active" : ""}`}
-                        onClick={() => setSprite(preset.id)}
-                        aria-pressed={active}
-                      >
-                        <Character
-                          id={preset.id}
-                          label={preset.label}
-                          size={36}
-                        />
-                        <span>{preset.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <label className="field-label">
-                岗位职责与系统指令 (System Instructions)
-                <textarea
-                  className="memory-editor"
-                  style={{ minHeight: 120 }}
-                  required
-                  value={instructions}
-                  onChange={(e) => setInstructions(e.target.value)}
-                />
-              </label>
-            </div>
-          </form>
-        ) : tab === "abilities" ? (
-          <div className="memory-modal-body task-detail-scroll">
-            <div className="agent-cfg-grid">
-              <section className="task-detail-box">
-                <div className="workbench-sec-head">
-                  <strong>分配专业 Skills</strong>
-                  {onOpenGlobalLibrary && agent && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        if (!confirmDiscardIfDirty()) return;
-                        onOpenGlobalLibrary("skills", agent.id);
-                      }}
-                    >
-                      管理工作区公共 Skill 库 →
-                    </button>
-                  )}
-                </div>
-                {room.skills.length === 0 ? (
-                  <p className="muted">
-                    当前工作区尚未登记自定义 Skill，可点击右上角前往公共库添加。
-                  </p>
-                ) : (
-                  <div className="ability-check-list">
-                    {room.skills.map((sk) => {
-                      const checked = skills.includes(sk.id);
-                      return (
-                        <label
-                          key={sk.id}
-                          className={`ability-check-card ${checked ? "is-checked" : ""}`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleSkill(sk.id)}
-                          />
-                          <div>
-                            <strong>{sk.id}</strong>
-                            <small>{sk.path}</small>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-
-              <section className="task-detail-box">
-                <div className="workbench-sec-head">
-                  <strong>分配外部 MCP 服务</strong>
-                  {onOpenGlobalLibrary && agent && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        if (!confirmDiscardIfDirty()) return;
-                        onOpenGlobalLibrary("mcp", agent.id);
-                      }}
-                    >
-                      管理工作区公共 MCP →
-                    </button>
-                  )}
-                </div>
-                <p className="muted" style={{ marginBottom: 8 }}>
-                  内置团队协作与记忆服务 <code>agent-office-orchestrator</code>{" "}
-                  已默认注入全部成员。
-                </p>
-                {room.mcpServers.length === 0 ? (
-                  <p className="muted">当前工作区暂无额外外部 MCP 服务。</p>
-                ) : (
-                  <div className="ability-check-list">
-                    {room.mcpServers.map((srv) => {
-                      const checked = mcpServers.includes(srv.name);
-                      return (
-                        <label
-                          key={srv.name}
-                          className={`ability-check-card ${checked ? "is-checked" : ""}`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleMcp(srv.name)}
-                          />
-                          <div>
-                            <strong>{srv.name}</strong>
-                            <small>{srv.transport}</small>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            </div>
-          </div>
-        ) : tab === "memory" ? (
-          <div className="memory-modal-body">
-            <div className="workbench-inline-bar">
-              <div className="workbench-seg" role="group" aria-label="记忆范围">
-                <button
-                  type="button"
-                  className={memorySubView === "self" ? "is-active" : ""}
-                  onClick={() => setMemorySubView("self")}
-                >
-                  个人记忆 (memory.md)
-                </button>
-                <button
-                  type="button"
-                  className={memorySubView === "shared" ? "is-active" : ""}
-                  onClick={() => setMemorySubView("shared")}
-                >
-                  团队公共记忆 (shared.md)
-                </button>
-              </div>
-              {snapshot && (
-                <div className="memory-folder-line">
-                  <code>{snapshot.agentFolder}</code>
-                  {typeof window !== "undefined" &&
-                    window.agentOfficeDesktop?.isDesktop && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          void window.agentOfficeDesktop?.openPath(
-                            snapshot.agentFolder,
-                          )
-                        }
-                      >
-                        <Icon name="folder" size={13} />
-                        打开目录
-                      </button>
-                    )}
-                </div>
-              )}
-            </div>
-
-            {memoryLoading && !snapshot ? (
-              <div className="memory-empty">正在读取本地记忆文件…</div>
-            ) : (
-              <>
-                <form
-                  className="memory-quick-form"
-                  onSubmit={handleQuickAddMemory}
-                >
-                  <input
-                    className="field-input"
-                    placeholder={
-                      memorySubView === "shared"
-                        ? "向全团队公共记忆补充项目架构事实或红线约定…"
-                        : `向 ${agent?.name} 补充个人避坑要点或工作偏好…`
-                    }
-                    value={quickInput}
-                    onChange={(e) => setQuickInput(e.target.value)}
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={saving || !quickInput.trim()}
-                  >
-                    <Icon name="plus" size={14} />
-                    追加写入
-                  </button>
-                </form>
-
-                <textarea
-                  className="memory-editor"
-                  spellCheck={false}
-                  value={memorySubView === "self" ? memoryDraft : sharedDraft}
-                  onChange={(e) => {
-                    if (memorySubView === "self")
-                      setMemoryDraft(e.target.value);
-                    else setSharedDraft(e.target.value);
-                  }}
-                />
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="memory-modal-body">
-            <div className="workbench-inline-bar">
-              <div className="workbench-seg" role="group" aria-label="SOP 与复盘切换">
-                <button
-                  type="button"
-                  className={sopSubView === "playbook" ? "is-active" : ""}
-                  onClick={() => setSopSubView("playbook")}
-                >
-                  自我进化 SOP (playbook.md)
-                </button>
-                <button
-                  type="button"
-                  className={sopSubView === "lessons" ? "is-active" : ""}
-                  onClick={() => setSopSubView("lessons")}
-                >
-                  复盘沉淀日志 ({snapshot?.recentLessons.length ?? 0})
-                </button>
-              </div>
-            </div>
-
-            {memoryLoading && !snapshot ? (
-              <div className="memory-empty">正在读取本地 SOP 与复盘记录…</div>
-            ) : sopSubView === "lessons" ? (
-              <div className="lessons-feed">
-                {!snapshot?.recentLessons.length ? (
-                  <p className="memory-empty">
-                    暂无自动复盘条目。成员在执行任务中沉淀项目认知、更新 SOP 或收到反馈后会自动归档于此。
-                  </p>
-                ) : (
-                  snapshot.recentLessons.map((item, idx) => (
-                    <div
-                      key={`${item.timestamp}-${idx}`}
-                      className="lesson-row"
-                    >
-                      <div className="lesson-meta">
-                        <span className={`lesson-kind kind-${item.kind}`}>
-                          {KIND_LABELS[item.kind] ?? item.kind}
-                        </span>
-                        <time>
-                          {new Date(item.timestamp).toLocaleString("zh-CN")}
-                        </time>
-                      </div>
-                      <p>{item.summary}</p>
-                    </div>
-                  ))
-                )}
-              </div>
-            ) : (
-              <>
-                <form
-                  className="memory-quick-form"
-                  onSubmit={handleQuickAddMemory}
-                >
-                  <input
-                    className="field-input"
-                    placeholder={`为 ${agent?.name} 新增一条执行准则（例：修改路由后必须先运行 typecheck）…`}
-                    value={quickInput}
-                    onChange={(e) => setQuickInput(e.target.value)}
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={saving || !quickInput.trim()}
-                  >
-                    <Icon name="plus" size={14} />
-                    新增准则
-                  </button>
-                </form>
-
-                <textarea
-                  className="memory-editor"
-                  spellCheck={false}
-                  value={playbookDraft}
-                  onChange={(e) => setPlaybookDraft(e.target.value)}
-                />
-              </>
-            )}
-          </div>
-        )}
-
-        {/* ==================== FOOTER ==================== */}
         <footer className="memory-modal-footer">
           <span className="muted">
             {isCreateMode
@@ -1051,9 +479,11 @@ export function AgentConfigModal({
             {isCreateMode ? (
               <button
                 type="submit"
-                form="create-specialist-form"
+                form={CREATE_SPECIALIST_FORM_ID}
                 className="btn btn-primary"
-                disabled={saving || !newName.trim() || !newTitle.trim()}
+                disabled={
+                  saving || !specialist.name.trim() || !specialist.title.trim()
+                }
               >
                 <Icon name="check" size={14} />
                 {saving ? "创建中…" : "确认入座"}
@@ -1068,7 +498,7 @@ export function AgentConfigModal({
                 <Icon name="check" size={14} />
                 {saving ? "保存中…" : "保存配置"}
               </button>
-            ) : !(tab === "playbook" && sopSubView === "lessons") ? (
+            ) : !(tab === "playbook" && playbookView === "lessons") ? (
               <button
                 type="button"
                 className="btn btn-primary"

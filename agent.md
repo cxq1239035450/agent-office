@@ -69,13 +69,16 @@ agent-office/
 │   │           └── office.gateway.ts     # /ws/office WebSocket 实时广播网关
 │   ├── web/                              # React 19 前端工作台
 │   │   └── src/
-│   │       ├── App.tsx                   # 应用主壳层、WS 连接同步、顶栏、浮动指令栏与右侧抽屉路由
+│   │       ├── App.tsx                   # 应用主壳层：选中状态、派单/群发与弹窗编排（顶栏、抽屉等拆到 components/）
+│   │       ├── quickPrompts.ts           # 指令栏内置快捷指令与按成员过滤规则
 │   │       ├── desktop.d.ts              # window.agentOfficeDesktop 类型声明
 │   │       ├── api/client.ts             # 类型化 REST API 客户端封装
 │   │       ├── store/officeStore.ts      # Zustand 全局实时状态（房间列表、员工实时状态、事件去重队列）
 │   │       ├── game/                     # 楼层计算模型 (buildingModel.ts)、精灵映射与预览样板数据
-│   │       ├── components/               # 2.5D 大楼 (Building.tsx)、9 工位场景 (StudioScene.tsx)、等轴测图元、
-│   │       │                             # 任务时间线、长期记忆弹窗 (MemoryModal.tsx)、Diff/文件预览弹窗、能力库等
+│   │       ├── hooks/                    # useOfficeConnection（WS 与快照）、usePanelCollapse（侧栏折叠）、useWorktreeActions（Diff/合并/回滚）
+│   │       ├── components/               # 2.5D 大楼 (Building.tsx / BuildingStage.tsx)、9 工位场景 (StudioScene.tsx)、等轴测图元、
+│   │       │                             # 顶栏 (StudioHeader.tsx)、右侧抽屉 (InspectorDrawer.tsx)、审批卡片、Diff/文件预览弹窗、能力库等
+│   │       │   └── agentWorkbench/       # 成员工作台弹窗 (AgentConfigModal.tsx) 的各页签、草稿模型与记忆读写 hook
 │   │       └── styles/                   # 模块化 CSS 与全局设计令牌 (office.css / studioHome.css 等)
 │   └── desktop/                          # Electron 45 桌面端
 │       ├── scripts/                      # build-electron.mjs / prepare-bundle.mjs / dev.mjs / generate-icon.mjs
