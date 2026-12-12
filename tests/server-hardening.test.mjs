@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -166,7 +167,8 @@ test('skill ids cannot traverse outside .agents/skills', async (t) => {
 
   const skill = await f.rooms.upsertSkill(f.room.id, { id: '../../evil', content: 'body' });
   assert.equal(skill.id, 'evil');
-  const rel = relative(join(f.folder, '.agents', 'skills'), skill.path);
+  // The server canonicalises folders, so compare against the real path (Windows temp dirs can be 8.3 short names).
+  const rel = relative(join(realpathSync.native(f.folder), '.agents', 'skills'), skill.path);
   assert.ok(!rel.startsWith('..'), `skill path escaped: ${skill.path}`);
   await assert.rejects(f.rooms.upsertSkill(f.room.id, { id: '../..', content: 'x' }), /Valid skill id/);
 
