@@ -1,4 +1,5 @@
 import { memo, useMemo, useState, type CSSProperties } from "react";
+import { ENGINE_LABELS, engineTargetLabel } from "../engines";
 import type {
   AgentProfile,
   AgentRuntimeState,
@@ -559,12 +560,12 @@ const SeatPill = memo(function SeatPill({
     (preview
       ? agent.provider === "codex"
         ? "gpt-6.2-astra"
-        : "gemini-4-carbon"
+        : agent.provider === "antigravity" ? "gemini-4-carbon" : undefined
       : defaultModel?.trim()) ||
-    (agent.provider === "codex" ? "Codex" : "Antigravity");
+    ENGINE_LABELS[agent.provider];
 
   const subLineText = isWorking && !preview ? `⚡ ${text}` : shortModel;
-  const hintTitle = `#${slot.seatNumber} ${agent.name} · ${agent.title}\n引擎: ${agent.provider === "codex" ? "Codex CLI" : "Antigravity CLI"} · 模型: ${shortModel}\n状态: ${text}${preview ? "" : "\n（单击切换对话 · 双击打开配置与长期记忆）"}`;
+  const hintTitle = `#${slot.seatNumber} ${agent.name} · ${agent.title}\n引擎: ${ENGINE_LABELS[agent.provider]} · ${engineTargetLabel(agent.provider)}: ${shortModel}\n状态: ${text}${preview ? "" : "\n（单击切换对话 · 双击打开配置与长期记忆）"}`;
 
   return (
     <button

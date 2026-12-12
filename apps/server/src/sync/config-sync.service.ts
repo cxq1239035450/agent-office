@@ -10,15 +10,18 @@ import {
   upsertManagedTomlBlock,
   withFileLock,
 } from '../common/fs-safety';
+import { getServerSessionToken } from '../common/local-auth';
 import {
-  ORCHESTRATOR_AUTO_APPROVED_TOOLS,
   ORCHESTRATOR_SERVER_NAME,
   resolveOrchestratorEntryScript,
+  resolveOrchestratorServerUrl,
 } from '../common/orchestrator-constants';
+import { LEAD_REVIEW_PROTOCOL, ORCHESTRATOR_AUTO_APPROVED_TOOLS } from '../common/orchestrator-tools';
 
 /**
  * Non-destructively syncs `.agent-office/room.json` into provider-specific
- * managed sections inside `.agents/mcp_config.json`, `AGENTS.md`, and `.codex/config.toml`,
+ * managed sections inside `.agents/mcp_config.json`, `.factory/mcp.json`,
+ * `.agent-office/AGENTS.md`, and `.codex/config.toml`,
  * preserving pre-existing project rules and user configurations (with first-touch backup).
  */
 @Injectable()
@@ -35,20 +38,25 @@ export class ConfigSyncService {
     isWorkerWorktree = targetDir !== room.folderPath,
     agentId?: string,
   ): Promise<void> {
-    await Promise.all([
+    const results = await Promise.allSettled([
       this.syncAntigravityConfig(room, targetDir, isWorkerWorktree, agentId),
       this.syncCodexConfig(room, targetDir, isWorkerWorktree, agentId),
+      ...(room.agents.some(agent => agent.provider === 'factory')
+        ? [this.syncFactoryConfig(room, targetDir, isWorkerWorktree, agentId)] : []),
     ]);
+    // Finish every write before returning an error, so callers can roll back or
+    // remove a failed workspace without racing the other provider synchronizers.
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   private buildEffectiveMcpServers(
     room: RoomConfig,
     isWorkerWorktree: boolean,
-    agentId?: string,
+    agentId: string | undefined,
+    provider: 'codex' | 'antigravity' | 'factory',
   ): McpServerConfig[] {
-    const serverUrl =
-      process.env.AGENT_OFFICE_SERVER_URL ??
-      `http://127.0.0.1:${process.env.PORT ?? 3001}`;
+    const serverUrl = resolveOrchestratorServerUrl();
 
     const builtInOrchestrator: McpServerConfig = {
       name: ORCHESTRATOR_SERVER_NAME,
@@ -57,9 +65,13 @@ export class ConfigSyncService {
       args: [this.orchestratorEntryScript],
       env: {
         AGENT_OFFICE_SERVER_URL: serverUrl,
+        AGENT_OFFICE_SESSION_TOKEN: getServerSessionToken(),
         AGENT_OFFICE_ROOM_ID: room.id,
-        AGENT_OFFICE_ROLE: isWorkerWorktree ? 'worker' : 'lead',
-        AGENT_OFFICE_AGENT_ID: agentId ?? room.leadAgentId,
+        // A shared CLI workspace can run the lead and several workers concurrently.
+        // Their launcher supplies the real identity. Unidentified sessions get worker tools.
+        ...(provider !== 'codex'
+          ? { AGENT_OFFICE_CONFIG_ROLE: 'worker', AGENT_OFFICE_CONFIG_AGENT_ID: agentId ?? room.leadAgentId }
+          : { AGENT_OFFICE_ROLE: isWorkerWorktree ? 'worker' : 'lead', AGENT_OFFICE_AGENT_ID: agentId ?? room.leadAgentId }),
         ...(process.versions.electron ||
         process.env.AGENT_OFFICE_ELECTRON_HOST === '1'
           ? { ELECTRON_RUN_AS_NODE: '1' }
@@ -89,6 +101,7 @@ export class ConfigSyncService {
       room,
       isWorkerWorktree,
       agentId,
+      'antigravity',
     )) {
       managedServers[srv.name] =
         srv.transport === 'stdio'
@@ -107,6 +120,47 @@ export class ConfigSyncService {
       const existing = await readFile(mcpFile, 'utf-8').catch(() => '');
       const merged = mergeManagedMcpConfigJson(existing, managedServers);
       await atomicWriteFile(mcpFile, merged);
+    });
+  }
+
+  private async syncFactoryConfig(
+    room: RoomConfig,
+    targetDir: string,
+    isWorkerWorktree: boolean,
+    agentId?: string,
+  ): Promise<void> {
+    const mcpFile = join(targetDir, '.factory', 'mcp.json');
+    const managedServers: Record<string, unknown> = {};
+    for (const srv of this.buildEffectiveMcpServers(room, isWorkerWorktree, agentId, 'factory')) {
+      const env = { ...srv.env };
+      if (srv.name === ORCHESTRATOR_SERVER_NAME) {
+        // Factory expands env values at launch. Never persist the server token or
+        // a seat's privileged identity in a config shared by concurrent members.
+        for (const name of [
+          'AGENT_OFFICE_SERVER_URL', 'AGENT_OFFICE_SESSION_TOKEN', 'AGENT_OFFICE_ROOM_ID',
+          'AGENT_OFFICE_AGENT_ID', 'AGENT_OFFICE_ROLE', 'AGENT_OFFICE_TASK_ID',
+        ]) env[name] = '${' + name + '}';
+      }
+      managedServers[srv.name] = srv.transport === 'stdio'
+        ? { type: 'stdio', command: srv.command, args: srv.args ?? [], env, disabled: false }
+        : { type: srv.transport, url: srv.url, disabled: false };
+    }
+    await withFileLock(mcpFile, async () => {
+      const existing = await readFile(mcpFile, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+      });
+      // A malformed user config must stay recoverable instead of being reset.
+      if (existing.trim()) {
+        const parsed = JSON.parse(existing);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Factory MCP config must be a JSON object');
+        }
+      }
+      if (!isWorkerWorktree) {
+        await backupOriginalFileOnce(room.folderPath, mcpFile, '_agentOfficeManaged');
+      }
+      await atomicWriteFile(mcpFile, mergeManagedMcpConfigJson(existing, managedServers));
     });
   }
 
@@ -129,8 +183,9 @@ export class ConfigSyncService {
         : []),
       '',
       '### Super-Agent Collaboration & Self-Optimization Protocol',
-      '- **Thin Router & Fork-Join Barrier (Lead Agent)**: 负责全局意图拆解、权限边界（Mandate）设定与验收汇总；通过 `delegate_task(..., wait: false)` 并行派发多个子任务拿到 `taskIds` 后，立即调用 `wait_for_tasks(taskIds=[...])` 进入无轮询挂起等待状态，待收齐全部专员完成通知被唤醒后再统一汇总（禁止循环调用 `check_task_status` 轮询或提前结束）。',
-      '- **Inline & Spill Context**: `wait_for_tasks` 唤醒后会一次性返回全部子任务的精简 Inline 摘要；仅在需要排查细节时调用 `recall_task_log` 按行或关键词召回 `.agent-office/runs/<taskId>.log`。',
+      ...(!lead?.instructions?.includes(LEAD_REVIEW_PROTOCOL) ? [`- **主管派单与验收**: ${LEAD_REVIEW_PROTOCOL}`] : []),
+      '- 涉及人工确认或需要跨重启追踪的子任务，优先用 start_workflow 指定专员和审批要求，将运行 ID 交给用户在“工作流”中跟进。等待批准期间不要重复派单。普通并行拆单继续使用 delegate_task 与 wait_for_tasks。',
+      '- **任务回执**: 先核对 `wait_for_tasks` 返回的摘要、复查状态和证据；仅在需要排查细节时调用 `recall_task_log` 按行或关键词查阅日志。',
       '- **Folder Long-Term Memory & Self-Optimization**: 工作室公共记忆存放在 `.agent-office/memory/shared.md`，每位员工的专属长期记忆与进化 SOP 存放在 `.agent-office/agents/<agentId>/{playbook.md,memory.md,lessons.jsonl}`。执行过程中探明新路径、踩坑结论或流程改进项时，调用 `record_memory` / `evolve_playbook` 持久化沉淀。',
       '- **Mandate & Human Approval**: 遇到高危变更或模糊决策，调用 `ask_user` 在办公区发起人工确认气泡。',
       '',
@@ -182,6 +237,7 @@ export class ConfigSyncService {
       room,
       isWorkerWorktree,
       agentId,
+      'codex',
     )) {
       const sectionKey = toMcpTomlSectionKey(srv.name);
       // A repeated TOML table makes Codex reject the whole config file, so a room.json edited
@@ -194,6 +250,10 @@ export class ConfigSyncService {
       }
       usedSectionKeys.add(sectionKey);
       tomlLines.push(`[mcp_servers.${sectionKey}]`);
+      if (srv.name === ORCHESTRATOR_SERVER_NAME) {
+        // wait_for_tasks supports a 30-minute wait plus response/transport grace.
+        tomlLines.push('tool_timeout_sec = 1860');
+      }
       if (srv.transport === 'stdio' && srv.command) {
         tomlLines.push(`command = ${tomlString(srv.command)}`);
         if (srv.args && srv.args.length > 0) {

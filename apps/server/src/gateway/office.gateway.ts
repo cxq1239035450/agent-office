@@ -1,23 +1,35 @@
 import { OnModuleDestroy } from '@nestjs/common';
-import { WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
+import {
+  OnGatewayConnection,
+  WebSocketGateway,
+  WebSocketServer,
+} from '@nestjs/websockets';
+import type { IncomingMessage } from 'node:http';
 import type { OfficeEvent } from '@agent-office/shared';
 import type { Server, WebSocket } from 'ws';
+import {
+  getServerSessionToken,
+  isLoopbackHost,
+  isLoopbackOrigin,
+} from '../common/local-auth';
 import { isAllowedLocalOrigin } from './origin-policy';
 
 const DEFAULT_INVALIDATE_COALESCE_MS = 200;
 
 /**
  * Real-time WebSocket broadcast hub mounted at `/ws/office`.
- * Pushes standardized `OfficeEvent` frames to all connected web and desktop clients.
+ * Pushes standardized `OfficeEvent` + `snapshot-invalidated` frames to all connected web and
+ * desktop clients.
  *
  * Upgrades are refused for non-loopback browser origins (see `isAllowedLocalOrigin`), because
- * CORS does not apply to WebSocket handshakes.
+ * CORS does not apply to WebSocket handshakes. Accepted connections are additionally closed
+ * unless the Host header is loopback and the session token matches.
  */
 @WebSocketGateway({
   path: '/ws/office',
   verifyClient: (info: { origin?: string }) => isAllowedLocalOrigin(info.origin),
 })
-export class OfficeGateway implements OnModuleDestroy {
+export class OfficeGateway implements OnGatewayConnection, OnModuleDestroy {
   @WebSocketServer()
   server!: Server;
 
@@ -25,6 +37,35 @@ export class OfficeGateway implements OnModuleDestroy {
   invalidateCoalesceMs = DEFAULT_INVALIDATE_COALESCE_MS;
   private pendingRevision?: number;
   private invalidateTimer?: NodeJS.Timeout;
+
+  handleConnection(client: WebSocket, req?: IncomingMessage): void {
+    if (!req) return;
+    if (
+      !isLoopbackHost(req.headers.host) ||
+      !isLoopbackOrigin(req.headers.origin)
+    ) {
+      client.close(1008, 'Origin or Host not allowed');
+      return;
+    }
+
+    const expectedToken = getServerSessionToken();
+    let providedToken =
+      typeof req.headers['x-agent-office-token'] === 'string'
+        ? req.headers['x-agent-office-token']
+        : '';
+    if (!providedToken && req.url) {
+      try {
+        const parsedUrl = new URL(req.url, 'http://127.0.0.1');
+        providedToken = parsedUrl.searchParams.get('token') ?? '';
+      } catch {
+        providedToken = '';
+      }
+    }
+
+    if (providedToken !== expectedToken) {
+      client.close(1008, 'Invalid session token');
+    }
+  }
 
   /**
    * Schedules a `snapshot-invalidated` frame. Every store mutation calls this, so frames are

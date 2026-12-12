@@ -3,90 +3,89 @@ import type { CliProvider, RoomConfig } from "@agent-office/shared";
 import { api } from "../api/client";
 import { Icon } from "./Icon";
 import { ModelSelector } from "./ModelSelector";
+import { ENGINE_IDS, ENGINE_LABELS, engineTargetLabel } from "../engines";
+
+interface CreateRoomDialogProps {
+  open: boolean;
+  onClose: () => void;
+  onCreated: (created: RoomConfig) => void;
+}
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-interface Props {
-  open: boolean;
-  onClose: () => void;
-  onCreated: (room: RoomConfig) => void;
-}
-
-/** Native modal for creating a workspace from a local folder or the standalone-site preset. */
-export function CreateWorkspaceDialog({ open, onClose, onCreated }: Props) {
+export function CreateRoomDialog({
+  open,
+  onClose,
+  onCreated,
+}: CreateRoomDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState("");
   const [roomName, setRoomName] = useState("");
   const [folderPath, setFolderPath] = useState("");
   const [roomPreviewUrl, setRoomPreviewUrl] = useState("");
   const [provider, setProvider] = useState<CliProvider>("codex");
   const [leadModel, setLeadModel] = useState("");
   const [theme, setTheme] = useState<RoomConfig["theme"]>("modern");
+  const [error, setError] = useState("");
 
   useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
     if (open) {
       setError("");
-      dialogRef.current?.showModal();
-    } else dialogRef.current?.close();
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
   }, [open]);
 
-  async function submit(create: () => Promise<RoomConfig>, failurePrefix: string) {
+  function resetFields() {
+    setRoomName("");
+    setFolderPath("");
+    setRoomPreviewUrl("");
+    setLeadModel("");
+    setError("");
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
     if (creating) return;
     setCreating(true);
     setError("");
     try {
-      const created = await create();
-      setRoomName("");
-      setFolderPath("");
-      setRoomPreviewUrl("");
-      setLeadModel("");
+      const created = await api.createRoom({
+        name: roomName.trim(),
+        folderPath: folderPath.trim(),
+        previewUrl: roomPreviewUrl.trim() || undefined,
+        leadProvider: provider,
+        leadModel: leadModel.trim() || undefined,
+        theme,
+      });
+      resetFields();
       onCreated(created);
-    } catch (e) {
-      setError(`${failurePrefix}：${message(e)}`);
+    } catch (err) {
+      setError(`创建失败：${message(err)}`);
     } finally {
       setCreating(false);
     }
   }
 
-  function createRoom(e: FormEvent) {
-    e.preventDefault();
-    void submit(
-      () =>
-        api.createRoom({
-          name: roomName.trim(),
-          folderPath: folderPath.trim(),
-          previewUrl: roomPreviewUrl.trim() || undefined,
-          leadProvider: provider,
-          leadModel: leadModel.trim() || undefined,
-          theme,
-        }),
-      "创建失败",
-    );
-  }
-
-  function createStandalonePreset() {
-    void submit(
-      () =>
-        api.createStandaloneSiteStudio({
-          name: roomName.trim() || undefined,
-          folderPath: folderPath.trim() || undefined,
-          previewUrl: roomPreviewUrl.trim() || undefined,
-        }),
-      "预设创建失败",
-    );
-  }
-
-  async function pickFolder() {
-    const picked = await window.agentOfficeDesktop?.pickDirectory();
-    if (!picked) return;
-    setFolderPath(picked);
-    if (!roomName.trim()) {
-      const base = picked
-        .replace(/[\\/]+$/, "")
-        .split(/[\\/]/)
-        .pop();
-      if (base) setRoomName(base);
+  async function handleCreateStandalonePreset() {
+    if (creating) return;
+    setCreating(true);
+    setError("");
+    try {
+      const created = await api.createStandaloneSiteStudio({
+        name: roomName.trim() || undefined,
+        folderPath: folderPath.trim() || undefined,
+        previewUrl: roomPreviewUrl.trim() || undefined,
+      });
+      resetFields();
+      onCreated(created);
+    } catch (err) {
+      setError(`预设创建失败：${message(err)}`);
+    } finally {
+      setCreating(false);
     }
   }
 
@@ -103,7 +102,7 @@ export function CreateWorkspaceDialog({ open, onClose, onCreated }: Props) {
         if (e.target === e.currentTarget && !creating) onClose();
       }}
     >
-      <form onSubmit={createRoom}>
+      <form onSubmit={handleSubmit}>
         <header>
           <span className="dialog-icon">
             <Icon name="building" size={22} />
@@ -130,7 +129,7 @@ export function CreateWorkspaceDialog({ open, onClose, onCreated }: Props) {
             type="button"
             className="btn btn-sm btn-primary"
             disabled={creating}
-            onClick={createStandalonePreset}
+            onClick={handleCreateStandalonePreset}
           >
             一键套用创建
           </button>
@@ -155,16 +154,30 @@ export function CreateWorkspaceDialog({ open, onClose, onCreated }: Props) {
               value={folderPath}
               onChange={(e) => setFolderPath(e.target.value)}
             />
-            {window.agentOfficeDesktop?.isDesktop && (
-              <button
-                type="button"
-                className="btn folder-picker-btn"
-                onClick={() => void pickFolder()}
-              >
-                <Icon name="folder" size={14} />
-                <span>浏览…</span>
-              </button>
-            )}
+            {typeof window !== "undefined" &&
+              window.agentOfficeDesktop?.isDesktop && (
+                <button
+                  type="button"
+                  className="btn folder-picker-btn"
+                  onClick={async () => {
+                    const picked =
+                      await window.agentOfficeDesktop?.pickDirectory();
+                    if (picked) {
+                      setFolderPath(picked);
+                      if (!roomName.trim()) {
+                        const base = picked
+                          .replace(/[\\/]+$/, "")
+                          .split(/[\\/]/)
+                          .pop();
+                        if (base) setRoomName(base);
+                      }
+                    }
+                  }}
+                >
+                  <Icon name="folder" size={14} />
+                  <span>浏览…</span>
+                </button>
+              )}
           </div>
         </label>
         <label>
@@ -187,8 +200,7 @@ export function CreateWorkspaceDialog({ open, onClose, onCreated }: Props) {
                 setLeadModel("");
               }}
             >
-              <option value="codex">Codex CLI</option>
-              <option value="antigravity">Antigravity CLI</option>
+              {ENGINE_IDS.map((id) => <option value={id} key={id}>{ENGINE_LABELS[id]}</option>)}
             </select>
           </label>
           <label>
@@ -205,12 +217,12 @@ export function CreateWorkspaceDialog({ open, onClose, onCreated }: Props) {
           </label>
         </div>
         <label>
-          主管指定模型
+          主管{engineTargetLabel(provider)}
           <ModelSelector
             provider={provider}
             value={leadModel}
             onChange={setLeadModel}
-            ariaLabel="主管指定模型"
+            ariaLabel={`主管${engineTargetLabel(provider)}`}
           />
         </label>
         {error && (

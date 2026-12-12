@@ -168,13 +168,26 @@ export interface StreamingRunOptions {
   getSessionId: () => string | undefined;
   /** Bubble text shown when the binary cannot be launched (e.g. `codex 启动失败`). */
   launchErrorBubble: string;
+  /**
+   * Inspects accumulated stderr after every chunk. Returning a reason marks the run as failed
+   * and kills the process tree, for prompts a headless CLI can never complete (e.g. OAuth login).
+   */
+  detectStderrFailure?: (stderr: string) => string | undefined;
+  /**
+   * Called once at exit, before success is decided. A `failure` turns a zero exit into a failed
+   * run (e.g. a `turn.failed` frame); `output` replaces the raw stdout capture on success.
+   */
+  finalize?: (code: number | null) => { failure?: string; output?: string } | void;
 }
 
 export interface CliCaptureResult {
   spawned: boolean;
   timedOut: boolean;
+  /** True when `abortWhen` matched and the process was killed early. */
+  aborted: boolean;
   code: number | null;
   stdout: string;
+  stderr: string;
 }
 
 /**
@@ -281,42 +294,63 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
     return child;
   }
 
-  /** Runs a short-lived CLI command (e.g. `--version`) and captures bounded stdout. */
+  /**
+   * Runs a short-lived CLI command (e.g. `--version`) and captures bounded stdout/stderr.
+   * `abortWhen` is checked after every chunk; a match kills the child and resolves immediately.
+   */
   protected captureCliOutput(
     bin: ResolvedCliBinary,
     args: readonly string[],
     timeoutMs = 15_000,
+    abortWhen?: (stdout: string, stderr: string) => boolean,
   ): Promise<CliCaptureResult> {
     return new Promise((resolve) => {
       let child: ChildProcess;
+      let out = '';
+      let err = '';
+      const result = (
+        fields: Pick<CliCaptureResult, 'spawned' | 'code'> &
+          Partial<Pick<CliCaptureResult, 'timedOut' | 'aborted'>>,
+      ): CliCaptureResult => ({
+        timedOut: false,
+        aborted: false,
+        ...fields,
+        stdout: out,
+        stderr: err,
+      });
       try {
         child = this.spawnCli(bin, args);
       } catch {
-        resolve({ spawned: false, timedOut: false, code: null, stdout: '' });
+        resolve(result({ spawned: false, code: null }));
         return;
       }
-      let out = '';
       let settled = false;
-      const done = (result: CliCaptureResult) => {
+      const done = (value: CliCaptureResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(result);
+        resolve(value);
       };
       const timer = setTimeout(() => {
         void killProcessTree(child);
-        done({ spawned: true, timedOut: true, code: null, stdout: out });
+        done(result({ spawned: true, timedOut: true, code: null }));
       }, timeoutMs);
+      const checkAbort = () => {
+        if (!settled && abortWhen?.(out, err)) {
+          done(result({ spawned: true, aborted: true, code: null }));
+          void killProcessTree(child);
+        }
+      };
       child.stdout?.on('data', (text: string) => {
         out = appendBounded(out, text);
+        checkAbort();
       });
-      child.stderr?.resume();
-      child.on('error', () =>
-        done({ spawned: false, timedOut: false, code: null, stdout: out }),
-      );
-      child.on('close', (code) =>
-        done({ spawned: true, timedOut: false, code, stdout: out }),
-      );
+      child.stderr?.on('data', (text: string) => {
+        err = appendBounded(err, text);
+        checkAbort();
+      });
+      child.on('error', () => done(result({ spawned: false, code: null })));
+      child.on('close', (code) => done(result({ spawned: true, code })));
     });
   }
 
@@ -370,9 +404,13 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
         for (const line of lines.push(text)) deliverLine(line);
       });
 
+      let runFailure: string | undefined;
       child.stderr?.on('data', (text: string) => {
         stderrBuf = appendBounded(stderrBuf, text);
         options.onOutput?.(text, 'stderr');
+        if (runFailure || !options.detectStderrFailure) return;
+        runFailure = options.detectStderrFailure(stderrBuf);
+        if (runFailure) void killProcessTree(child);
       });
 
       child.on('error', (err) => {
@@ -390,20 +428,27 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
         const tail = lines.flush();
         if (tail?.trim()) deliverLine(tail);
         if (settled) return;
-        if (code === 0) {
+        let verdict: { failure?: string; output?: string } | void;
+        try {
+          verdict = options.finalize?.(code);
+        } catch (err) {
+          verdict = { failure: err instanceof Error ? err.message : String(err) };
+        }
+        const failure = runFailure ?? verdict?.failure;
+        if (code === 0 && !failure) {
           emitter.emit('idle', '任务完成');
           finish({
             success: true,
-            output: stdoutBuf.trim(),
+            output: verdict?.output ?? stdoutBuf.trim(),
             sessionId: options.getSessionId(),
           });
         } else {
-          emitter.emit('error', `执行异常 (exit ${code})`, stderrBuf.trim());
+          emitter.emit('error', `执行异常 (exit ${code})`, failure || stderrBuf.trim());
           finish({
             success: false,
             output: stdoutBuf.trim(),
             sessionId: options.getSessionId(),
-            error: stderrBuf.trim() || `Process exited with code ${code}`,
+            error: failure || stderrBuf.trim() || `Process exited with code ${code}`,
           });
         }
       });

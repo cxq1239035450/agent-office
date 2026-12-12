@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import type { CliProvider, ProviderModelOption } from "@agent-office/shared";
 import { useOfficeStore } from "../store/officeStore";
+import { engineTargetLabel } from "../engines";
 
 const BUILTIN_MODEL_PRESETS: Record<CliProvider, ProviderModelOption[]> = {
+  factory: [],
   codex: [
     { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
@@ -41,7 +43,7 @@ export function ModelSelector({
   onChange,
   commitCustomOnBlur = false,
   disabled = false,
-  ariaLabel = "指定模型",
+  ariaLabel,
 }: ModelSelectorProps) {
   const catalog = useOfficeStore((s) => s.providerCatalog[provider]);
   const options =
@@ -49,6 +51,7 @@ export function ModelSelector({
       ? catalog.models
       : BUILTIN_MODEL_PRESETS[provider];
   const defaultModel = catalog?.defaultModel;
+  const label = engineTargetLabel(provider);
 
   const trimmed = value.trim();
   const isKnownPreset =
@@ -86,7 +89,7 @@ export function ModelSelector({
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       <select
         className="field-input"
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? label}
         disabled={disabled}
         value={selectValue}
         onChange={(e) => {
@@ -102,22 +105,28 @@ export function ModelSelector({
         }}
       >
         <option value="">
-          跟随 CLI 默认{defaultModel ? `（${defaultModel}）` : ""}
+          跟随 CLI 默认
+          {defaultModel ? `（${defaultModel}）` : ""}
         </option>
         {options.map((opt) => (
           <option key={opt.id} value={opt.id}>
             {opt.label === opt.id ? opt.id : `${opt.label} (${opt.id})`}
           </option>
         ))}
-        <option value={CUSTOM_SENTINEL}>自定义模型 ID…</option>
+        <option value={CUSTOM_SENTINEL}>输入模型 ID…</option>
       </select>
+      {provider === "factory" && catalog?.reason && (
+        <small className="muted">{catalog.reason}</small>
+      )}
 
       {customMode && (
         <div style={{ display: "flex", gap: 6 }}>
           <input
             className="field-input"
             placeholder={
-              provider === "codex"
+              provider === "factory"
+                ? "输入 Factory 模型 ID，可使用已配置的 custom: 模型"
+                : provider === "codex"
                 ? "输入模型 ID，如 gpt-6.1 / gpt-6"
                 : "输入模型 ID，如 gemini-4-carbon-high"
             }

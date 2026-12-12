@@ -1,3 +1,4 @@
+import './fixtures/local-only.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -169,6 +170,10 @@ test('Tier 1 & Tier 2 Hardening: Managed Config Sync, Sibling Path Traversal, Se
         return { available: true };
       },
       async runTask(req) {
+        if (req.readOnlyReview) return {
+          success: true,
+          output: '<office-review>{"verdict":"passed","issues":[],"evidence":["app.tsx footer and Chinese page verified"]}</office-review>',
+        };
         if (req.prompt === 'THROW_CRASH') {
           throw new Error('Simulated unexpected adapter crash');
         }
@@ -253,6 +258,8 @@ test('Tier 1 & Tier 2 Hardening: Managed Config Sync, Sibling Path Traversal, Se
       'Committed Chinese filename must be detected via baseCommit + -z',
     );
     assert.ok(diffRes.files.some((f) => f.path === 'app.tsx'));
+    const verified = await runtime.waitForTasks(room, { taskIds: [d1.task.id], timeoutMs: 15000 });
+    assert.equal(verified.tasks[0].review?.status, 'passed', JSON.stringify(verified.tasks[0].review));
 
     // 6a. Simulate overlapping conflict on line 4 in main repo -> merge MUST block without overwriting!
     writeFileSync(
@@ -260,7 +267,11 @@ test('Tier 1 & Tier 2 Hardening: Managed Config Sync, Sibling Path Traversal, Se
       ['line 1: header', 'line 2: nav', 'line 3: body', 'line 4: MAIN_CONFLICTING_FOOTER', ''].join('\n'),
       'utf-8',
     );
-    const conflictMerge = await runtime.mergeTaskWorktree(room, d1.task.id);
+    const refused = await runtime.mergeTaskWorktree(room, d1.task.id);
+    assert.equal(refused.merged, false);
+    assert.equal(stateStore.getTask(d1.task.id).review.status, 'stale');
+    // Exercise the lower-level Git conflict and 3-way primitives separately from the reviewed API.
+    const conflictMerge = await worktreeService.applyWorktreeChangesToMain(demoDir, d1.task.worktreePath, d1.task.id);
     assert.equal(conflictMerge.merged, false);
     assert.ok(conflictMerge.conflicts?.includes('app.tsx'));
     assert.match(readFileSync(join(demoDir, 'app.tsx'), 'utf-8'), /MAIN_CONFLICTING_FOOTER/);
@@ -271,7 +282,8 @@ test('Tier 1 & Tier 2 Hardening: Managed Config Sync, Sibling Path Traversal, Se
       ['line 1: MAIN_UPDATED_HEADER', 'line 2: nav', 'line 3: body', 'line 4: footer', ''].join('\n'),
       'utf-8',
     );
-    const clean3WayMerge = await runtime.mergeTaskWorktree(room, d1.task.id);
+    assert.equal((await runtime.mergeTaskWorktree(room, d1.task.id)).merged, false);
+    const clean3WayMerge = await worktreeService.applyWorktreeChangesToMain(demoDir, d1.task.worktreePath, d1.task.id);
     assert.equal(clean3WayMerge.merged, true);
     const mergedApp = readFileSync(join(demoDir, 'app.tsx'), 'utf-8');
     assert.match(mergedApp, /MAIN_UPDATED_HEADER/, 'Main edit on line 1 preserved');

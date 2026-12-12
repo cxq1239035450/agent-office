@@ -1,5 +1,5 @@
-/** Supported underlying CLI execution engines. */
-export type CliProvider = 'antigravity' | 'codex';
+/** Local CLI used to execute a task; the built-in workflow service handles orchestration. */
+export type CliProvider = 'antigravity' | 'codex' | 'factory';
 
 /**
  * Agent topological role within a workspace room:
@@ -42,6 +42,7 @@ export interface AgentProfile {
   title: string;
   roleType: AgentRoleType;
   provider: CliProvider;
+  /** Model ID understood by the selected local CLI. */
   model?: string;
   /** Responsibility / system instructions */
   instructions: string;

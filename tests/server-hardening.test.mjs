@@ -246,7 +246,7 @@ test('request DTOs reject missing names and unknown providers; whitelist strips 
     isolateWorktree: true, autoWakeLead: false, sessionId: 's', injected: 'drop me',
   };
   const out = await pipe.transform(mcpBody, { type: 'body', metatype: dto.DispatchTaskDto });
-  const { injected, ...expected } = mcpBody;
+  const { injected: _injected, ...expected } = mcpBody;
   assert.deepEqual({ ...out }, expected, 'every orchestrator-MCP field survives the whitelist');
   await assert.rejects(pipe.transform({}, { type: 'body', metatype: dto.CreateRoomDto }), (err) => err.getStatus?.() === 400);
 });

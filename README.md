@@ -1,6 +1,6 @@
 # Agent Office
 
-一个采用 **Minimalist Linear × 2.5D 等轴测办公场景** 的多项目、多 Agent 协同研发与运营工作台，原生支持 **Codex CLI (`codex`)** 与 **Antigravity CLI (`agy`)** 双引擎混编调度，并提供 Web 端与 **Electron 桌面端** 双形态运行。
+一个采用 **2.5D 等轴测办公场景** 的多项目、多 Agent 协作工作台。每位成员可使用 Codex CLI（`codex`）、Antigravity CLI（`agy`）或 Factory CLI（`droid`，引擎 ID 为 `factory`）。Web 和 Electron 共用 NestJS 调度服务。
 
 核心隐喻：**1 个本地项目文件夹 = 1 层独立办公区（工作室）**。每层楼配备 **1 名统筹主管（Thin Router）** 与 **多名专业专员（Isolated Workers）**，各自拥有独立的模型配置、专业 Skills、文件夹级长期记忆（`memory.md`）与自我进化执行准则（`playbook.md`）。
 
@@ -8,22 +8,56 @@
 
 ## 核心特性
 
+### 内置工作流与 Factory CLI
+
+工作室的「工作流」入口可以把目标交给主管或指定专员。勾选人工确认后，任务停在审批步骤，刷新页面或重启服务后可从同一条记录继续或拒绝。主管也可以通过 `start_workflow` 提交专员任务，通过 `check_workflow_status` 查看进度。普通并行拆单仍可使用 `delegate_task` 和 `wait_for_tasks`。
+
+工作流使用内置执行器，审批和执行记录存储在 agent-office.sqlite，无需额外安装运行时。旧版等待审批的任务需重新发起。
+
+### 独立站维护、翻译与复查
+
+1. 项目需要有 Git 提交。为维护、翻译人员分别选择明确的模型，另设一名名称或职位含「独立复查」「验收」或「QA」的专员。复查员必须与执行者是不同员工、不同模型。换 CLI、切换推理档位或使用不明确的模型别名不算独立。
+2. 从「工作流」选择「独立站维护」或「多语种翻译」，填写目标，核对执行人和验收要求。勾选的人工确认发生在派单前。直接派给专员的 Git 工作树改动也会进入相同复查流程。
+3. 在任务详情查看执行状态、复查结论、版本、问题和依据。系统自动检查补丁及常见语言目录中的 JSON 词典。页面、术语和询价流程等由复查员按清单核查；未实测的项目不能当成测试通过。
+4. 首轮明确要求返工时，原专员在同一工作树修复一次，再独立复查。仍未通过时转人工处理。配置缺失、返回格式不符、服务重启中断时不自动重放写操作，请按提示重试或重新派单。任务列表可筛选「需处理」。
+5. 通过后由用户查看 Diff 并合并。服务端检查复查员工、模型、版本和主目录受影响文件；内容变化或回滚后须重新复查。旧任务未记录执行模型时，需要重新派单。
+
+侧栏「工作室恢复」可重试加载、找回移除的工作室或恢复配置。每个目录保留最近 20 个配置快照，范围是工作室配置，不包含项目源文件。点击顶部 CLI 状态可查看检测结果、最近任务和重新检测；检测到可执行文件不等同于已确认登录。
+
+**Factory CLI 接入**：在运行 Office 后端的同一台电脑上安装官方 Droid CLI，并先完成 Factory 登录或在启动后端的环境中设置 FACTORY_API_KEY。执行 droid --version 和 droid exec --help 检查安装；GUI 程序本身不等于 CLI 已安装。
+
+打开工作室成员配置，选择 **Factory CLI**，选择发现的模型或输入模型 ID。也可留空使用 CLI 默认值。后端使用 droid exec --output-format stream-json --auto medium 调用，支持实时日志、会话续接、停止任务和 Git worktree 隔离。不会使用 --skip-permissions-unsafe。
+
+若 droid 未加入 PATH，在启动后端的 PowerShell 中设置原生可执行文件的完整路径：
+
+```powershell
+$env:AGENT_OFFICE_FACTORY_BIN = 'C:\Users\你的用户名\.local\bin\droid.exe'
+pnpm dev
+```
+
+Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配置。主管通过内置 Orchestrator MCP 派单，运行时传递当前成员身份。权限不足或凭据无效时任务会失败并显示错误，不会绕过限制。
+
+**旧配置迁移**：加载工作室时，原 Mastra 成员改为 Factory；保留成员、记忆和历史任务，清除不兼容的 Agent ID / 会话。原 room.json 备份为 room.json.before-factory.json。请在成员配置里选择 Factory 模型。AGENT_OFFICE_MASTRA_URL / TOKEN / AGENT_ID 已不再用于执行连接。
+
+官方使用说明：https://docs.factory.com/droid-exec/overview
+
+### 办公区与任务执行
+
 - **2.5D 等轴测大楼与工位直觉交互**
   - **办公区视图**：9 工位开放式玻璃办公区，**单击工位人物/铭牌**切换对话对象（主管统筹拆单 / 专员 `Pass-Through` 直通续聊），**双击人物/铭牌**打开四合一「成员工作台」（基础与模型、Skills & MCP、长期记忆、进化 SOP），**悬停点击空办公桌**直接入座新专员；专员执行任务时自动亮起**主管→专员动态派单连线、绿色工位光圈与实时步骤铭牌**。
   - **大楼总览视图**：多层立体剖面办公楼，实时展示各楼层成员状态；在总览视图发送目标将自动**向所有楼层主管并行广播**。
-- **双 CLI 引擎与员工级模型精准指定**
-  - 动态探测本机 `codex`（读取 `~/.codex/models_cache.json` 与 `config.toml`，支持 `CODEX_HOME`）与 `agy`（解析 `agy models`）可用模型列表，支持为每位员工单独指定引擎及具体模型（如 `gpt-6.2-astra`、`gpt-6.1-terra`、`gemini-4-carbon-high` 等），并以 `shell: false` 无 Shell 方式安全调用。
+- **三 CLI 引擎与员工级模型精准指定**
+  - 动态探测本机 `codex`（读取 `~/.codex/models_cache.json` 与 `config.toml`，支持 `CODEX_HOME`）与 `agy`（解析 `agy models`）可用模型列表，支持为每位员工单独指定引擎（Codex CLI / Antigravity CLI / Factory CLI）及具体模型（如 `gpt-6.2-astra`、`gpt-6.1-terra`、`gemini-4-carbon-high` 等），并以 `shell: false` 无 Shell 方式安全调用。
   - **CLI 可执行文件自动发现**：优先使用环境变量 `AGENT_OFFICE_CODEX_BIN` / `AGENT_OFFICE_AGY_BIN`，其次查找 PATH，再回退到 `AGENT_OFFICE_CLI_ROOT`、`%APPDATA%\npm`、`%LOCALAPPDATA%\Programs` 等目录（CLI 装在其他位置时请设置 `AGENT_OFFICE_CLI_ROOT`）；Windows 下遇到 npm 安装的 `codex.cmd` 会自动定位其内置原生 `codex.exe`，避免经由 Shell 调用。服务启动时会异步预解析 `agy`、`codex`、`git`，缓存过期后先返回旧结果并在后台刷新，避免同步 `where.exe` 阻塞请求。
   - **Codex MCP 启动注入**：每次启动 Codex 时通过 `-c mcp_servers.agent-office-orchestrator.*` 参数直接注入 MCP 的 `command`、`args`、`env`（房间、员工、角色、任务 ID）与免审工具列表，不依赖项目内 `.codex/config.toml` 是否已被 Codex 加载。
-- **Super-Agent 主从异步编排（内置 Orchestrator MCP，10 个工具）**
-  - 自动注入 `@agent-office/orchestrator-mcp`，主管通过 `delegate_task` 携带授权边界（`Mandate`）非阻塞并行派单；通过 `check_task_status` 与 `recall_task_log`（**Inline & Spill** 流式日志溢写与按行召回）轻量验收；遇到高风险操作调用 `ask_user` 弹出人工审批卡片（自动暂停 Watchdog 超时计时）。
+- **Super-Agent 主从异步编排（内置 Orchestrator MCP，10 个基础工具 + 2 个工作流工具）**  - 自动注入 `@agent-office/orchestrator-mcp`，主管通过 `delegate_task` 携带授权边界（`Mandate`）非阻塞并行派单；通过 `check_task_status` 与 `recall_task_log`（**Inline & Spill** 流式日志溢写与按行召回）轻量验收；遇到高风险操作调用 `ask_user` 弹出人工审批卡片（自动暂停 Watchdog 超时计时）。
   - **Fork-Join 汇聚屏障**：主管连续派单后调用一次 `wait_for_tasks(taskIds)` 挂起等待（零轮询、暂停自身 Watchdog，默认最长 900 秒、上限 1800 秒），每位专员完成时推送 `done/total` 进度，全部到达终态后一次性返回所有专员的 Inline 摘要。若主管未等待就提前结束本轮，服务端会登记 Fan-In 计数闩，待全部专员完成后自动携带汇总回执唤醒主管。
 - **文件夹级长期记忆与执行流程自优化**
   - 长期记忆以纯 UTF-8 Markdown 直接存储在被管理项目的 `.agent-office/` 目录下（公共记忆 `memory/shared.md` + 每位员工专属目录 `agents/<agentId>/{memory.md,playbook.md,lessons.jsonl}`）。
   - **四步自进化飞轮**：任务前自动按预算注入长期记忆与挂载的 `SKILL.md` 路径 → 执行中通过 MCP 工具 `record_memory` / `evolve_playbook` 主动沉淀架构事实与改进 SOP → 任务后自动提取尾块标记并将报错/审批驳回原因归档为「避坑铁律」→ 超出容量阈值时自动压缩去重，完整流水保留于 `lessons.jsonl`。
 - **Git Worktree 并发隔离、三方合并与一键回滚**
   - 专员在 Git 仓库内执行修改时自动分配独立 `.agent-office/worktrees/<agent>-<task>` 分支，基于 `baseCommit + -z` 精确识别已提交（committed）、未跟踪及中文路径变更。
-  - 右侧任务面板支持一键 **「查看 Diff」** 与 **「合并到主目录」**（自动执行 `git merge-file` 三方合并与冲突拦截保护，合并前自动备份快照并支持一键 **「撤销合并」**，方便本地预览站点实时热更新）。
+  - 右侧任务面板支持 **「查看 Diff」** 与 **「合并到主目录」**。若三方合并会引入未复查的内容，需先同步主目录改动再复查。合并前自动备份，支持 **「撤销合并」**。
 - **无损受管配置同步与多重安全边界**
   - 绝不触碰或污染被管理项目根目录原有的 `AGENTS.md`（团队清单仅保存在 `.agent-office/AGENTS.md`），并使用受管区块（`# BEGIN:agent-office-mcp` 及 `_agentOfficeManaged` JSON 合并）增量更新 `.codex/config.toml` 与 `.agents/mcp_config.json`。
   - 内置 `realpath + path.relative` 防目录越界、文件并发原子写锁（`withFileLock` + `atomicWriteFile`）、单员工任务串行队列、Watchdog 无心跳死锁拦截、本机回环 CORS 限制以及 Electron `sandbox: true` 沙箱隔离。
@@ -51,10 +85,9 @@ flowchart TB
     Snapshot["SnapshotService & WS：实时事件广播 + revision 断线全量快照恢复"]
   end
 
-  subgraph Runtime["双 CLI 执行池 + 内置 Orchestrator MCP"]
-    LeadCLI["统筹主管进程 (Codex CLI / Antigravity CLI)"]
-    McpBus["@agent-office/orchestrator-mcp (delegate_task / wait_for_tasks / recall_task_log / ask_user / record_memory)"]
-    WorkerPool["并行专员进程池 (各自独立 Worktree + 独立模型)"]
+  subgraph Runtime["三 CLI 执行池 + 内置 Orchestrator MCP"]
+    LeadCLI["统筹主管进程 (Codex CLI / Antigravity CLI / Factory CLI)"]
+    McpBus["@agent-office/orchestrator-mcp (delegate_task / wait_for_tasks / start_workflow / recall_task_log / ask_user / record_memory)"]    WorkerPool["并行专员进程池 (各自独立 Worktree + 独立模型)"]
   end
 
   subgraph Storage["项目本地目录 (.agent-office/)"]
@@ -145,7 +178,7 @@ sequenceDiagram
 | 子包 / 目录 | 包名 | 技术选型与核心职责 |
 | :--- | :--- | :--- |
 | `packages/shared` | `@agent-office/shared` | 跨端零依赖 TypeScript 契约（工作区、员工、任务、记忆、Diff、WebSocket 事件类型） |
-| `packages/orchestrator-mcp` | `@agent-office/orchestrator-mcp` | 内置 Stdio MCP 服务器，提供 10 个工具：`list_room_agents`、`delegate_task`、`wait_for_tasks`、`check_task_status`、`recall_task_log`、`ask_user`、`read_memory`、`record_memory`、`evolve_playbook`、`recall_lessons` |
+| `packages/orchestrator-mcp` | `@agent-office/orchestrator-mcp` | 内置 Stdio MCP 服务器，提供 10 个基础工具：`list_room_agents`、`delegate_task`、`wait_for_tasks`、`check_task_status`、`recall_task_log`、`ask_user`、`read_memory`、`record_memory`、`evolve_playbook`、`recall_lessons`，以及工作流工具 `start_workflow`、`check_workflow_status` |
 | `apps/server` | `@agent-office/server` | NestJS 11 + `@nestjs/platform-ws` + Node 22 原生 `node:sqlite` 后端服务与 CLI 运行时 |
 | `apps/web` | `@agent-office/web` | React 19 + Vite 6 + Zustand 5 前端界面（2.5D 等轴测大楼/办公区、记忆与能力中心） |
 | `apps/desktop` | `@agent-office/desktop` | Electron 45 桌面端宿主（内嵌独立打包后端、原生文件夹选择、系统浏览器联动与安装包构建） |
@@ -262,10 +295,13 @@ Agent Office 采用**计算与状态分离**设计：SQLite 仅保存房间路�
 
 ## 核心接口速览
 
-- **系统与快照**：`GET /api/health`、`GET /api/snapshot`（返回 `serverId`、`revision`、房间、活跃/近期任务、待办审批与派生员工状态，供初次加载与 WS 重连全量对齐）
+工作流接口以 `/api/rooms/:roomId/workflows` 为前缀。使用 `GET` 读取房间历史，`GET /availability` 检查运行时，`GET /:runId` 查询单次运行，`POST` 创建流程，`POST /:runId/resume` 提交审批决定。写请求沿用本机会话认证。
+
+- **系统与快照**：`GET /api/health`（`?refresh=1` 强制重新检测 CLI）、`GET /api/snapshot`（返回 `serverId`、`revision`、房间、活跃/近期任务、待办审批与派生员工状态，供初次加载与 WS 重连全量对齐）
 - **工作区管理**：`GET|POST /api/rooms`、`POST /api/rooms/init-defaults`、`POST /api/rooms/presets/standalone-site`、`POST /api/rooms/broadcast`、`GET|PATCH|DELETE /api/rooms/:roomId`（删除房间时会先停止其运行中任务）
+- **工作室恢复**：`GET /api/room-recovery`、`POST /api/room-recovery/:key/restore`（按配置快照恢复）、`POST /api/room-recovery/:key/retry`
 - **成员与能力**：`POST /api/rooms/:roomId/agents`、`PATCH|DELETE .../agents/:agentId`、`POST /api/rooms/:roomId/skills`、`PATCH|DELETE .../skills/:skillId`、`POST /api/rooms/:roomId/mcp`、`PATCH|DELETE .../mcp/:serverName`
-- **文件与安全预览**：`GET /api/rooms/:roomId/files`、`GET /api/rooms/:roomId/file-content`（48KB 定长读取，自动屏蔽 `.env` 明文）
+- **独立复查与返工**：`POST /api/rooms/:roomId/tasks/:taskId/review`、`POST .../tasks/:taskId/rework`- **文件与安全预览**：`GET /api/rooms/:roomId/files`、`GET /api/rooms/:roomId/file-content`（48KB 定长读取，自动屏蔽 `.env` 明文）
 - **任务调度**：`POST /api/rooms/:roomId/agents/:agentId/dispatch`、`POST .../run`、`POST .../pass-through`（专员直通续聊）、`POST .../stop`、`POST .../reset-session`、`GET /api/rooms/:roomId/tasks`、`POST /api/rooms/:roomId/tasks/wait`（`wait_for_tasks` 的 Fork-Join 屏障）、`GET .../tasks/:taskId`、`GET .../detail`、`GET .../log`
 - **分支合并**：`GET .../tasks/:taskId/diff`、`POST .../merge`、`POST .../rollback`（合并回滚前校验目标文件合并后 SHA-256，防止覆盖后续人工新改动）、`DELETE .../tasks/:taskId/worktree`
 - **长期记忆与自进化**：`GET|PUT /api/rooms/:roomId/agents/:agentId/memory`、`POST .../memory/record`、`POST .../memory/playbook`、`GET .../memory/lessons`
@@ -326,3 +362,13 @@ CI（`.github/workflows/ci.yml`）在推送或向 `main` 提交 PR 时，于 `ub
 - **快照驱动断线恢复**：`GET /api/snapshot` 提供带 `revision` 的权威全量状态投影；WebSocket `snapshot-invalidated` 事件触发增量拉取，断线重连始终拉取完整快照对齐。
 - **桌面端端口就绪保证**：Electron 桌面端在完成实际绑定端口的 MCP 配置刷新后才宣告服务就绪。
 - **SHA-256 防误删回滚**：每次撤销合并前均校验目标文件当前的 SHA-256 与合并后快照一致，若文件在合并后又被人工或其他任务修改则拒绝回滚以防丢失新改动。
+
+### CLI 调度与超时诊断
+
+Factory 主管使用 High 编排权限并限制为工作室 MCP、只读检索和 Script 工具；不开放 shell、文件编辑或其他 MCP。Factory 员工维持 Medium，独立复查仅开放文件读取与检索。独立复查由服务端自动派发，主管通过 `wait_for_tasks` 核对 `effectiveTaskId` 和 `review.status`。员工不得递归委派。
+
+看门狗默认允许启动静默 5 分钟、模型响应静默 10 分钟、工具静默 15 分钟；单次工具执行上限 30 分钟。人工审批和等待子任务暂停计时。不伪造心跳；超时提示包含阶段。可分别使用 AGENT_OFFICE_WATCHDOG_STARTUP_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TOOL_IDLE_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TOOL_TIMEOUT_MS 配置毫秒值。旧通用超时设置仍覆盖未单独配置的阶段。
+
+Codex Orchestrator MCP 超时为 1860 秒以覆盖服务端最长等待；只在工作室调用中关闭无限重连。agy 认证失败会立即提示重新登录，支持当前 step_update/result 协议并将复查结论交回主管。CLI 已安装不等同于已登录或网络正常，实际请求失败请查看任务日志。
+
+开发模式监控源码并重启后端；运行验收或业务任务期间不要重新构建后端，否则任务会因服务重启而中断。

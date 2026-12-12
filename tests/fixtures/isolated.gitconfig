@@ -1,0 +1,3 @@
+# Unit tests must not inherit credential helpers, signing tools or hooks from the workstation.
+[commit]
+    gpgsign = false

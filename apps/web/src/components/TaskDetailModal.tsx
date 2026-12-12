@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   RoomConfig,
   TaskDetailResponse,
   TaskLogRecallResult,
+  TaskRecord,
   TaskStatus,
 } from "@agent-office/shared";
 import { api, isAbortError } from "../api/client";
 import { useOfficeStore } from "../store/officeStore";
 import { Character } from "./Character";
+import { FormattedMarkdown } from "./FormattedMarkdown";
+import { intermediateMessages } from "./agentFeedbackModel";
 import { Icon } from "./Icon";
+import { mergeBlockReason, reviewReport, TaskReviewPanel } from "./TaskReviewPanel";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import "../styles/memoryModal.css";
 
@@ -17,13 +21,16 @@ interface Props {
   taskId: string;
   /** Bumped by the parent after task-changing actions or a reconnect. */
   refreshKey?: number;
+  currentTask?: TaskRecord;
+  onOpen: (id: string) => void;
+  onTasksChanged: () => void;
   onClose: () => void;
   onInspectDiff?: (taskId: string) => void;
   onMergeWorktree?: (taskId: string) => Promise<void>;
   onRollbackMerge?: (taskId: string) => Promise<void>;
 }
 
-type DetailTab = "report" | "steps" | "rawlog";
+type DetailTab = "report" | "messages" | "steps" | "rawlog";
 
 /** Live events already announce progress; these only coalesce bursts and cover missed frames. */
 const EVENT_REFRESH_DELAY_MS = 1200;
@@ -36,7 +43,7 @@ const STATUS_TEXT: Record<TaskStatus, string> = {
   queued: "排队中",
   running: "执行中",
   waiting_approval: "待人工确认",
-  completed: "已完成",
+  completed: "执行完成",
   failed: "失败",
   stalled: "超时中止",
   cancelled: "已取消",
@@ -48,169 +55,17 @@ const ROUTE_TEXT: Record<string, string> = {
   pass_through: "直通指令",
 };
 
-function renderInlineFormatting(text: string): ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return (
-        <code key={idx} className="md-inline-code">
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return part;
-  });
-}
-
-/**
- * Safe, zero-dependency Markdown renderer supporting headings, pipe tables,
- * fenced code blocks, bullet lists, bold, and inline code for audit reports.
- */
-function FormattedMarkdown({ content }: { content: string }) {
-  const blocks: ReactNode[] = [];
-  const lines = content.split(/\r?\n/);
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      i += 1;
-      continue;
-    }
-
-    // Fenced code block
-    if (trimmed.startsWith("```")) {
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith("```")) {
-        codeLines.push(lines[i]);
-        i += 1;
-      }
-      i += 1;
-      blocks.push(
-        <pre key={`code-${i}`} className="md-code-block">
-          {codeLines.join("\n")}
-        </pre>,
-      );
-      continue;
-    }
-
-    // Pipe table
-    if (
-      trimmed.startsWith("|") &&
-      i + 1 < lines.length &&
-      /^\|\s*[-:]+/.test(lines[i + 1].trim())
-    ) {
-      const parseCells = (row: string) =>
-        row
-          .trim()
-          .replace(/^\|/, "")
-          .replace(/\|$/, "")
-          .split("|")
-          .map((c) => c.trim());
-
-      const headers = parseCells(trimmed);
-      i += 2; // Skip header & separator
-      const rows: string[][] = [];
-      while (i < lines.length && lines[i].trim().startsWith("|")) {
-        rows.push(parseCells(lines[i]));
-        i += 1;
-      }
-      blocks.push(
-        <div key={`tbl-${i}`} className="md-table-wrap">
-          <table className="md-table">
-            <thead>
-              <tr>
-                {headers.map((h, hIdx) => (
-                  <th key={hIdx}>{renderInlineFormatting(h)}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, rIdx) => (
-                <tr key={rIdx}>
-                  {r.map((cell, cIdx) => (
-                    <td key={cIdx}>{renderInlineFormatting(cell)}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>,
-      );
-      continue;
-    }
-
-    // Headings
-    const headingMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const text = headingMatch[2];
-      blocks.push(
-        level <= 2 ? (
-          <h4 key={`h-${i}`} className="md-h2">
-            {renderInlineFormatting(text)}
-          </h4>
-        ) : (
-          <h5 key={`h-${i}`} className="md-h3">
-            {renderInlineFormatting(text)}
-          </h5>
-        ),
-      );
-      i += 1;
-      continue;
-    }
-
-    // Bullet list
-    if (/^[-*•]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (
-        i < lines.length &&
-        (/^[-*•]\s+/.test(lines[i].trim()) || /^\d+\.\s+/.test(lines[i].trim()))
-      ) {
-        items.push(
-          lines[i]
-            .trim()
-            .replace(/^[-*•]\s+/, "")
-            .replace(/^\d+\.\s+/, ""),
-        );
-        i += 1;
-      }
-      blocks.push(
-        <ul key={`ul-${i}`} className="md-list">
-          {items.map((it, idx) => (
-            <li key={idx}>{renderInlineFormatting(it)}</li>
-          ))}
-        </ul>,
-      );
-      continue;
-    }
-
-    // Normal paragraph
-    blocks.push(
-      <p key={`p-${i}`} className="md-para">
-        {renderInlineFormatting(line)}
-      </p>,
-    );
-    i += 1;
-  }
-
-  return <div className="md-report">{blocks}</div>;
-}
-
 export function TaskDetailModal({
   room,
   taskId,
   refreshKey = 0,
+  currentTask,
+  onTasksChanged,
   onClose,
   onInspectDiff,
   onMergeWorktree,
   onRollbackMerge,
+  onOpen,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<DetailTab>("report");
@@ -218,6 +73,7 @@ export function TaskDetailModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [logKeyword, setLogKeyword] = useState("");
   const [rawLog, setRawLog] = useState<TaskLogRecallResult | null>(null);
@@ -233,6 +89,7 @@ export function TaskDetailModal({
   const detailAbort = useRef<AbortController | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
 
+  // A newer request (snapshot change, merge, review) supersedes any poll still in flight.
   const fetchDetail = useCallback(
     async (background = false) => {
       detailAbort.current?.abort();
@@ -271,7 +128,12 @@ export function TaskDetailModal({
       s.recentEvents.find((e) => e.roomId === room.id && e.taskId === taskId)
         ?.id,
   );
-  const taskActive = isActiveStatus(detail?.task.status);
+  const reviewState = detail?.task.review?.status;
+  // A completed branch can still be under review or being reworked.
+  const taskActive =
+    isActiveStatus(detail?.task.status) ||
+    reviewState === "reviewing" ||
+    reviewState === "reworking";
   const isFirstRefresh = useRef(true);
 
   useEffect(() => {
@@ -284,16 +146,39 @@ export function TaskDetailModal({
       EVENT_REFRESH_DELAY_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [fetchDetail, latestTaskEventId, refreshKey]);
+  }, [
+    fetchDetail,
+    latestTaskEventId,
+    refreshKey,
+    currentTask?.status,
+    currentTask?.review?.updatedAt,
+    currentTask?.mergedAt,
+  ]);
 
   useEffect(() => {
-    if (!taskActive) return;
+    if (!taskActive || submitting) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void fetchDetail(true);
     }, FALLBACK_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [fetchDetail, taskActive]);
+  }, [fetchDetail, taskActive, submitting]);
 
+  const submitReview = async (kind: "review" | "rework") => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const submit = kind === "review" ? api.reviewTask : api.reworkTask;
+      await submit(room.id, taskId);
+      await fetchDetail();
+    } catch (err) {
+      await fetchDetail();
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+      onTasksChanged();
+    }
+  };
   const loadRawLog = async (grep?: string) => {
     setLoadingLog(true);
     try {
@@ -316,6 +201,10 @@ export function TaskDetailModal({
   }, [tab]);
 
   const task = detail?.task;
+  const mergeReason = mergeBlockReason(task);
+  const processMessages = detail
+    ? intermediateMessages(detail.messages, detail.fullResponse)
+    : [];
   const agent = room.agents.find((a) => a.id === task?.agentId);
   const spriteKey = resolveSpriteKey(
     agent?.avatar?.sprite,
@@ -337,7 +226,11 @@ export function TaskDetailModal({
 
   const handleCopyReport = async () => {
     if (!detail) return;
-    const text = `# 任务指令\n${detail.task.prompt}\n\n# 执行结果\n${detail.fullResponse}`;
+    const text = [
+      "# 任务指令\n" + detail.task.prompt,
+      "# 执行结果\n" + detail.fullResponse,
+      detail.task.review && reviewReport(detail.task.review),
+    ].filter(Boolean).join("\n\n");
     await navigator.clipboard.writeText(text).catch(() => {});
     setCopied(true);
     window.clearTimeout(copyTimer.current);
@@ -425,6 +318,14 @@ export function TaskDetailModal({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === "messages"}
+            onClick={() => setTab("messages")}
+          >
+            中间消息 ({processMessages.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === "steps"}
             onClick={() => setTab("steps")}
           >
@@ -451,6 +352,13 @@ export function TaskDetailModal({
             <div className="memory-empty">正在读取完整任务报告…</div>
           ) : tab === "report" && detail ? (
             <div className="task-detail-sections">
+              <TaskReviewPanel
+                task={detail.task}
+                busy={loading || submitting}
+                onReview={() => void submitReview("review")}
+                onRework={() => void submitReview("rework")}
+                onOpen={onOpen}
+              />
               <section className="task-detail-box is-prompt">
                 <div className="task-detail-box-label">任务完整描述 (Prompt)</div>
                 <pre className="task-prompt-full">{detail.task.prompt}</pre>
@@ -476,6 +384,19 @@ export function TaskDetailModal({
                 <FormattedMarkdown content={detail.fullResponse} />
               </section>
             </div>
+          ) : tab === "messages" && detail ? (
+            <div className="task-detail-sections">
+              {processMessages.length === 0 ? (
+                <p className="memory-empty">该任务在最终回复之前没有输出其他消息。</p>
+              ) : (
+                processMessages.map((msg, idx) => (
+                  <section key={idx} className="task-detail-box">
+                    <div className="task-detail-box-label">消息 #{idx + 1}</div>
+                    <FormattedMarkdown content={msg} />
+                  </section>
+                ))
+              )}
+            </div>
           ) : tab === "steps" && detail ? (
             <div className="lessons-feed">
               {detail.steps.length === 0 ? (
@@ -489,7 +410,7 @@ export function TaskDetailModal({
                       >
                         #{idx + 1} · {st.kind === "mcp" ? "MCP 工具调用" : "终端命令"}
                       </span>
-                      <span>{st.status === "done" ? "已完成" : "执行中"}</span>
+                      <span>{st.status === "done" ? "已完成" : st.status === "failed" ? "失败" : "执行中"}</span>
                     </div>
                     <code className="step-cmd-code">{st.title}</code>
                   </div>
@@ -532,7 +453,7 @@ export function TaskDetailModal({
           <span className="muted">
             {task?.logPath ? `日志路径: ${task.logPath}` : `任务 ID: ${taskId}`}
           </span>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="task-review-row">
             {task?.worktreePath && task.status !== "running" && (
               <>
                 {onInspectDiff && (
@@ -563,6 +484,8 @@ export function TaskDetailModal({
                     <button
                       type="button"
                       className="btn btn-primary"
+                      disabled={Boolean(mergeReason) || loading || submitting}
+                      title={mergeReason}
                       onClick={async () => {
                         await onMergeWorktree(task.id);
                         await fetchDetail();

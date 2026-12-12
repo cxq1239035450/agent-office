@@ -17,7 +17,11 @@ export class WorktreeMergeFacade {
     private readonly worktreeService: WorktreeService,
   ) {}
 
-  async merge(room: RoomConfig, task: TaskRecord): Promise<WorktreeMergeResult> {
+  async merge(
+    room: RoomConfig,
+    task: TaskRecord,
+    expectedFingerprint?: string,
+  ): Promise<WorktreeMergeResult> {
     if (!isTerminalTaskStatus(task.status)) {
       return {
         merged: false,
@@ -29,6 +33,7 @@ export class WorktreeMergeFacade {
       room.folderPath,
       task.worktreePath,
       task.id,
+      expectedFingerprint,
     );
     if (res.merged && res.appliedFiles.length > 0) {
       const mergedAt = new Date().toISOString();
@@ -64,6 +69,12 @@ export class WorktreeMergeFacade {
         .trim();
       this.stateStore.updateTask(task.id, {
         mergedAt: undefined,
+        review: task.review && {
+          ...task.review,
+          status: 'stale',
+          updatedAt: new Date().toISOString(),
+          issues: ['该合并已回滚，如需重新合并请先复查。'],
+        },
         summary: cleanedSummary || task.summary,
       });
       this.gateway.broadcast({

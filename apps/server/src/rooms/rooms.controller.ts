@@ -15,6 +15,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { sanitizeCliIdentifier } from '../common/fs-safety';
 import { OfficeGateway } from '../gateway/office.gateway';
+import { getServerSessionToken } from '../common/local-auth';
 import { MemoryService } from '../memory/memory.service';
 import { RuntimeService } from '../runtime/runtime.service';
 import { WorktreeService } from '../runtime/worktree.service';
@@ -64,9 +65,27 @@ export class RoomsController {
   }
 
   @Get('health')
-  async health() {
-    const providers = await this.runtimeService.checkProviders();
-    return { ok: true, providers };
+  async health(@Query('fast') fast?: string, @Query('refresh') refresh?: string) {
+    if (fast === '1' || fast === 'true') {
+      const cached = this.runtimeService.getCachedProviders();
+      // Token bootstrap and MCP clients must not launch model CLIs. The UI explicitly
+      // requests a full health check when it connects or the user presses refresh.
+      return {
+        ok: true,
+        sessionToken: getServerSessionToken(),
+        providers: cached ?? {
+          antigravity: { available: false },
+          codex: { available: false },
+          factory: { available: false },
+        },
+      };
+    }
+    const providers = await this.runtimeService.checkProviders(refresh === '1');
+    return {
+      ok: true,
+      sessionToken: getServerSessionToken(),
+      providers,
+    };
   }
 
   @Get('rooms')
@@ -489,11 +508,13 @@ export class RoomsController {
   listTasks(
     @Param('roomId') roomId: string,
     @Query('limit') limit?: string,
+    @Query('agentId') agentId?: string,
   ) {
     this.roomsService.getRoom(roomId);
     return this.runtimeService.listRoomTasks(
       roomId,
       parseIntQuery(limit, 50, { min: 1, max: 500 }),
+      typeof agentId === 'string' && agentId.trim() ? agentId.trim() : undefined,
     );
   }
 
@@ -553,11 +574,7 @@ export class RoomsController {
     @Param('taskId') taskId: string,
   ) {
     const room = this.roomsService.getRoom(roomId);
-    const task = this.runtimeService.getTaskOrThrow(roomId, taskId);
-    if (!task.worktreePath) {
-      return { removed: false };
-    }
-    return this.worktreeService.removeWorktree(room.folderPath, task.worktreePath);
+    return this.runtimeService.cleanupTaskWorktree(room, taskId);
   }
 
   @Get('rooms/:roomId/tasks/:taskId/diff')
@@ -572,6 +589,16 @@ export class RoomsController {
       task.worktreePath,
       task.worktreeBranch,
     );
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/review')
+  reviewTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
+    return this.runtimeService.reviewTask(this.roomsService.getRoom(roomId), taskId);
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/rework')
+  reworkTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
+    return this.runtimeService.reworkTask(this.roomsService.getRoom(roomId), taskId);
   }
 
   @Post('rooms/:roomId/tasks/:taskId/merge')

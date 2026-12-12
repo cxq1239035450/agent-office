@@ -9,6 +9,7 @@ import type {
   RoomConfig,
 } from '@agent-office/shared';
 import { atomicWriteFile, withFileLock } from '../common/fs-safety';
+import { LEAD_REVIEW_PROTOCOL } from '../common/orchestrator-tools';
 
 const MAX_MEMORY_FILE_CHARS = 6500;
 const MAX_PLAYBOOK_FILE_CHARS = 4500;
@@ -97,10 +98,8 @@ export class MemoryService {
     const roleHint =
       agent.roleType === 'lead'
         ? [
-            '- 收到综合目标后先拆解可并行的子任务，通过 `delegate_task(..., wait: false)` 并行分派给对应专员，避免单线程包揽全部细节。',
-            '- 并行派完子任务后，立即调用 `wait_for_tasks(taskIds=[...])` 进入挂起等待状态；严禁循环调用 `check_task_status` 空转轮询，也不要在专员未全部回执前提前结束。',
-            '- 派单时明确填写 `mandate`（允许改动的目录、验收标准、禁止触碰项）。',
-            '- 收齐全部专员回执并汇总验收后，将跨岗位通用的架构认知写入 `shared` 记忆。',
+            '- 并行拆分互不冲突的任务，派单时明确填写 `mandate`（允许改动的目录、验收标准、禁止触碰项）。',
+            '- 用 `wait_for_tasks` 收齐回执，核对改动的独立复查结论和证据，再汇总验收情况。将已验证的跨岗位经验写入 `shared` 记忆。',
           ]
         : [
             '- 动手前先阅读个人长期记忆与已挂载的 `SKILL.md` 规范，避免重复全仓盲搜。',
@@ -759,9 +758,10 @@ export class MemoryService {
       ...(agent.roleType === 'lead'
         ? [
             '',
-            `[主管并行派单与汇聚唤醒协议 (Fork-Join Barrier)]`,
-            `- 当你向多名专员派发任务时：先连续调用 \`delegate_task(..., wait=false)\` 并行派发拿到全部 \`taskId\`，随后立即调用一次 \`wait_for_tasks(taskIds=[...])\` 进入挂起等待状态。`,
-            `- 等待期间无需也不能循环调用 \`check_task_status\` 轮询；每名专员完成后会自动向屏障报到，收齐全部通知后系统会自动唤醒你并一次性返回所有专员的 Inline 摘要，届时再统一验收汇总（仅需深挖某份日志细节时再调用 \`recall_task_log\`）。`,
+            '[主管派单与验收规则，优先于旧 SOP]',
+            `- 需要人工确认或跨重启跟进时，用 start_workflow 指定专员并返回运行 ID。已提交的工作流在工作室内跟进，同一事项不要再用 delegate_task 重复派发。`,
+            ...(!agent.instructions?.includes(LEAD_REVIEW_PROTOCOL) ? [LEAD_REVIEW_PROTOCOL] : []),
+            '- 仅在需要核实某份日志时调用 `recall_task_log`。',
           ]
         : []),
       '',

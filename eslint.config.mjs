@@ -42,6 +42,7 @@ export default tseslint.config(
       'apps/server/**/*.{ts,js,mjs,cjs}',
       'apps/desktop/**/*.{ts,js,mjs,cjs}',
       'packages/orchestrator-mcp/**/*.{ts,js,mjs,cjs}',
+      'integrations/**/*.{ts,js,mjs,cjs}',
       'tests/**/*.{js,mjs,cjs}',
       '*.{js,mjs,cjs}',
     ],

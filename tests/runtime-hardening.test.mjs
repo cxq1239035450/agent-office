@@ -98,7 +98,7 @@ test('expired CLI entries are served stale while an async refresh runs', async t
  assert.equal(fsSafety.getCliBinaryResolutionCount(),start+1,'concurrent expired reads share one refresh');
  await fsSafety.warmCliBinaryCache();
  assert.notEqual(fsSafety.resolveSafeCliBinary('agy').command,fake,'refresh replaced the stale entry');
- assert.equal(fsSafety.getCliBinaryResolutionCount(),start+2,'warm-up resolves codex once and reuses the pending agy refresh');
+ assert.equal(fsSafety.getCliBinaryResolutionCount(),start+3,'warm-up resolves codex and droid once each and reuses the pending agy refresh');
 });
 
 test('approval timeout closes as rejected without recording human feedback',async t=>{
@@ -121,27 +121,31 @@ test('stopAgentTask rejects pending approvals and releases blocking waiter',asyn
  assert.equal(f.store.getTask('task').status,'cancelled');assert.equal(f.feedback.length,0);
 });
 
+// The independent-review gate in RuntimeService.mergeTaskWorktree is covered by quality-review and
+// review-worktree tests; these exercise the merge facade's lifecycle and backup handling beneath it.
 function mergeFixture(t) {
  const f=fixture(t);const wt=join(f.root,'.agent-office','worktrees','worker');mkdirSync(wt,{recursive:true});
  writeFileSync(join(wt,'.agent-office-wt.json'),JSON.stringify({baseCommit:'baseline'}));
  let base='base';f.worktree.listChangedFiles=async()=>[{status:'M',path:'file.txt'}];f.worktree.readGitBlobAtCommit=async()=>Buffer.from(base);
- return {...f,wt,setBase:v=>{base=v;}};
+ const merge=()=>f.runtime.merges.merge(f.room,f.store.getTask('task'));
+ return {...f,wt,merge,setBase:v=>{base=v;}};
 }
 test('merge is refused while the task is still active',async t=>{
  const f=mergeFixture(t);makeTask(f.store,'task',{worktreePath:f.wt});writeFileSync(join(f.wt,'file.txt'),'worker');writeFileSync(join(f.root,'file.txt'),'base');
  let applied=0;const orig=f.worktree.applyWorktreeChangesToMain.bind(f.worktree);f.worktree.applyWorktreeChangesToMain=(...a)=>{applied++;return orig(...a);};
- const res=await f.runtime.mergeTaskWorktree(f.room,'task');
+ assert.equal((await f.runtime.mergeTaskWorktree(f.room,'task')).merged,false);
+ const res=await f.merge();
  assert.equal(res.merged,false);assert.equal(applied,0);assert.equal(readFileSync(join(f.root,'file.txt'),'utf8'),'base');
  f.store.updateTask('task',{status:'completed'});
- assert.equal((await f.runtime.mergeTaskWorktree(f.room,'task')).merged,true);assert.equal(applied,1);
+ assert.equal((await f.merge()).merged,true);assert.equal(applied,1);
 });
 test('repeated merges keep separate backups and rollback unwinds them in order',async t=>{
  const f=mergeFixture(t);makeTask(f.store,'task',{worktreePath:f.wt,status:'completed'});
  const target=join(f.root,'file.txt');const backups=join(f.root,'.agent-office','backups','merges','task');
  writeFileSync(target,'base');writeFileSync(join(f.wt,'file.txt'),'v1');
- assert.equal((await f.runtime.mergeTaskWorktree(f.room,'task')).merged,true);
+ assert.equal((await f.merge()).merged,true);
  f.setBase('v1');writeFileSync(join(f.wt,'file.txt'),'v2');
- assert.equal((await f.runtime.mergeTaskWorktree(f.room,'task')).merged,true);
+ assert.equal((await f.merge()).merged,true);
  assert.equal(readFileSync(target,'utf8'),'v2');
  assert.ok(existsSync(join(backups,'manifest.json')));assert.equal(readdirSync(join(backups,'history')).length,1);
  assert.equal((await f.runtime.rollbackTaskWorktree(f.room,'task')).rolledBack,true);assert.equal(readFileSync(target,'utf8'),'v1');
@@ -168,7 +172,7 @@ test('watchdog falls back to defaults for invalid interval env values',t=>{
  t.after(()=>keys.forEach((k,i)=>{if(saved[i]===undefined) delete process.env[k]; else process.env[k]=saved[i];}));
  const store={touchTaskHeartbeat(){},updateTask(){}};const gateway={broadcast(){}};
  process.env.AGENT_OFFICE_WATCHDOG_INTERVAL_MS='abc';process.env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS='NaN';
- let w=new WatchdogService(store,gateway);assert.equal(w.checkIntervalMs,15000);assert.equal(w.stallTimeoutMs,120000);
+ let w=new WatchdogService(store,gateway);assert.equal(w.checkIntervalMs,15000);assert.equal(w.stallTimeoutMs,600000);
  process.env.AGENT_OFFICE_WATCHDOG_INTERVAL_MS='0';process.env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS='2500';
  w=new WatchdogService(store,gateway);assert.equal(w.checkIntervalMs,15000);assert.equal(w.stallTimeoutMs,2500);
  assert.equal(parseWatchdogMs('Infinity',7000),7000);

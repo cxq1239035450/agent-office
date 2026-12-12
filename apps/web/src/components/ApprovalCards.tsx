@@ -1,19 +1,20 @@
 import type { ApprovalRequest } from "@agent-office/shared";
 
 interface Props {
+  preview: boolean;
   roomName: string;
   approvals: ApprovalRequest[];
-  preview: boolean;
+  /** 批注由父组件持有，切换抽屉页签导致本组件卸载时不会丢失已输入内容。 */
   notes: Record<string, string>;
   onNoteChange: (approvalId: string, note: string) => void;
   onResolve: (approvalId: string, decision: "approved" | "rejected") => void;
 }
 
-/** Pending human approvals for the selected room; preview mode shows a disabled sample card. */
-export function ApprovalList({
+/** 任务动态页顶部的待确认审批卡片；预览模式只展示一张禁用的示例卡。 */
+export function ApprovalCards({
+  preview,
   roomName,
   approvals,
-  preview,
   notes,
   onNoteChange,
   onResolve,

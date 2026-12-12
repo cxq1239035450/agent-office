@@ -2,7 +2,7 @@
   "name": "agent-office",
   "version": "0.1.0",
   "private": true,
-  "description": "Multi-workspace 2D pixel office for orchestrating Antigravity CLI and Codex CLI agents",
+  "description": "Multi-workspace agent office with built-in workflows and Codex, Antigravity, and Factory CLI execution engines",
   "packageManager": "pnpm@10.34.0",
   "engines": {
     "node": ">=22.6.0"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   RoomConfig,
   TaskLogRecallResult,
@@ -9,11 +9,13 @@ import { api, isAbortError, type FileEntry } from "../api/client";
 import { STATUS_LABELS } from "../game/buildingModel";
 import { useRoomEvents } from "../store/officeStore";
 import { Icon } from "./Icon";
+import { mergeBlockReason, ReviewBadge } from "./TaskReviewPanel";
 
 interface Props {
   room: RoomConfig;
-  /** Bumped by the parent after task-changing actions or a reconnect. */
-  refreshKey: number;
+  /** Live room tasks from the office snapshot, newest first. */
+  tasks: TaskRecord[];
+  onRefreshTasks: () => void;
   onRefreshRoom: () => Promise<void>;
   onRemoveRoom: (roomId: string) => Promise<void>;
   onOpenFilePreview: (filePath: string) => void;
@@ -44,15 +46,18 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   queued: "排队中",
   running: "执行中",
   waiting_approval: "待确认",
-  completed: "已完成",
+  completed: "执行完成",
   failed: "失败",
   stalled: "执行受阻",
   cancelled: "已停止",
 };
 
+const TASK_LIST_LIMIT = 25;
+
 export function FilesLogsTab({
   room,
-  refreshKey,
+  tasks: roomTasks,
+  onRefreshTasks,
   onRefreshRoom,
   onRemoveRoom,
   onOpenFilePreview,
@@ -69,7 +74,9 @@ export function FilesLogsTab({
     room.previewUrl ?? "",
   );
   const [files, setFiles] = useState<FileEntry[]>([]);
-  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const tasks = roomTasks
+    .filter((task) => task.roomId === room.id)
+    .slice(0, TASK_LIST_LIMIT);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [logSearch, setLogSearch] = useState("");
   const [recalledLog, setRecalledLog] = useState<TaskLogRecallResult | null>(
@@ -78,15 +85,8 @@ export function FilesLogsTab({
   const [loadingLog, setLoadingLog] = useState(false);
   const [error, setError] = useState("");
   const copyTimer = useRef<number | undefined>(undefined);
-  const tasksAbort = useRef<AbortController | null>(null);
 
-  useEffect(
-    () => () => {
-      window.clearTimeout(copyTimer.current);
-      tasksAbort.current?.abort();
-    },
-    [],
-  );
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   useEffect(() => {
     setSubPath("");
@@ -108,30 +108,6 @@ export function FilesLogsTab({
     return () => controller.abort();
   }, [room.id, subPath]);
 
-  const loadTasks = useCallback(() => {
-    tasksAbort.current?.abort();
-    const controller = new AbortController();
-    tasksAbort.current = controller;
-    api
-      .listTasks(room.id, 25, controller.signal)
-      .then((list) => {
-        if (!controller.signal.aborted) setTasks(list);
-      })
-      .catch(() => {
-        /* Ignore background refresh errors */
-      });
-  }, [room.id]);
-
-  // Status transitions (not every streamed bubble frame) are what change the task list.
-  const head = events[0];
-  const latestTransition = head
-    ? `${head.agentId}:${head.taskId ?? ""}:${head.status}`
-    : "";
-
-  useEffect(() => {
-    loadTasks();
-  }, [loadTasks, latestTransition, refreshKey]);
-
   const handleRecallLog = async (taskId: string, grep?: string) => {
     setSelectedTaskId(taskId);
     setLoadingLog(true);
@@ -149,8 +125,12 @@ export function FilesLogsTab({
   };
 
   const handleCleanupWorktree = async (taskId: string) => {
-    await api.cleanupWorktree(room.id, taskId);
-    loadTasks();
+    try {
+      await api.cleanupWorktree(room.id, taskId);
+      onRefreshTasks();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   function goUp() {
@@ -176,7 +156,7 @@ export function FilesLogsTab({
             <Icon name="terminal" size={16} />
             任务 ({tasks.length})
           </h3>
-          <button type="button" className="btn btn-sm" onClick={loadTasks}>
+          <button type="button" className="btn btn-sm" onClick={onRefreshTasks}>
             <Icon name="refresh" size={13} />
             刷新
           </button>
@@ -202,8 +182,10 @@ export function FilesLogsTab({
               </div>
 
               <div className="task-prompt-line" title={t.prompt}>
-                {t.prompt}
+                {t.reviewOf ? "独立复查 · 核对改动并提供验证依据" : t.reworkOf ? "返工 · 按复查意见修复" : t.prompt}
               </div>
+
+              <ReviewBadge task={t} onOpen={onOpenTaskDetail && (() => onOpenTaskDetail(t.id))} />
 
               {t.worktreeBranch && (
                 <div className="task-item-top" style={{ flexWrap: "wrap", gap: 6 }}>
@@ -226,10 +208,9 @@ export function FilesLogsTab({
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
-                          onClick={async () => {
-                            await onMergeWorktree(t.id);
-                            loadTasks();
-                          }}
+                          disabled={Boolean(mergeBlockReason(t))}
+                          title={mergeBlockReason(t)}
+                          onClick={() => void onMergeWorktree(t.id)}
                         >
                           合并到主目录
                         </button>
@@ -238,10 +219,7 @@ export function FilesLogsTab({
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={async () => {
-                            await onRollbackMerge(t.id);
-                            loadTasks();
-                          }}
+                          onClick={() => void onRollbackMerge(t.id)}
                         >
                           撤销合并
                         </button>
@@ -249,6 +227,7 @@ export function FilesLogsTab({
                       <button
                         type="button"
                         className="btn btn-sm"
+                        disabled={["reviewing", "reworking", "superseded"].includes(t.review?.status ?? "")}
                         onClick={() => handleCleanupWorktree(t.id)}
                       >
                         清理分支
@@ -258,7 +237,7 @@ export function FilesLogsTab({
                 </div>
               )}
 
-              {(t.summary || t.error) && (
+              {(t.error || (!t.reviewOf && t.summary)) && (
                 <div
                   className={`task-summary-snippet ${t.error ? "is-error" : ""}`}
                 >
@@ -355,7 +334,7 @@ export function FilesLogsTab({
                     : `显示隐藏项 (${files.filter((f) => isClutterEntry(f.name)).length})`}
                 </button>
               )}
-            {window.agentOfficeDesktop?.isDesktop && (
+            {typeof window !== "undefined" && window.agentOfficeDesktop?.isDesktop && (
               <button
                 type="button"
                 className="btn btn-sm"

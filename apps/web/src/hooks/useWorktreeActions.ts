@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { TaskRecord, WorktreeDiffResult } from "@agent-office/shared";
-import { api } from "../api/client";
+import type {
+  FileContentPreview,
+  RoomConfig,
+  TaskRecord,
+  WorktreeDiffResult,
+} from "@agent-office/shared";
+import { api, isAbortError } from "../api/client";
 import { useEventCallback } from "./useEventCallback";
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export interface FileModalState {
+  path: string;
+  preview: FileContentPreview | null;
+  loading: boolean;
+  error?: string;
+}
 
 export interface DiffModalState {
   taskId: string;
@@ -14,68 +24,108 @@ export interface DiffModalState {
 }
 
 interface Options {
-  roomId: string | undefined;
+  room: RoomConfig | null;
   tasks: TaskRecord[];
-  /** Called after any merge/rollback so task lists refetch. */
+  /** 合并 / 回滚会改变 mergedAt，合并失败也可能让复查结果过期。 */
   onTasksChanged: () => void;
-  /** Shows a receipt in the command dock. */
+  onError: (message: string) => void;
+  /** 把合并 / 回滚结果回显到当前沟通对象的指令栏输出区。 */
   onReport: (text: string) => void;
-  onError: (text: string) => void;
 }
 
-/** Isolated-worktree actions shared by the task panel, files tab, task detail and diff modal. */
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * 文件预览、隔离分支 Diff、合并与撤销合并的弹窗状态和动作。
+ * 抽屉、任务详情与指令栏共享同一份弹窗，保证同一时间只展示一个 Diff。
+ * Returned actions keep a stable identity so memoized panels do not re-render on every App render.
+ */
 export function useWorktreeActions({
-  roomId,
+  room,
   tasks,
   onTasksChanged,
-  onReport,
   onError,
+  onReport,
 }: Options) {
+  const [fileModal, setFileModal] = useState<FileModalState | null>(null);
   const [diffModal, setDiffModal] = useState<DiffModalState | null>(null);
+  const fileAbort = useRef<AbortController | null>(null);
   const diffAbort = useRef<AbortController | null>(null);
 
-  useEffect(() => () => diffAbort.current?.abort(), []);
+  useEffect(
+    () => () => {
+      fileAbort.current?.abort();
+      diffAbort.current?.abort();
+    },
+    [],
+  );
+
+  const openFilePreview = useEventCallback(async (filePath: string) => {
+    if (!room) return;
+    fileAbort.current?.abort();
+    const controller = new AbortController();
+    fileAbort.current = controller;
+    setFileModal({ path: filePath, preview: null, loading: true });
+    try {
+      const data = await api.readFileContent(room.id, filePath, controller.signal);
+      if (!controller.signal.aborted) {
+        setFileModal({ path: filePath, preview: data, loading: false });
+      }
+    } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
+      setFileModal({
+        path: filePath,
+        preview: null,
+        loading: false,
+        error: message(e),
+      });
+    }
+  });
 
   const inspectDiff = useEventCallback(async (taskId: string) => {
-    if (!roomId) return;
+    if (!room) return;
     diffAbort.current?.abort();
     const controller = new AbortController();
     diffAbort.current = controller;
     const merged = Boolean(tasks.find((t) => t.id === taskId)?.mergedAt);
     setDiffModal({ taskId, diff: null, loading: true, merged });
     try {
-      const diff = await api.getTaskWorktreeDiff(roomId, taskId, controller.signal);
+      const diff = await api.getTaskWorktreeDiff(room.id, taskId, controller.signal);
       if (!controller.signal.aborted) {
         setDiffModal({ taskId, diff, loading: false, merged });
       }
     } catch (e) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || isAbortError(e)) return;
       setDiffModal({ taskId, diff: null, loading: false, error: message(e) });
     }
   });
 
   const mergeWorktree = useEventCallback(async (taskId: string) => {
-    if (!roomId) return;
+    if (!room) return;
     try {
-      const res = await api.mergeTaskWorktree(roomId, taskId);
-      onTasksChanged();
+      const res = await api.mergeTaskWorktree(room.id, taskId);
       if (!res.merged && res.conflicts?.length) {
+        setDiffModal((prev) => prev?.taskId === taskId ? { ...prev, error: res.message } : prev);
         onError(res.message);
         return;
       }
-      setDiffModal((prev) =>
-        prev && prev.taskId === taskId ? { ...prev, merged: res.merged } : prev,
-      );
+      setDiffModal((prev) => prev?.taskId === taskId
+        ? { ...prev, merged: res.merged, error: res.merged ? undefined : res.message }
+        : prev);
       onReport(`${res.message}\n${res.appliedFiles.slice(0, 8).join("\n")}`);
     } catch (e) {
-      onError(`合并失败：${message(e)}`);
+      const error = `合并失败：${message(e)}`;
+      setDiffModal((prev) => prev?.taskId === taskId ? { ...prev, error } : prev);
+      onError(error);
+    } finally {
+      onTasksChanged();
     }
   });
 
   const rollbackMerge = useEventCallback(async (taskId: string) => {
-    if (!roomId) return;
+    if (!room) return;
     try {
-      const res = await api.rollbackTaskWorktree(roomId, taskId);
+      const res = await api.rollbackTaskWorktree(room.id, taskId);
       onTasksChanged();
       if (!res.rolledBack) {
         onError(res.message);
@@ -87,10 +137,24 @@ export function useWorktreeActions({
     }
   });
 
-  const closeDiff = useCallback(() => {
+  const closeFileModal = useCallback(() => {
+    fileAbort.current?.abort();
+    setFileModal(null);
+  }, []);
+
+  const closeDiffModal = useCallback(() => {
     diffAbort.current?.abort();
     setDiffModal(null);
   }, []);
 
-  return { diffModal, inspectDiff, mergeWorktree, rollbackMerge, closeDiff };
+  return {
+    fileModal,
+    diffModal,
+    closeFileModal,
+    closeDiffModal,
+    openFilePreview,
+    inspectDiff,
+    mergeWorktree,
+    rollbackMerge,
+  };
 }

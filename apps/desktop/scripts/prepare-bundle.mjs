@@ -1,7 +1,8 @@
 import { build } from 'esbuild';
 import { execSync } from 'node:child_process';
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildElectronMain } from './build-electron.mjs';
 
@@ -60,7 +61,7 @@ await Promise.all([
   }),
 ]);
 
-console.log('[4/4] Copying web static assets...');
+console.log('[4/4] Copying web assets...');
 cpSync(
   resolve(repoRoot, 'apps', 'web', 'dist'),
   resolve(bundleDir, 'web'),

@@ -52,9 +52,12 @@ export function toToolResult<T>(
   select: (data: T) => unknown = (data) => data,
 ): ToolResult {
   if (result.ok) return textResult(select(result.data) ?? null);
+  const data = result.data as { message?: unknown } | null | undefined;
+  // Surface the server's own message so callers need not parse the wrapped error text.
+  const message = typeof data?.message === 'string' ? data.message : undefined;
   return textResult(
     result.data !== undefined
-      ? { error: result.message, status: result.status, response: result.data }
+      ? { error: result.message, status: result.status, ...(message === undefined ? {} : { message }), response: result.data }
       : { error: result.message, status: result.status },
     true,
   );
@@ -79,8 +82,14 @@ function describeFetchError(
   return `Agent Office server unreachable at ${url}: ${message}${cause}`;
 }
 
-export function createApiClient(baseUrl: string): ApiClient {
+export function createApiClient(
+  baseUrl: string,
+  options: { sessionToken?: string } = {},
+): ApiClient {
   const root = baseUrl.replace(/\/+$/, '');
+  const authHeaders: Record<string, string> = options.sessionToken
+    ? { 'X-Agent-Office-Token': options.sessionToken }
+    : {};
 
   async function request<T>(
     method: HttpMethod,
@@ -96,8 +105,8 @@ export function createApiClient(baseUrl: string): ApiClient {
         method,
         headers:
           body === undefined
-            ? undefined
-            : { 'Content-Type': 'application/json' },
+            ? authHeaders
+            : { ...authHeaders, 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });

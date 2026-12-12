@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentProfile, RoomConfig, TaskRecord } from '@agent-office/shared';
 import type { OfficeGateway } from '../gateway/office.gateway';
 import type { StateStoreService } from '../store/state-store.service';
-import { isTerminalTaskStatus } from './task-status';
+import { isTerminalTaskStatus, TERMINAL_SETTLEMENT, type TaskSettlement } from './task-status';
 
 /**
  * Insertion-ordered set that evicts its oldest entries beyond `capacity`, so long-running servers
@@ -62,6 +62,9 @@ export class FanInBarrierCoordinator {
     private readonly gateway: OfficeGateway,
     private readonly stateStore: StateStoreService,
     private readonly dispatchLeadWake: LeadWakeDispatcher,
+    private readonly settlement: TaskSettlement = TERMINAL_SETTLEMENT,
+    /** Re-reads the room so a wake-up targets the current Lead/agents rather than a stale snapshot. */
+    private readonly resolveRoom: (room: RoomConfig) => RoomConfig = (room) => room,
   ) {}
 
   get pendingCount(): number {
@@ -106,21 +109,25 @@ export class FanInBarrierCoordinator {
     this.pending.clear();
   }
 
-  register(room: RoomConfig, parentTaskId: string): void {
+  register(snapshot: RoomConfig, parentTaskId: string): void {
+    const room = this.resolveRoom(snapshot);
     const siblings = this.stateStore.listChildTasks(room.id, parentTaskId);
     if (siblings.length === 0) return;
     if (siblings.every((s) => this.delivered.has(s.id))) return;
 
-    if (!this.pending.has(parentTaskId)) {
+    const existing = this.pending.get(parentTaskId);
+    if (existing) {
+      existing.room = room;
+    } else {
       this.pending.set(parentTaskId, {
         room,
         notifiedIds: new Set(
-          siblings.filter((s) => isTerminalTaskStatus(s.status)).map((s) => s.id),
+          siblings.filter((s) => this.settlement.settled(s)).map((s) => s.id),
         ),
       });
     }
 
-    const activeCount = siblings.filter((s) => !isTerminalTaskStatus(s.status)).length;
+    const activeCount = siblings.filter((s) => !this.settlement.settled(s)).length;
     const doneCount = siblings.length - activeCount;
     const lead = room.agents.find((a) => a.id === room.leadAgentId);
     if (activeCount > 0 && lead) {
@@ -173,6 +180,7 @@ export class FanInBarrierCoordinator {
         continue;
       }
 
+      entry.room = this.resolveRoom(entry.room);
       const siblings = this.stateStore.listChildTasks(entry.room.id, parentTaskId);
       if (siblings.length === 0) {
         this.pending.delete(parentTaskId);
@@ -180,11 +188,11 @@ export class FanInBarrierCoordinator {
       }
 
       const newlyDone = siblings.filter(
-        (s) => isTerminalTaskStatus(s.status) && !entry.notifiedIds.has(s.id),
+        (s) => this.settlement.settled(s) && !entry.notifiedIds.has(s.id),
       );
       for (const d of newlyDone) entry.notifiedIds.add(d.id);
 
-      const remaining = siblings.filter((s) => !isTerminalTaskStatus(s.status));
+      const remaining = siblings.filter((s) => !this.settlement.settled(s));
       const lead = entry.room.agents.find((a) => a.id === entry.room.leadAgentId);
 
       if (remaining.length > 0) {
@@ -205,7 +213,7 @@ export class FanInBarrierCoordinator {
         continue;
       }
 
-      // All N/N delegated children under parentTaskId have reached terminal status
+      // All N/N delegated children under parentTaskId have settled (terminal and reviewed)
       this.pending.delete(parentTaskId);
       if (siblings.every((s) => this.delivered.has(s.id)) || !lead) continue;
 
@@ -231,11 +239,14 @@ export class FanInBarrierCoordinator {
       bubbleText: `已收齐全部汇报 (${completedSiblings.length}/${completedSiblings.length})，已唤醒，正在汇总…`,
     });
 
-    const sections = completedSiblings.map((t, idx) =>
+    const sections = completedSiblings.map((t) => this.settlement.latest(t)).map((t, idx) =>
       [
         `### [${idx + 1}/${completedSiblings.length}] ${t.agentName} (${t.agentId})`,
         `- 任务 ID: ${t.id}`,
         `- 终态: ${t.status}`,
+        ...(t.review
+          ? ['- 独立验收：' + t.review.status + '；' + t.review.issues.join('；').slice(0, 1200)]
+          : []),
         ...(t.worktreeBranch ? [`- Git Worktree 分支: ${t.worktreeBranch}`] : []),
         ...(t.logPath ? [`- 溢写日志句柄 (Spill Log): ${t.logPath}`] : []),
         ...(t.error ? [`- 错误详情: ${t.error}`] : []),
@@ -249,7 +260,7 @@ export class FanInBarrierCoordinator {
       '',
       ...sections,
       '',
-      `所有委派专员均已执行完毕并通知到位。请结合以上全部专员的回执结果完成验收与最终汇总交付（如需查阅某位专员的完整原始输出，可按需调用 recall_task_log）。`,
+      '执行完成不代表验收通过。请分别汇报执行状态、复查结论和阻塞问题；未通过的改动不得称为已交付。需要原始输出可调用 recall_task_log。',
     ].join('\n');
 
     const resumeSessionId =

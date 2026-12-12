@@ -6,8 +6,10 @@ import type {
   DispatchTaskResponse,
   LessonEntry,
   RoomConfig,
+  StartWorkflowRequest,
   TaskLogRecallResult,
   TaskRecord,
+  WorkflowRun,
 } from '@agent-office/shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -39,7 +41,9 @@ const {
   agentId: SELF_AGENT_ID,
   taskId: CURRENT_TASK_ID,
 } = env;
-const api = createApiClient(env.serverUrl);
+const api = createApiClient(env.serverUrl, {
+  sessionToken: env.sessionToken,
+});
 const roomPath = `/api/rooms/${encodeURIComponent(ROOM_ID)}`;
 const agentPath = (agentId: string) =>
   `${roomPath}/agents/${encodeURIComponent(agentId)}`;
@@ -79,10 +83,16 @@ function leadOnly(message: string): ToolResult | undefined {
  * Workers may only write their own folder memory; the lead may curate any team member's memory.
  * Returns the effective agent ID or an error result.
  */
+function resolveSelfOr(agentId: string | undefined): string | ToolResult {
+  const target = agentId ?? SELF_AGENT_ID;
+  return target ?? textResult('No agent identity is configured for this session; pass agentId explicitly.', true);
+}
+
 function resolveWritableAgent(
   agentId: string | undefined,
 ): string | ToolResult {
-  const target = agentId ?? SELF_AGENT_ID;
+  const target = resolveSelfOr(agentId);
+  if (typeof target !== 'string') return target;
   if (target !== SELF_AGENT_ID && AGENT_ROLE !== 'lead') {
     return textResult(
       `Workers can only write their own memory (${SELF_AGENT_ID}); use scope 'shared' for team-wide facts.`,
@@ -113,7 +123,7 @@ server.tool(
 
 server.tool(
   'delegate_task',
-  'Non-blocking Super-Agent task delegation: assign a task with an explicit Mandate to an isolated worker agent (returns taskId immediately so multiple workers can run in parallel; after dispatching all workers, call wait_for_tasks to suspend without polling until all workers notify completion).',
+  'Assign a scoped task to an isolated worker. Dispatch independent tasks in parallel, then call wait_for_tasks with the returned ids, even for a single assignment. Worktree changes trigger independent review by a different model and at most one automatic rework and re-review. Do not duplicate QA, edit the main folder or merge changes yourself.',
   {
     agentId: id().describe('Target worker agent ID'),
     instruction: z
@@ -133,14 +143,12 @@ server.tool(
       .boolean()
       .optional()
       .describe(
-        'False (default) dispatches asynchronously and returns taskId immediately; true waits for completion and returns Inline Summary + Spill log handle (prefer false + wait_for_tasks for long work).',
+        'False (default) returns the task record with id immediately. True waits for CLI execution and returns the final task record with its summary and available review (prefer false + wait_for_tasks for long work). Execution completion alone is not acceptance.',
       ),
     isolateWorktree: z
       .boolean()
       .optional()
-      .describe(
-        'Allocate an isolated Git worktree for concurrent editing (default: true)',
-      ),
+      .describe('Keep true (default) for all changes so they can be reviewed in an isolated Git worktree.'),
     autoWakeLead: z
       .boolean()
       .optional()
@@ -195,9 +203,45 @@ server.tool(
   },
 );
 
+if (AGENT_ROLE === 'lead') {
+  const workflowPath = `${roomPath}/workflows`;
+  server.tool(
+    'start_workflow',
+    'Dispatch one durable assignment. Set requireApproval for a human decision before execution. Return the run ID for tracking, including independent review of changes. Do not dispatch duplicate work or QA. On an ambiguous connection failure, inspect workflow history before retrying.',
+    {
+      prompt: z.string().trim().min(1).max(TEXT_MAX),
+      workerId: id().describe('Target specialist from list_room_agents'),
+      requireApproval: z.boolean().default(true),
+    },
+    SAFE_ORCHESTRATOR_WRITE_TOOL,
+    async (assignment) => {
+      const body: StartWorkflowRequest = {
+        ...assignment,
+        parentTaskId: CURRENT_TASK_ID,
+      };
+      return toToolResult(
+        await api.request<WorkflowRun>('POST', workflowPath, body),
+      );
+    },
+  );
+  server.tool(
+    'check_workflow_status',
+    'Read the current or final state of a room workflow. A suspended approval is resolved by the user in the office.',
+    { runId: id() },
+    READ_ONLY_LOCAL_TOOL,
+    async ({ runId }) =>
+      toToolResult(
+        await api.request<WorkflowRun>(
+          'GET',
+          `${workflowPath}/${encodeURIComponent(runId)}`,
+        ),
+      ),
+  );
+}
+
 server.tool(
   'wait_for_tasks',
-  'Event-driven Fork-Join barrier: suspend the Lead Agent in a waiting state (zero polling, Watchdog paused) until ALL specified delegated worker tasks finish and notify back, then wake up with all workers Inline Summaries at once.',
+  'Wait without polling for all delegated tasks, including automatic review and rework. On timeout wait again only for pending ids. Inspect each task’s effectiveTaskId, status, summary and review (issues, checks, evidence). allCompleted means settled, not accepted: for changes require status=completed and review.status=passed for the effective version. Never interpret this as merged.',
   {
     taskIds: z
       .array(id())
@@ -236,7 +280,7 @@ server.tool(
 
 server.tool(
   'check_task_status',
-  'Check the status and Inline Summary of a specific delegated taskId, or list recent room tasks when taskId is omitted.',
+  'Inspect a task record, including status, summary and review when available, or list recent tasks. For a superseded version follow review.reworkTaskId. CLI completion alone does not establish that changes passed review. Use wait_for_tasks instead of polling.',
   {
     taskId: id()
       .optional()
@@ -350,13 +394,13 @@ server.tool(
       ),
   },
   READ_ONLY_LOCAL_TOOL,
-  async ({ agentId }) =>
-    toToolResult(
-      await api.request<AgentMemorySnapshot>(
-        'GET',
-        `${agentPath(agentId ?? SELF_AGENT_ID)}/memory`,
-      ),
-    ),
+  async ({ agentId }) => {
+    const target = resolveSelfOr(agentId);
+    if (typeof target !== 'string') return target;
+    return toToolResult(
+      await api.request<AgentMemorySnapshot>('GET', `${agentPath(target)}/memory`),
+    );
+  },
 );
 
 server.tool(
@@ -480,10 +524,12 @@ server.tool(
     if (keyword) qs.set('keyword', keyword);
     if (allAgents) qs.set('all', 'true');
     qs.set('limit', String(limit));
+    const target = resolveSelfOr(agentId);
+    if (typeof target !== 'string') return target;
     return toToolResult(
       await api.request<LessonEntry[]>(
         'GET',
-        `${agentPath(agentId ?? SELF_AGENT_ID)}/memory/lessons?${qs.toString()}`,
+        `${agentPath(target)}/memory/lessons?${qs.toString()}`,
       ),
     );
   },

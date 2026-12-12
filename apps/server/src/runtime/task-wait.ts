@@ -9,22 +9,31 @@ import type {
 import type { OfficeGateway } from '../gateway/office.gateway';
 import type { StateStoreService } from '../store/state-store.service';
 import type { FanInBarrierCoordinator } from './fan-in-barrier';
-import { isTerminalTaskStatus } from './task-status';
+import { isTerminalTaskStatus, TERMINAL_SETTLEMENT, type TaskSettlement } from './task-status';
 import type { WatchdogService } from './watchdog.service';
 
-function formatWaitResult(records: TaskRecord[], timedOut: boolean): WaitForTasksResult {
-  const tasks = records.map((t) => ({
-    id: t.id,
-    agentId: t.agentId,
-    agentName: t.agentName,
-    status: t.status,
-    summary: t.summary,
-    error: t.error,
-    worktreeBranch: t.worktreeBranch,
-    logPath: t.logPath,
-    completedAt: t.completedAt,
-  }));
-  const completedCount = tasks.filter((t) => isTerminalTaskStatus(t.status)).length;
+function formatWaitResult(
+  records: TaskRecord[],
+  timedOut: boolean,
+  settlement: TaskSettlement,
+): WaitForTasksResult {
+  const tasks = records.map((original) => {
+    const t = settlement.latest(original);
+    return {
+      id: original.id,
+      effectiveTaskId: t.id,
+      review: t.review,
+      agentId: t.agentId,
+      agentName: t.agentName,
+      status: t.status,
+      summary: t.summary,
+      error: t.error,
+      worktreeBranch: t.worktreeBranch,
+      logPath: t.logPath,
+      completedAt: t.completedAt,
+    };
+  });
+  const completedCount = records.filter((t) => settlement.settled(t)).length;
   return {
     allCompleted: completedCount === tasks.length,
     timedOut,
@@ -48,6 +57,7 @@ export class TaskWaitCoordinator {
     private readonly stateStore: StateStoreService,
     private readonly watchdog: WatchdogService,
     private readonly barriers: FanInBarrierCoordinator,
+    private readonly settlement: TaskSettlement = TERMINAL_SETTLEMENT,
   ) {}
 
   /** Releases every in-flight wait of a room; callers get the current (partial) result. */
@@ -99,7 +109,7 @@ export class TaskWaitCoordinator {
         .map((t) => t.id);
     }
 
-    if (targetIds.length === 0) return formatWaitResult([], false);
+    if (targetIds.length === 0) return formatWaitResult([], false, this.settlement);
 
     const readTargets = (): { targets: TaskRecord[]; waiter?: TaskRecord } => {
       const records = this.stateStore.getTasksByIds(
@@ -116,7 +126,7 @@ export class TaskWaitCoordinator {
 
     const initial = readTargets();
     const seenTerminal = new Set<string>(
-      initial.targets.filter((t) => isTerminalTaskStatus(t.status)).map((t) => t.id),
+      initial.targets.filter((t) => this.settlement.settled(t)).map((t) => t.id),
     );
 
     if (seenTerminal.size >= targetIds.length) {
@@ -133,7 +143,7 @@ export class TaskWaitCoordinator {
           bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，继续汇总…`,
         });
       }
-      return formatWaitResult(initial.targets, false);
+      return formatWaitResult(initial.targets, false, this.settlement);
     }
 
     const safeTimeoutMs = Number.isFinite(params.timeoutMs)
@@ -189,7 +199,7 @@ export class TaskWaitCoordinator {
           }
 
           const newlyDone = current.targets.filter(
-            (t) => isTerminalTaskStatus(t.status) && !seenTerminal.has(t.id),
+            (t) => this.settlement.settled(t) && !seenTerminal.has(t.id),
           );
           if (newlyDone.length === 0) return;
 
@@ -235,7 +245,7 @@ export class TaskWaitCoordinator {
 
       const finalRecords = readTargets().targets;
       const completedIds = finalRecords
-        .filter((t) => isTerminalTaskStatus(t.status))
+        .filter((t) => this.settlement.settled(t))
         .map((t) => t.id);
 
       if (!timedOut && completedIds.length === targetIds.length) {
@@ -254,7 +264,7 @@ export class TaskWaitCoordinator {
         }
       }
 
-      return formatWaitResult(finalRecords, timedOut);
+      return formatWaitResult(finalRecords, timedOut, this.settlement);
     } finally {
       this.activeWaits.delete(waitKey);
       unsubscribe?.();

@@ -11,7 +11,7 @@ import type {
  * The `satisfies` + exhaustiveness checks below fail compilation if a union member is added there
  * without updating the list here.
  */
-export const CLI_PROVIDERS = ['antigravity', 'codex'] as const satisfies readonly CliProvider[];
+export const CLI_PROVIDERS = ['antigravity', 'codex', 'factory'] as const satisfies readonly CliProvider[];
 export const ROOM_THEMES = ['modern', 'retro', 'studio'] as const satisfies readonly RoomConfig['theme'][];
 export const TASK_ROUTE_MODES = ['router', 'pass_through', 'delegated'] as const satisfies readonly TaskRouteMode[];
 export const MCP_TRANSPORTS = ['stdio', 'http', 'sse'] as const satisfies readonly McpServerConfig['transport'][];

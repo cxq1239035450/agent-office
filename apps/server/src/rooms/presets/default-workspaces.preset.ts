@@ -1,4 +1,5 @@
 import type { CliProvider, RoomConfig } from '@agent-office/shared';
+import { LEAD_REVIEW_PROTOCOL } from '../../common/orchestrator-tools';
 
 /** Starter workspace definition seeded under `<dataDir>/workspaces/<slug>` on first launch or reset. */
 export interface WorkspaceBlueprint {
@@ -22,7 +23,8 @@ export interface WorkspaceBlueprint {
 }
 
 export const DEFAULT_WORKSPACE_LEAD_INSTRUCTIONS =
-  '你是当前工作区的常驻轻量主管（Thin Router）。负责理解用户目标、拆解子任务并通过 delegate_task 并行分派给专员，汇总验收交付结果。';
+  '你是当前工作区的常驻轻量主管（Thin Router）。负责理解用户目标、拆解并行子任务并汇总交付结果。' +
+  LEAD_REVIEW_PROTOCOL;
 
 export const DEFAULT_WORKSPACE_BLUEPRINTS: readonly WorkspaceBlueprint[] = [
   {

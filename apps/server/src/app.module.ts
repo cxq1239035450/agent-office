@@ -5,12 +5,15 @@ import { Module } from '@nestjs/common';
 import { OfficeGateway } from './gateway/office.gateway';
 import { MemoryService } from './memory/memory.service';
 import { RoomsController } from './rooms/rooms.controller';
+import { RoomRecoveryController } from './rooms/room-recovery.controller';
 import { RoomsService } from './rooms/rooms.service';
 import { RuntimeService } from './runtime/runtime.service';
 import { WatchdogService } from './runtime/watchdog.service';
 import { WorktreeService } from './runtime/worktree.service';
 import { StateStoreService } from './store/state-store.service';
 import { ConfigSyncService } from './sync/config-sync.service';
+import { WorkflowService } from './workflows/workflow.service';
+import { WorkflowsController } from './workflows/workflows.controller';
 
 /**
  * Root NestJS dependency injection module wiring:
@@ -20,7 +23,7 @@ import { ConfigSyncService } from './sync/config-sync.service';
  * - Isolated Git worktrees, process watchdog, and dual-CLI runtime (`RuntimeService`)
  */
 @Module({
-  controllers: [RoomsController, SnapshotController],
+  controllers: [RoomsController, RoomRecoveryController, SnapshotController, WorkflowsController],
   providers: [
     StateStoreService,
     SnapshotService,
@@ -31,6 +34,7 @@ import { ConfigSyncService } from './sync/config-sync.service';
     WatchdogService,
     RoomsService,
     RuntimeService,
+    WorkflowService,
     ApprovalService,
   ],
 })

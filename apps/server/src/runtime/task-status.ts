@@ -13,3 +13,18 @@ export const ACTIVE_TASK_STATUSES: ReadonlySet<TaskRecord['status']> = new Set<
 export function isTerminalTaskStatus(status: TaskRecord['status']): boolean {
   return TERMINAL_TASK_STATUSES.has(status);
 }
+
+/**
+ * Decides when a task's result may be delivered to a Lead. With independent review a task can be
+ * terminal while its verdict (or a rework replacement) is still pending, so delivery follows the
+ * latest attempt rather than the original record.
+ */
+export interface TaskSettlement {
+  latest(task: TaskRecord): TaskRecord;
+  settled(task: TaskRecord): boolean;
+}
+
+export const TERMINAL_SETTLEMENT: TaskSettlement = {
+  latest: (task) => task,
+  settled: (task) => isTerminalTaskStatus(task.status),
+};

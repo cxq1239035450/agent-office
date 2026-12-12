@@ -84,13 +84,51 @@ function reuseAgentStates(
  * active room/member selection, per-agent live runtime statuses, and recent WebSocket events.
  */
 export const useOfficeStore = create<OfficeStore>((set) => ({
-  applySnapshot: (snapshot) => set(state => ({
-    rooms: reuseRooms(state.rooms, snapshot.rooms),
-    agentStates: reuseAgentStates(state.agentStates, snapshot.agentStates),
-    selectedRoomId: snapshot.rooms.some(r => r.id === state.selectedRoomId) ? state.selectedRoomId : snapshot.rooms[0]?.id ?? null,
-    selectedAgentId: snapshot.rooms.some(r => r.id === state.selectedRoomId && r.agents.some(a => a.id === state.selectedAgentId)) ? state.selectedAgentId : null,
-  })),
-  rooms: [],
+  applySnapshot: (snapshot) =>
+    set((state) => {
+      // A snapshot taken before a live WS frame must not regress an in-flight seat's status.
+      const mergedAgentStates: Record<string, AgentRuntimeState> = {};
+      for (const [key, nextState] of Object.entries(snapshot.agentStates)) {
+        const prev = state.agentStates[key];
+        const nextIsActive =
+          nextState.status !== 'idle' && nextState.status !== 'error';
+        const prevSameActiveTask =
+          Boolean(prev) &&
+          prev.status !== 'idle' &&
+          prev.status !== 'error' &&
+          (!nextState.taskId || !prev.taskId || prev.taskId === nextState.taskId);
+
+        if (nextIsActive && prevSameActiveTask && prev) {
+          mergedAgentStates[key] = {
+            ...nextState,
+            status:
+              nextState.status === 'waiting_approval'
+                ? 'waiting_approval'
+                : prev.status,
+            bubbleText: nextState.bubbleText ?? prev.bubbleText,
+          };
+        } else {
+          mergedAgentStates[key] = nextState;
+        }
+      }
+
+      return {
+        rooms: reuseRooms(state.rooms, snapshot.rooms),
+        agentStates: reuseAgentStates(state.agentStates, mergedAgentStates),
+        selectedRoomId: snapshot.rooms.some(
+          (r) => r.id === state.selectedRoomId,
+        )
+          ? state.selectedRoomId
+          : (snapshot.rooms[0]?.id ?? null),
+        selectedAgentId: snapshot.rooms.some(
+          (r) =>
+            r.id === state.selectedRoomId &&
+            r.agents.some((a) => a.id === state.selectedAgentId),
+        )
+          ? state.selectedAgentId
+          : null,
+      };
+    }),  rooms: [],
   selectedRoomId: null,
   selectedAgentId: null,
   agentStates: {},

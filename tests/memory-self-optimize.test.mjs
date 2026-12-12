@@ -1,3 +1,4 @@
+import './fixtures/local-only.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -71,6 +72,10 @@ test('Folder Long-Term Memory, In-Flow Self-Optimization, Approval Feedback & Wo
       },
       async runTask(req) {
         capturedRequests.push(req);
+        if (req.readOnlyReview) return {
+          success: true,
+          output: '<office-review>{"verdict":"passed","issues":[],"evidence":["page.tsx and seo-schema.json verified"]}</office-review>',
+        };
         if (req.workingDir !== repoDir) {
           writeFileSync(
             join(req.workingDir, 'page.tsx'),
@@ -108,7 +113,12 @@ test('Folder Long-Term Memory, In-Flow Self-Optimization, Approval Feedback & Wo
     });
 
     // Verify pre-flight memory context was injected
-    assert.equal(capturedRequests.length, 1);
+    const acceptance = await runtime.waitForTasks(studio, { taskIds: [finishedTask.id], timeoutMs: 15000 });
+    assert.equal(acceptance.tasks[0].review?.status, 'passed', JSON.stringify(acceptance.tasks[0].review));
+    assert.equal(capturedRequests.length, 2);
+    assert.equal(capturedRequests[1].agent.id, 'qa-inspector');
+    assert.equal(capturedRequests[1].workingDir, capturedRequests[0].workingDir);
+    assert.equal(stateStore.getAgentSession(studio.id, 'qa-inspector'), undefined);
     assert.match(capturedRequests[0].memoryContext ?? '', /http:\/\/127\.0\.0\.1:3002\/zh/);
     assert.match(capturedRequests[0].memoryContext ?? '', /perf-eng/);
 

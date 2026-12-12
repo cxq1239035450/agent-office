@@ -12,12 +12,40 @@ export type TaskStatus =
 
 export type TaskRouteMode = 'router' | 'pass_through' | 'delegated';
 
+/** Deterministic checks are kept separate from the reviewer's reported evidence. */
+export interface QualityCheck {
+  name: string;
+  status: 'passed' | 'failed' | 'skipped';
+  evidence: string;
+}
+
+/** A verdict applies only to the recorded version, never to an entire CLI session. */
+export interface TaskReview {
+  status: 'pending' | 'reviewing' | 'passed' | 'changes_requested' | 'blocked' | 'stale' | 'reworking' | 'superseded';
+  round: number;
+  reviewerId?: string;
+  reviewerName?: string;
+  reviewerModel?: string;
+  reviewTaskId?: string;
+  reworkTaskId?: string;
+  fingerprint?: string;
+  issues: string[];
+  evidence: string[];
+  checks: QualityCheck[];
+  updatedAt: string;
+}
+
 export interface TaskRecord {
   id: string;
   roomId: string;
   agentId: string;
   agentName: string;
   provider: CliProvider;
+  /** Model selected at dispatch, not the member's editable current profile. */
+  model?: string;
+  reviewOf?: string;
+  reworkOf?: string;
+  review?: TaskReview;
   routeMode: TaskRouteMode;
   parentTaskId?: string;
   /** Immutable authorization / scope boundary bound to this task */
@@ -129,9 +157,12 @@ export interface WaitForTasksResult {
       Partial<
         Pick<
           TaskRecord,
-          'summary' | 'error' | 'worktreeBranch' | 'logPath' | 'completedAt'
+          'summary' | 'error' | 'worktreeBranch' | 'logPath' | 'completedAt' | 'review'
         >
-      >
+      > & {
+        /** ID of the latest attempt (a rework replacement) whose result is reported here. */
+        effectiveTaskId?: string;
+      }
   >;
 }
 
@@ -142,6 +173,8 @@ export interface DispatchTaskResponse {
 }
 
 export interface RunTaskRequest {
+  /** Set internally only for version-bound, fresh-session review tasks. */
+  readOnlyReview?: boolean;
   taskId?: string;
   room: RoomConfig;
   agent: AgentProfile;
@@ -182,6 +215,7 @@ export interface ProviderModelOption {
 
 export interface ProviderAvailability {
   available: boolean;
+  reason?: string;
   version?: string;
   defaultModel?: string;
   models?: ProviderModelOption[];

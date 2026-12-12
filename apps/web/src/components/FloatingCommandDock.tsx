@@ -1,4 +1,4 @@
-import { useRef, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { useRef, type FormEvent } from "react";
 import type {
   AgentProfile,
   QuickPromptPreset,
@@ -6,62 +6,10 @@ import type {
   TaskRecord,
 } from "@agent-office/shared";
 import type { HealthResponse } from "../api/client";
-import { useDraftStore } from "../store/draftStore";
+import { ENGINE_LABELS } from "../engines";
+import { setDraftPrompt, useDraftStore } from "../store/draftStore";
 import { useAgentRuntime } from "../store/officeStore";
 import { Icon } from "./Icon";
-
-const LEAD_DEFAULT_PROMPTS: QuickPromptPreset[] = [
-  {
-    id: "def-audit",
-    label: "🚀 拆解需求并行派单",
-    target: "lead",
-    prompt:
-      "请先结合项目现状拆解可并行的子任务，通过 delegate_task 分配给对应专员执行，并在完成后汇总验收结论与关键架构认知。",
-  },
-  {
-    id: "def-distill",
-    label: "🧠 沉淀团队长期记忆",
-    target: "lead",
-    prompt:
-      "请梳理当前工作区的核心目录架构、关键脚本命令与注意事项，通过 record_memory 更新到 shared.md 公共记忆，并优化一条你的 playbook.md 派单准则。",
-  },
-];
-
-const WORKER_DEFAULT_PROMPTS: QuickPromptPreset[] = [
-  {
-    id: "def-worker-audit",
-    label: "🔍 模块现状审查与建议",
-    target: "worker",
-    prompt:
-      "请结合你挂载的 Skills 与长期记忆，检查本项目中与你职责相关的核心实现，列出优先级改进建议。",
-  },
-  {
-    id: "def-worker-mem",
-    label: "🧠 总结经验写入个人记忆",
-    target: "worker",
-    prompt:
-      "请将你在本项目中探明的关键路径、验证步骤与避坑要点通过 record_memory / evolve_playbook 写入你的专属长期记忆文件夹。",
-  },
-];
-
-/** Quick prompt chips offered to the current dock target. */
-function quickPromptsFor(
-  room: RoomConfig | null,
-  dockAgent: AgentProfile | undefined,
-): QuickPromptPreset[] {
-  const source = room?.quickPrompts?.length
-    ? room.quickPrompts
-    : dockAgent?.roleType === "lead"
-      ? LEAD_DEFAULT_PROMPTS
-      : WORKER_DEFAULT_PROMPTS;
-  return source.filter(
-    (item) =>
-      !item.target ||
-      item.target === "all" ||
-      item.target === dockAgent?.id ||
-      item.target === dockAgent?.roleType,
-  );
-}
 
 function ActiveWorkerPill({
   roomId,
@@ -94,58 +42,67 @@ function ActiveWorkerPill({
   );
 }
 
-interface Props {
+interface FloatingCommandDockProps {
   preview: boolean;
   isBuildingBroadcast: boolean;
-  roomCount: number;
-  room: RoomConfig | null;
+  visibleRoomsCount: number;
+  selectedRoom: RoomConfig | null;
   dockAgent: AgentProfile | undefined;
   isPassThrough: boolean;
   /** A dispatch request for the current target is in flight. */
   dispatching: boolean;
-  output: string | undefined;
-  showOutput: boolean;
-  setShowOutput: Dispatch<SetStateAction<boolean>>;
+  activeWorkerTasks: TaskRecord[];
   connection: string;
   health: HealthResponse | null;
   healthFailed: boolean;
-  activeWorkerTasks: TaskRecord[];
+  output: string | undefined;
+  showOutput: boolean;
+  onToggleOutput: (next?: boolean) => void;
+  availableQuickPrompts: QuickPromptPreset[];
+  onSubmitPrompt: (text: string) => Promise<void> | void;
+  onSaveQuickPrompt: (text: string) => Promise<void> | void;
+  onResetDockSession: () => void;
+  onOpenAgentConfig: (agentId: string) => void;
   onOpenTaskDetail: (taskId: string) => void;
-  onOpenWorkbench: (agentId: string) => void;
-  onResetSession: () => void;
-  onSaveQuickPrompt: () => void;
-  onStop: (taskId: string | undefined) => void;
-  onSubmit: (e: FormEvent) => void;
+  onOpenFeedback: () => void;
+  onOpenWorkflows: () => void;
+  onStopAgent: (taskId: string | undefined) => void;
 }
 
-/** Floating composer, dispatch receipt and live worker strip at the bottom of the stage. */
-export function CommandDock({
+/**
+ * Floating composer, dispatch receipt and live worker strip at the bottom of the stage.
+ * The unsent prompt lives in the draft store and live seat status is read per seat here, so
+ * typing and streamed agent frames re-render only the dock, never the App shell.
+ */
+export function FloatingCommandDock({
   preview,
   isBuildingBroadcast,
-  roomCount,
-  room,
+  visibleRoomsCount,
+  selectedRoom,
   dockAgent,
   isPassThrough,
   dispatching,
-  output,
-  showOutput,
-  setShowOutput,
+  activeWorkerTasks,
   connection,
   health,
   healthFailed,
-  activeWorkerTasks,
-  onOpenTaskDetail,
-  onOpenWorkbench,
-  onResetSession,
+  output,
+  showOutput,
+  onToggleOutput,
+  availableQuickPrompts,
+  onSubmitPrompt,
   onSaveQuickPrompt,
-  onStop,
-  onSubmit,
-}: Props) {
+  onResetDockSession,
+  onOpenAgentConfig,
+  onOpenTaskDetail,
+  onOpenFeedback,
+  onOpenWorkflows,
+  onStopAgent,
+}: FloatingCommandDockProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const prompt = useDraftStore((state) => state.prompt);
-  const onPromptChange = useDraftStore((state) => state.setPrompt);
   const dockRuntime = useAgentRuntime(
-    isBuildingBroadcast ? undefined : room?.id,
+    isBuildingBroadcast ? undefined : selectedRoom?.id,
     dockAgent?.id,
   );
   const running =
@@ -157,8 +114,17 @@ export function CommandDock({
         dockRuntime.status !== "idle" &&
         dockRuntime.status !== "error",
     );
-  const availableQuickPrompts = quickPromptsFor(room, dockAgent);
-  const hasTarget = isBuildingBroadcast ? roomCount > 0 : Boolean(dockAgent);
+  const hasTarget = isBuildingBroadcast
+    ? visibleRoomsCount > 0
+    : Boolean(selectedRoom && dockAgent);
+  const trimmed = prompt.trim();
+
+  function handleFormSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (preview || !trimmed || !hasTarget) return;
+    setDraftPrompt("");
+    void onSubmitPrompt(trimmed);
+  }
 
   return (
     <section className="floating-dock-wrap" aria-label="指令对话栏">
@@ -174,7 +140,7 @@ export function CommandDock({
               type="button"
               className="btn-icon"
               aria-label="关闭回执"
-              onClick={() => setShowOutput(false)}
+              onClick={() => onToggleOutput(false)}
             >
               <Icon name="close" size={14} />
             </button>
@@ -198,7 +164,7 @@ export function CommandDock({
           {activeWorkerTasks.map((wt) => (
             <ActiveWorkerPill
               key={wt.id}
-              roomId={room?.id}
+              roomId={selectedRoom?.id}
               task={wt}
               onOpenTaskDetail={onOpenTaskDetail}
             />
@@ -218,16 +184,21 @@ export function CommandDock({
           (healthFailed ||
             (health && !health.providers[dockAgent.provider]?.available)) && (
             <span className="dock-warn-pill" role="status">
-              {dockAgent.provider === "antigravity" ? "Antigravity" : "Codex"}{" "}
+              {ENGINE_LABELS[dockAgent.provider]}{" "}
               {healthFailed ? "离线" : "未就绪"}
             </span>
           )}
-        {!preview && !isBuildingBroadcast && room && dockAgent && (
+        {!preview && !isBuildingBroadcast && selectedRoom && dockAgent && (
           <>
+            {dockAgent.id === selectedRoom.leadAgentId && (
+              <button type="button" className="dock-subtle-btn" onClick={onOpenWorkflows}>
+                <Icon name="branch" size={12} /> 工作流
+              </button>
+            )}
             <button
               type="button"
               className="dock-subtle-btn"
-              onClick={() => onOpenWorkbench(dockAgent.id)}
+              onClick={() => onOpenAgentConfig(dockAgent.id)}
               title={`打开 ${dockAgent.name} 的配置、Skills 与长期记忆（双击画布人物同样可打开）`}
             >
               {dockAgent.name} · 配置与记忆
@@ -235,7 +206,15 @@ export function CommandDock({
             <button
               type="button"
               className="dock-subtle-btn"
-              onClick={onResetSession}
+              onClick={onOpenFeedback}
+              title={`在右侧面板阅读 ${dockAgent.name} 的最新反馈与历史对话`}
+            >
+              查看反馈
+            </button>
+            <button
+              type="button"
+              className="dock-subtle-btn"
+              onClick={onResetDockSession}
               title="清空短期 CLI 会话加速响应，保留文件夹长期记忆"
             >
               轻装新会话
@@ -248,16 +227,16 @@ export function CommandDock({
             className="dock-link-btn"
             aria-expanded={showOutput}
             aria-controls="studio-output"
-            onClick={() => setShowOutput((value) => !value)}
+            onClick={() => onToggleOutput()}
           >
             {showOutput ? "收起回执" : "派发回执"}
           </button>
         )}
-        {running && !preview && !isBuildingBroadcast && room && (
+        {running && !preview && !isBuildingBroadcast && selectedRoom && (
           <button
             type="button"
             className="dock-stop-btn"
-            onClick={() => onStop(dockRuntime?.taskId)}
+            onClick={() => onStopAgent(dockRuntime?.taskId)}
           >
             停止
           </button>
@@ -267,7 +246,7 @@ export function CommandDock({
       {!preview &&
         !isBuildingBroadcast &&
         !showOutput &&
-        room &&
+        selectedRoom &&
         dockAgent &&
         availableQuickPrompts.length > 0 && (
           <div className="dock-quick-chips" aria-label="快捷指令模板">
@@ -277,7 +256,7 @@ export function CommandDock({
                 type="button"
                 className="quick-chip-btn"
                 onClick={() => {
-                  onPromptChange(qp.prompt);
+                  setDraftPrompt(qp.prompt);
                   composerRef.current?.focus();
                 }}
                 title={qp.prompt}
@@ -285,12 +264,12 @@ export function CommandDock({
                 {qp.label}
               </button>
             ))}
-            {prompt.trim().length >= 6 &&
-              !availableQuickPrompts.some((q) => q.prompt === prompt.trim()) && (
+            {trimmed.length >= 6 &&
+              !availableQuickPrompts.some((q) => q.prompt === trimmed) && (
                 <button
                   type="button"
                   className="quick-chip-btn is-save"
-                  onClick={onSaveQuickPrompt}
+                  onClick={() => void onSaveQuickPrompt(trimmed)}
                   title="将当前输入框文字保存为此工作区的快捷按钮"
                 >
                   + 存为快捷
@@ -300,17 +279,17 @@ export function CommandDock({
         )}
 
       <div className="floating-dock">
-        <form className="studio-composer" onSubmit={onSubmit}>
+        <form className="studio-composer" onSubmit={handleFormSubmit}>
           <textarea
             ref={composerRef}
             rows={1}
             placeholder={
               preview
                 ? isBuildingBroadcast
-                  ? `预览模式 · 向大楼全部 ${roomCount} 位主管广播任务目标…`
+                  ? `预览模式 · 向大楼全部 ${visibleRoomsCount} 位主管广播任务目标…`
                   : `预览模式 · 当前选中 ${dockAgent?.name ?? "主管"}（点击工位人物可切换）…`
                 : isBuildingBroadcast
-                  ? `向大楼全部 ${roomCount} 位楼层主管同步发送任务目标（Enter 群发）…`
+                  ? `向大楼全部 ${visibleRoomsCount} 位楼层主管同步发送任务目标（Enter 群发）…`
                   : isPassThrough
                     ? `向 ${dockAgent?.name}（${dockAgent?.title ?? "专员"}）直接发送指令（点击工位人物切换对象）…`
                     : `向 ${dockAgent?.name ?? "主管"}（主管）描述目标，自动拆解并协调团队执行（点击工位人物切换对象）…`
@@ -323,11 +302,11 @@ export function CommandDock({
                   : "给主管的任务"
             }
             value={prompt}
-            onChange={(e) => onPromptChange(e.target.value)}
+            onChange={(e) => setDraftPrompt(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                if (prompt.trim() && !preview && hasTarget && !running) {
+                if (trimmed && !preview && hasTarget && !running) {
                   e.currentTarget.form?.requestSubmit();
                 }
               }
@@ -337,10 +316,14 @@ export function CommandDock({
           <button
             type="submit"
             className="dock-send-btn"
-            disabled={preview || !prompt.trim() || running || !hasTarget}
+            disabled={preview || !trimmed || running || !hasTarget}
           >
             <span>
-              {isBuildingBroadcast ? "群发主管" : isPassThrough ? "发送" : "派发"}
+              {isBuildingBroadcast
+                ? "群发主管"
+                : isPassThrough
+                  ? "发送"
+                  : "派发"}
             </span>
           </button>
         </form>

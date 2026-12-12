@@ -78,10 +78,10 @@ type DevBackendState = 'agent-office' | 'foreign' | 'down';
 /**
  * Port 3001 may be occupied by an unrelated local app, so a 2xx alone is not trusted:
  * the Agent Office health route answers `{ ok: true, providers: {...} }`.
- * Provider probing spawns CLIs, hence the generous timeout.
+ * `fast=1` returns cached provider state instead of launching model CLIs.
  */
 async function probeDevBackend(): Promise<DevBackendState> {
-  const res = await fetchWithTimeout(`${DEV_BACKEND_URL}/api/health`, 6000);
+  const res = await fetchWithTimeout(`${DEV_BACKEND_URL}/api/health?fast=1`, 6000);
   if (!res) return 'down';
   try {
     const body = (await res.json()) as { ok?: unknown; providers?: unknown };
@@ -305,6 +305,7 @@ function stopEmbeddedServer(): Promise<void> {
 }
 
 function isTrustedSender(event: IpcMainInvokeEvent): boolean {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return false;
   const frameUrl = event.senderFrame?.url;
   if (!frameUrl || !allowedAppOrigin) return false;
   try {

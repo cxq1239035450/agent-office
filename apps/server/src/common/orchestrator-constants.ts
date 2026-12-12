@@ -4,21 +4,11 @@ import { resolve } from 'node:path';
 export const ORCHESTRATOR_SERVER_NAME = 'agent-office-orchestrator';
 
 /**
- * Orchestrator MCP tools that CLIs may call without an interactive approval prompt.
- * Shared by `.codex/config.toml` sync and the per-run `codex exec -c` overrides so both stay identical.
+ * Orchestrator MCP tools that CLIs may call without an interactive approval prompt are defined
+ * once in `orchestrator-tools.ts`; they are shared by `.codex/config.toml` sync and the per-run
+ * `codex exec -c` overrides so both stay identical.
  */
-export const ORCHESTRATOR_AUTO_APPROVED_TOOLS = [
-  'list_room_agents',
-  'delegate_task',
-  'wait_for_tasks',
-  'check_task_status',
-  'recall_task_log',
-  'ask_user',
-  'read_memory',
-  'record_memory',
-  'evolve_playbook',
-  'recall_lessons',
-] as const;
+export { ORCHESTRATOR_AUTO_APPROVED_TOOLS } from './orchestrator-tools';
 
 /**
  * Entry script of `@agent-office/orchestrator-mcp`. The desktop bundle sets

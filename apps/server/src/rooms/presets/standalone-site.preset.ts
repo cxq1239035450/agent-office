@@ -1,4 +1,5 @@
 import type { AgentProfile, QuickPromptPreset, SkillAssignment } from '@agent-office/shared';
+import { LEAD_REVIEW_PROTOCOL } from '../../common/orchestrator-tools';
 
 /**
  * Built-in "Standalone Website Growth & Optimization Studio" preset: six specialised roles, quick
@@ -68,7 +69,11 @@ export function buildStandaloneSiteAgents(
       roleType: 'lead',
       provider: 'codex',
       model: 'gpt-6.2-astra',
-      instructions: `你是独立站增长与优化室的常驻轻量主管（Thin Router），管理本地工程与在线预览 ${previewUrl}。收到需求后先结合公共记忆 shared.md 拆解可并行子任务，通过 delegate_task 分派给 SEO、视觉转化、全栈性能、多语文案或线上巡检专员，明确设定 mandate（修改范围与验收标准），验收后将关键认知通过 record_memory / evolve_playbook 沉淀到文件夹长期记忆。`,
+      instructions:
+        `你是独立站增长与优化室的常驻轻量主管（Thin Router），管理本地工程与在线预览 ${previewUrl}。` +
+        '先结合公共记忆 shared.md 拆解任务，为 SEO、视觉转化、全栈性能、多语文案或线上巡检专员明确 mandate。' +
+        LEAD_REVIEW_PROTOCOL +
+        '翻译任务需核查语义、术语、链接和占位符。验收后通过 record_memory / evolve_playbook 将结论存入长期记忆。',
       skills: discoveredSkills.map((s) => s.id),
       mcpServers: [],
       avatar: { sprite: 'lead', deskIndex: 0, accentColor: '#4644ce' },

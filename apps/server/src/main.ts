@@ -1,14 +1,18 @@
 import 'reflect-metadata';
 import { existsSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { warmCliBinaryCache } from './common/fs-safety';
-import { isAllowedLocalOrigin } from './gateway/origin-policy';
 import { RoomsService } from './rooms/rooms.service';
-import { ConfigSyncService } from './sync/config-sync.service';
+import {
+  getServerSessionToken,
+  isLoopbackHost,
+  isLoopbackOrigin,
+} from './common/local-auth';
 import { AppModule } from './app.module';
 
 /** Upper bound for `app.close()` before the process exits anyway (e.g. a hung CLI child). */
@@ -16,28 +20,59 @@ const SHUTDOWN_FORCE_EXIT_MS = 8000;
 
 async function bootstrap() {
   const cliWarmup = warmCliBinaryCache();
+  const sessionToken = getServerSessionToken();
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  // CORS alone only hides responses; foreign origins are refused before any handler runs so
-  // cross-site "simple" requests cannot trigger local side effects.
-  app.use(
-    (
-      req: { headers: { origin?: string } },
-      res: { status(code: number): { json(body: unknown): void } },
-      next: () => void,
-    ) => {
-      const origin = req.headers.origin;
-      if (origin !== undefined && !isAllowedLocalOrigin(origin)) {
-        res.status(403).json({
-          statusCode: 403,
-          message: 'Origin not allowed by Agent Office local security policy',
-        });
+  // Restrict browser CORS strictly to localhost / loopback origins to block cross-site local port abuse
+  app.enableCors({
+    origin: (origin, callback) => {
+      if (!origin || isLoopbackOrigin(origin)) {
+        callback(null, true);
         return;
       }
-      next();
+      callback(null, false);
     },
-  );
-  app.enableCors({
-    origin: (origin, callback) => callback(null, isAllowedLocalOrigin(origin)),
+    allowedHeaders: ['Content-Type', 'X-Agent-Office-Token'],
+  });
+
+  // Enforce DNS-rebinding Host check, Origin/Referer loopback check, and mutating API session token
+  app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    const rejectJson = (status: number, message: string) => {
+      res.statusCode = status;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ message }));
+    };
+
+    if (!isLoopbackHost(req.headers.host)) {
+      rejectJson(403, 'Forbidden Host header');
+      return;
+    }
+    const refererHeader = Array.isArray(req.headers.referer)
+      ? req.headers.referer[0]
+      : req.headers.referer;
+    if (
+      !isLoopbackOrigin(req.headers.origin) ||
+      !isLoopbackOrigin(refererHeader)
+    ) {
+      rejectJson(403, 'Forbidden cross-origin request');
+      return;
+    }
+    const method = (req.method ?? 'GET').toUpperCase();
+    const pathname = (req.url ?? '/').split('?')[0];
+    const isMutatingApi =
+      (pathname === '/api' || pathname.startsWith('/api/')) &&
+      (method === 'POST' ||
+        method === 'PUT' ||
+        method === 'PATCH' ||
+        method === 'DELETE');
+    if (isMutatingApi) {
+      const rawToken = req.headers['x-agent-office-token'];
+      const token = Array.isArray(rawToken) ? rawToken[0] : rawToken;
+      if (token !== sessionToken) {
+        rejectJson(401, 'Missing or invalid X-Agent-Office-Token');
+        return;
+      }
+    }
+    next();
   });
   // forbidNonWhitelisted stays off: older web/MCP clients may send extra fields, which are dropped.
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
@@ -64,18 +99,8 @@ async function bootstrap() {
   }
 
   // Initialization may have generated port 0 or a previous desktop port. Refresh before readiness.
-  // One unreadable or read-only room folder must not keep the whole office from starting.
-  const configSync = app.get(ConfigSyncService);
-  for (const room of app.get(RoomsService).listRooms()) {
-    try {
-      await configSync.syncRoom(room);
-    } catch (err) {
-      console.error(
-        `Failed to sync managed configs for room ${room.id} (${room.folderPath}):`,
-        err,
-      );
-    }
-  }
+  // Per-room failures are caught and reported inside RoomsService so one bad folder cannot abort startup.
+  await app.get(RoomsService).refreshConfigSync();
 
   console.log(`Agent Office Server listening on ${serverUrl}`);
 

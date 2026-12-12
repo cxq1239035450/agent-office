@@ -5,3 +5,4 @@ export * from './types/characters.js';
 export * from './types/desktop.js';
 
 export * from './types/snapshot.js';
+export * from './types/workflow.js';

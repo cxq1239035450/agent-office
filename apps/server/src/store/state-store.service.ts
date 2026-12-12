@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import { createReadStream, createWriteStream, existsSync, mkdirSync } from 'node:fs';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
@@ -55,6 +55,21 @@ export interface AgentSessionRecord {
   updatedAt: string;
 }
 
+/** Incremental parse progress for one task spill log; `offset` always sits just past a newline. */
+interface TaskDetailParseState {
+  offset: number;
+  inStreamSection: boolean;
+  messages: string[];
+  plainOutLines: string[];
+  steps: Map<string, TaskDetailStep>;
+  usage?: TaskDetailResponse['usage'];
+}
+
+const stripReflectionComments = (txt: string) =>
+  txt
+    .replace(/<!--\s*(?:MEMORY_NOTE|SHARED_MEMORY|PLAYBOOK_RULE):[\s\S]*?-->/gi, '')
+    .trim();
+
 @Injectable()
 export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   private db!: DatabaseSync;
@@ -74,12 +89,20 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     this.stateEvents.on('change', listener);
     return () => { this.stateEvents.off('change', listener); };
   }
+  notifyStateChange(): void { this.changed(); }
   private changed(): void { this.revision++; this.stateEvents.emit('change'); }
   snapshotTasks(): TaskRecord[] {
-    return (this.stmt(`WITH ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS room_rank, ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC) AS agent_rank FROM tasks) SELECT * FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR status IN ('queued','running','waiting_approval') ORDER BY created_at DESC`).all() as Record<string, unknown>[])
+    return (this.stmt(`WITH ranked AS (SELECT *,
+      ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS room_rank,
+      ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC) AS agent_rank FROM tasks)
+      SELECT * FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR status IN ('queued','running','waiting_approval')
+      OR json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')
+      ORDER BY created_at DESC`).all() as Record<string, unknown>[])
       .map(row => this.mapTaskRow(row));
   }
   private readonly approvalEvents = new EventEmitter();
+  private static readonly TASK_DETAIL_CACHE_LIMIT = 64;
+  private readonly taskDetailCache = new Map<string, TaskDetailParseState>();
   readonly dataDir: string;
   readonly dbPath: string;
 
@@ -179,10 +202,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         ON approvals(room_id, status, created_at DESC);
     `);
 
-    try {
-      this.db.exec('ALTER TABLE tasks ADD COLUMN merged_at TEXT;');
-    } catch {
-      // Column already exists
+    const columns = new Set(this.db.prepare('PRAGMA table_info(tasks)').all().map(row => row.name));
+    for (const column of ['merged_at', 'model', 'review_of', 'rework_of', 'review_json']) {
+      if (!columns.has(column)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
     }
   }
 
@@ -199,6 +221,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       WHERE status IN ('queued', 'running', 'waiting_approval')
     `);
     const res = stmt.run(now);
+    // Never replay a write after a crash. Keep the checkout and let the user recheck it.
+    this.stmt(`UPDATE tasks SET review_json = json_set(review_json,
+      '$.status', 'blocked', '$.updatedAt', ?, '$.issues', json_array('服务重启中断了复查或返工，请核对当前改动后重新复查。'))
+      WHERE json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')`).run(now);
     this.stmt(
         `UPDATE approvals
          SET status = 'rejected',
@@ -235,6 +261,12 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   clearAllData(): void {
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_workflow_runs'").get()) {
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_workflow_inputs'").get()) {
+        this.db.exec('DELETE FROM office_workflow_inputs');
+      }
+      this.db.exec('DELETE FROM office_workflow_runs');
+    }
     this.db.exec(`
       DELETE FROM approvals;
       DELETE FROM tasks;
@@ -251,8 +283,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           id, room_id, agent_id, agent_name, provider, route_mode,
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
-          heartbeat_at, created_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          heartbeat_at, created_at, completed_at, model, review_of, rework_of, review_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         task.id,
@@ -274,6 +306,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         task.heartbeatAt,
         task.createdAt,
         task.completedAt ?? null,
+        task.model ?? null,
+        task.reviewOf ?? null,
+        task.reworkOf ?? null,
+        task.review ? JSON.stringify(task.review) : null,
       );
     this.changed();
     return task;
@@ -291,6 +327,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         | 'worktreeBranch'
         | 'sessionId'
         | 'mergedAt'
+        | 'review'
         | 'error'
         | 'heartbeatAt'
         | 'completedAt'
@@ -311,6 +348,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           worktree_branch = ?,
           session_id = ?,
           merged_at = ?,
+          review_json = ?,
           error = ?,
           heartbeat_at = ?,
           completed_at = ?
@@ -324,6 +362,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         next.worktreeBranch ?? null,
         next.sessionId ?? null,
         next.mergedAt ?? null,
+        next.review ? JSON.stringify(next.review) : null,
         next.error ?? null,
         next.heartbeatAt,
         next.completedAt ?? null,
@@ -345,11 +384,16 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     return row ? this.mapTaskRow(row) : undefined;
   }
 
-  listRoomTasks(roomId: string, limit = 50): TaskRecord[] {
-    const rows = this.stmt(
-        'SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC LIMIT ?',
-      )
-      .all(roomId, limit) as Array<Record<string, unknown>>;
+  listRoomTasks(roomId: string, limit = 50, agentId?: string): TaskRecord[] {
+    const rows = (
+      agentId
+        ? this.stmt(
+            'SELECT * FROM tasks WHERE room_id = ? AND agent_id = ? ORDER BY created_at DESC LIMIT ?',
+          ).all(roomId, agentId, limit)
+        : this.stmt(
+            'SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC LIMIT ?',
+          ).all(roomId, limit)
+    ) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapTaskRow(r));
   }
 
@@ -420,6 +464,16 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       .run(roomId, agentId);
   }
 
+  clearAgentSessionWorktree(roomId: string, agentId: string): void {
+    this.db
+      .prepare(
+        `UPDATE agent_sessions
+         SET worktree_path = NULL, worktree_branch = NULL, updated_at = ?
+         WHERE room_id = ? AND agent_id = ?`,
+      )
+      .run(new Date().toISOString(), roomId, agentId);
+  }
+
   // -------------------- Approvals (Mandate / ask_user) --------------------
 
   createApproval(req: ApprovalRequest): ApprovalRequest {
@@ -474,6 +528,23 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const row = this.stmt('SELECT * FROM approvals WHERE id = ?')
       .get(approvalId) as Record<string, unknown> | undefined;
     return row ? this.mapApprovalRow(row) : undefined;
+  }
+
+  cancelPendingApprovalsForTask(
+    taskId: string,
+    reason: string,
+  ): ApprovalRequest[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM approvals WHERE task_id = ? AND status = 'pending'`,
+      )
+      .all(taskId) as Array<{ id: string }>;
+    const closed: ApprovalRequest[] = [];
+    for (const r of rows) {
+      const updated = this.resolveApproval(r.id, 'rejected', reason);
+      if (updated) closed.push(updated);
+    }
+    return closed;
   }
 
   listRoomApprovals(
@@ -744,144 +815,105 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Reconstructs the complete, un-truncated assistant report, tool steps, and token usage
-   * by streaming `.agent-office/runs/<taskId>.log` via `readline`.
+   * from `.agent-office/runs/<taskId>.log`.
+   *
+   * Spill logs are append-only, so parse progress is cached per log file and each call only
+   * reads the bytes appended since the previous call. Detail views poll running tasks every
+   * few seconds; without the cache every poll re-parsed the whole (potentially multi-MB) log.
+   * A bytes-after-last-newline tail is parsed into a throwaway copy so a write observed
+   * mid-line is never committed to the cache.
    */
   async extractTaskDetail(task: TaskRecord): Promise<TaskDetailResponse> {
-    if (!task.logPath || !existsSync(task.logPath)) {
-      const fallback = task.summary || task.error || '(暂无详细输出记录)';
-      return {
-        task,
-        fullResponse: fallback,
-        messages: task.summary ? [task.summary] : [],
-        steps: [],
-      };
+    const fallbackDetail = (): TaskDetailResponse => ({
+      task,
+      fullResponse: task.summary || task.error || '(暂无详细输出记录)',
+      messages: task.summary ? [task.summary] : [],
+      steps: [],
+    });
+    if (!task.logPath || !existsSync(task.logPath)) return fallbackDetail();
+
+    let size: number;
+    try {
+      size = (await stat(task.logPath)).size;
+    } catch {
+      return fallbackDetail();
     }
 
-    const messages: string[] = [];
-    const plainOutLines: string[] = [];
-    const stepMap = new Map<string, TaskDetailStep>();
-    let usage: TaskDetailResponse['usage'];
-    let inStreamSection = false;
+    const cacheKey = `${task.id}\u0000${task.logPath}`;
+    let state = this.taskDetailCache.get(cacheKey);
+    if (!state || size < state.offset) {
+      state = {
+        offset: 0,
+        inStreamSection: false,
+        messages: [],
+        plainOutLines: [],
+        steps: new Map(),
+      };
+    }
+    this.taskDetailCache.delete(cacheKey);
+    this.taskDetailCache.set(cacheKey, state);
+    while (this.taskDetailCache.size > StateStoreService.TASK_DETAIL_CACHE_LIMIT) {
+      const oldest = this.taskDetailCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.taskDetailCache.delete(oldest);
+    }
 
-    const stripReflectionComments = (txt: string) =>
-      txt
-        .replace(/<!--\s*(?:MEMORY_NOTE|SHARED_MEMORY|PLAYBOOK_RULE):[\s\S]*?-->/gi, '')
-        .trim();
-
-    const stream = createReadStream(task.logPath, { encoding: 'utf-8' });
-    const rl = createInterface({ input: stream, crlfDelay: Infinity });
-    try {
-      for await (const rawLine of rl) {
-        if (!inStreamSection) {
-          if (rawLine.trim() === '--- STREAM ---') {
-            inStreamSection = true;
-          }
-          continue;
-        }
-        const trimmed = rawLine.trim();
-        if (!trimmed || trimmed.startsWith('[stderr]')) continue;
-
-        if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-          try {
-            const obj = JSON.parse(trimmed) as Record<string, unknown>;
-            const evType = String(obj.type ?? '');
-
-            if (evType === 'turn.completed' && obj.usage && typeof obj.usage === 'object') {
-              const u = obj.usage as Record<string, unknown>;
-              usage = {
-                inputTokens:
-                  typeof u.input_tokens === 'number' ? u.input_tokens : undefined,
-                cachedInputTokens:
-                  typeof u.cached_input_tokens === 'number'
-                    ? u.cached_input_tokens
-                    : undefined,
-                outputTokens:
-                  typeof u.output_tokens === 'number' ? u.output_tokens : undefined,
-              };
-              continue;
-            }
-
-            const item = obj.item as Record<string, unknown> | undefined;
-            if (item && typeof item === 'object') {
-              const itemId = String(item.id ?? `step-${stepMap.size + 1}`);
-              const itemType = String(item.type ?? '');
-
-              if (itemType === 'agent_message' && typeof item.text === 'string') {
-                if (evType === 'item.completed' || !evType.startsWith('item.')) {
-                  const cleanMsg = stripReflectionComments(item.text);
-                  if (cleanMsg) messages.push(cleanMsg);
-                }
-              } else if (itemType === 'command_execution') {
-                const cmdStr = String(item.command ?? '').trim();
-                const shortCmd = cmdStr
-                  .replace(/^"[^"]*powershell\.exe"\s+-Command\s+/i, '')
-                  .replace(/^\/bin\/(?:ba)?sh\s+-lc\s+/i, '')
-                  .slice(0, 140);
-                stepMap.set(itemId, {
-                  id: itemId,
-                  kind: 'command',
-                  title: shortCmd || '执行终端命令',
-                  status: evType === 'item.completed' ? 'done' : 'running',
-                });
-              } else if (itemType === 'mcp_tool_call') {
-                const srv = String(item.server ?? '');
-                const tool = String(item.tool ?? item.name ?? 'tool');
-                stepMap.set(itemId, {
-                  id: itemId,
-                  kind: 'mcp',
-                  title: srv ? `${srv} · ${tool}` : tool,
-                  status: evType === 'item.completed' ? 'done' : 'running',
-                });
-              }
-              continue;
-            }
-
-            // Antigravity / generic stream-json message fallback
-            const directText =
-              (typeof obj.result === 'string' && obj.result) ||
-              (typeof obj.text === 'string' && obj.text) ||
-              (typeof obj.content === 'string' && obj.content) ||
-              (typeof obj.message === 'string' && obj.message);
-            if (directText) {
-              const cleanMsg = stripReflectionComments(directText);
-              if (cleanMsg) messages.push(cleanMsg);
-            } else if (evType.includes('tool')) {
-              const id = `agy-tool-${stepMap.size + 1}`;
-              stepMap.set(id, {
-                id,
-                kind: 'mcp',
-                title: String(obj.name ?? '调用工具'),
-                status: 'done',
-              });
-            }
+    let tail = '';
+    if (size > state.offset) {
+      const handle = await open(task.logPath, 'r');
+      try {
+        let pos = state.offset;
+        let carry = Buffer.alloc(0);
+        while (pos < size) {
+          const length = Math.min(1024 * 1024, size - pos);
+          const chunk = Buffer.allocUnsafe(length);
+          const { bytesRead } = await handle.read(chunk, 0, length, pos);
+          if (bytesRead <= 0) break;
+          pos += bytesRead;
+          const data = carry.length
+            ? Buffer.concat([carry, chunk.subarray(0, bytesRead)])
+            : chunk.subarray(0, bytesRead);
+          // 0x0A never occurs inside a UTF-8 multi-byte sequence, so splitting here is safe.
+          const newline = data.lastIndexOf(0x0a);
+          if (newline === -1) {
+            carry = data;
             continue;
-          } catch {
-            // Non-JSON line
           }
+          this.consumeTaskDetailLines(state, task.provider, data.subarray(0, newline).toString('utf-8'));
+          carry = Buffer.from(data.subarray(newline + 1));
+          state.offset = pos - carry.length;
         }
-
-        if (plainOutLines.length < 400) {
-          plainOutLines.push(rawLine);
-        }
+        tail = carry.toString('utf-8');
+      } finally {
+        await handle.close();
       }
-    } finally {
-      rl.close();
-      stream.destroy();
+    }
+
+    let view = state;
+    if (tail.trim()) {
+      view = {
+        ...state,
+        messages: [...state.messages],
+        plainOutLines: [...state.plainOutLines],
+        steps: new Map(state.steps),
+        usage: state.usage ? { ...state.usage } : undefined,
+      };
+      this.consumeTaskDetailLines(view, task.provider, tail);
     }
 
     const fullResponse =
-      messages.length > 0
-        ? messages[messages.length - 1]
-        : plainOutLines.length > 0
-          ? stripReflectionComments(plainOutLines.join('\n'))
+      view.messages.length > 0
+        ? view.messages[view.messages.length - 1]
+        : view.plainOutLines.length > 0
+          ? stripReflectionComments(view.plainOutLines.join('\n'))
           : task.summary || task.error || '(暂无输出内容)';
 
     return {
       task,
       fullResponse,
-      messages,
-      steps: Array.from(stepMap.values()),
-      usage,
+      messages: [...view.messages],
+      steps: Array.from(view.steps.values()),
+      usage: view.usage ? { ...view.usage } : undefined,
     };
   }
 
@@ -930,6 +962,142 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     ).all(worktreePath) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapTaskRow(r));
   }
+
+  private consumeTaskDetailLines(
+    state: TaskDetailParseState,
+    provider: TaskRecord['provider'],
+    text: string,
+  ): void {
+    for (const line of text.split('\n')) {
+      this.consumeTaskDetailLine(state, provider, line.endsWith('\r') ? line.slice(0, -1) : line);
+    }
+  }
+
+  private consumeTaskDetailLine(
+    state: TaskDetailParseState,
+    provider: TaskRecord['provider'],
+    rawLine: string,
+  ): void {
+    const stepMap = state.steps;
+    if (!state.inStreamSection) {
+      if (rawLine.trim() === '--- STREAM ---') {
+        state.inStreamSection = true;
+      }
+      return;
+    }
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('[stderr]')) return;
+
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const obj = JSON.parse(trimmed) as Record<string, unknown>;
+        const evType = String(obj.type ?? '');
+
+        if (provider === 'factory' && (evType === 'tool_call' || evType === 'tool_result')) {
+          const id = `factory-${String(obj.id ?? stepMap.size + 1)}`;
+          const previous = stepMap.get(id);
+          const name = String(obj.toolName ?? obj.toolId ?? 'tool');
+          const parameters = obj.parameters as Record<string, unknown> | undefined;
+          const isCommand = /^execute$/i.test(name);
+          stepMap.set(id, {
+            id,
+            kind: previous?.kind ?? (isCommand ? 'command' : 'mcp'),
+            title: previous?.title ?? (isCommand && typeof parameters?.command === 'string'
+              ? parameters.command : name),
+            status: evType === 'tool_call' ? 'running' : obj.isError === true ? 'failed' : 'done',
+          });
+          return;
+        }
+
+        if (evType === 'turn.completed' && obj.usage && typeof obj.usage === 'object') {
+          const u = obj.usage as Record<string, unknown>;
+          state.usage = {
+            inputTokens:
+              typeof u.input_tokens === 'number' ? u.input_tokens : undefined,
+            cachedInputTokens:
+              typeof u.cached_input_tokens === 'number'
+                ? u.cached_input_tokens
+                : undefined,
+            outputTokens:
+              typeof u.output_tokens === 'number' ? u.output_tokens : undefined,
+          };
+          return;
+        }
+
+        const item = obj.item as Record<string, unknown> | undefined;
+        if (item && typeof item === 'object') {
+          const itemId = String(item.id ?? `step-${stepMap.size + 1}`);
+          const itemType = String(item.type ?? '');
+
+          if (itemType === 'agent_message' && typeof item.text === 'string') {
+            if (evType === 'item.completed' || !evType.startsWith('item.')) {
+              const cleanMsg = stripReflectionComments(item.text);
+              if (cleanMsg) state.messages.push(cleanMsg);
+            }
+          } else if (itemType === 'command_execution') {
+            const cmdStr = String(item.command ?? '').trim();
+            const shortCmd = cmdStr
+              .replace(/^"[^"]*powershell\.exe"\s+-Command\s+/i, '')
+              .replace(/^\/bin\/(?:ba)?sh\s+-lc\s+/i, '')
+              .slice(0, 140);
+            stepMap.set(itemId, {
+              id: itemId,
+              kind: 'command',
+              title: shortCmd || '执行终端命令',
+              status: evType === 'item.completed' ? 'done' : 'running',
+            });
+          } else if (itemType === 'mcp_tool_call') {
+            const srv = String(item.server ?? '');
+            const tool = String(item.tool ?? item.name ?? 'tool');
+            stepMap.set(itemId, {
+              id: itemId,
+              kind: 'mcp',
+              title: srv ? `${srv} · ${tool}` : tool,
+              status: evType === 'item.completed' ? 'done' : 'running',
+            });
+          }
+          return;
+        }
+
+        // Factory's completion carries the full report, beyond the inline summary limit.
+        if (evType === 'completion' && obj.usage && typeof obj.usage === 'object') {
+          const u = obj.usage as Record<string, unknown>;
+          state.usage = {
+            inputTokens: typeof u.input_tokens === 'number' ? u.input_tokens : undefined,
+            cachedInputTokens: typeof u.cache_read_input_tokens === 'number' ? u.cache_read_input_tokens : undefined,
+            outputTokens: typeof u.output_tokens === 'number' ? u.output_tokens : undefined,
+          };
+        }
+        // Antigravity / Factory / generic stream-json message fallback
+        const directText =
+          (typeof obj.finalText === 'string' && obj.finalText) ||
+          (typeof obj.result === 'string' && obj.result) ||
+          (typeof obj.text === 'string' && obj.text) ||
+          (typeof obj.content === 'string' && obj.content) ||
+          (typeof obj.message === 'string' && obj.message);
+        if (directText) {
+          const cleanMsg = stripReflectionComments(directText);
+          if (cleanMsg) state.messages.push(cleanMsg);
+        } else if (evType.includes('tool')) {
+          const id = `${provider}-tool-${stepMap.size + 1}`;
+          stepMap.set(id, {
+            id,
+            kind: 'mcp',
+            title: String(obj.toolName ?? obj.name ?? '调用工具'),
+            status: 'done',
+          });
+        }
+        return;
+      } catch {
+        // Non-JSON line
+      }
+    }
+
+    if (state.plainOutLines.length < 400) {
+      state.plainOutLines.push(rawLine);
+    }
+  }
+
   private mapTaskRow(row: Record<string, unknown>): TaskRecord {
     return {
       id: String(row.id),
@@ -937,6 +1105,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       agentId: String(row.agent_id),
       agentName: String(row.agent_name),
       provider: row.provider as TaskRecord['provider'],
+      model: row.model ? String(row.model) : undefined,
+      reviewOf: row.review_of ? String(row.review_of) : undefined,
+      reworkOf: row.rework_of ? String(row.rework_of) : undefined,
+      review: row.review_json ? JSON.parse(String(row.review_json)) : undefined,
       routeMode: row.route_mode as TaskRecord['routeMode'],
       parentTaskId: row.parent_task_id ? String(row.parent_task_id) : undefined,
       mandate: row.mandate ? String(row.mandate) : undefined,

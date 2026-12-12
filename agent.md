@@ -47,9 +47,9 @@ agent-office/
 │   │           └── characters.ts         # 13 种像素角色预设 CHARACTER_PRESETS（as const，CharacterPresetId 为字面量联合）
 │   └── orchestrator-mcp/                 # 注入到被管理工作区的内置 MCP 服务器
 │       └── src/
-│           ├── index.ts                  # 10 个工具：list_room_agents / delegate_task / wait_for_tasks / check_task_status /
+│           ├── index.ts                  # 10 个基础工具：list_room_agents / delegate_task / wait_for_tasks / check_task_status /
 │           │                             #       recall_task_log / ask_user / read_memory / record_memory /
-│           │                             #       evolve_playbook / recall_lessons
+│           │                             #       evolve_playbook / recall_lessons；工作流工具 start_workflow / check_workflow_status
 │           ├── api.ts                    # createApiClient（统一超时、网络错误、非 2xx、非 JSON → MCP isError）与 wait_for_tasks 分段长轮询
 │           ├── env.ts                    # 启动环境校验（缺少 SERVER_URL / ROOM_ID / AGENT_ID 时 stderr 报错并退出）
 │           └── version.ts                # MCP 版本号（须与 package.json 一致，由测试断言）
@@ -92,14 +92,19 @@ agent-office/
 │   │           └── snapshot.*.ts         # GET /api/snapshot 快照控制器与服务
 │   ├── web/                              # React 19 前端工作台
 │   │   └── src/
-│   │       ├── App.tsx                   # 应用主壳层、WS 连接同步、顶栏、浮动指令栏与右侧抽屉路由
+│   │       ├── App.tsx                   # 应用主壳层：选中状态、派单/群发与弹窗编排（顶栏、抽屉等拆到 components/）
+│   │       ├── quickPrompts.ts           # 指令栏内置快捷指令与按成员过滤规则
 │   │       ├── desktop.d.ts              # window.agentOfficeDesktop 类型声明
 │   │       ├── api/client.ts             # 类型化 REST API 客户端封装
 │   │       ├── store/officeStore.ts      # Zustand 全局实时状态（房间列表、员工实时状态、事件去重队列）
 │   │       ├── game/                     # 楼层计算模型 (buildingModel.ts)、精灵映射与预览样板数据
-│   │       ├── components/               # 2.5D 大楼 (Building.tsx)、9 工位场景 (StudioScene.tsx)、等轴测图元、
-│   │       │                             # 任务时间线、成员工作台 (AgentConfigModal.tsx，含长期记忆/SOP)、Diff/文件预览弹窗、能力库等
-│   │       └── styles/                   # 模块化 CSS 与全局设计令牌 (office.css / studioHome.css 等)
+│   │       ├── store/draftStore.ts       # 指令栏未发送草稿（独立于 App 状态，输入时只重渲染指令栏）
+│   │       ├── hooks/                    # useOfficeConnection（WS 与快照）、usePanelCollapse（侧栏折叠）、useWorktreeActions（文件预览/Diff/合并/回滚）、
+│   │       │                             # useEventCallback（稳定回调，避免 memo 场景组件随 App 重渲染）
+│   │       ├── components/               # 2.5D 大楼 (Building.tsx / BuildingStage.tsx)、9 工位场景 (StudioScene.tsx)、等轴测图元、
+│   │       │                             # 顶栏 (StudioHeader.tsx)、右侧抽屉 (InspectorDrawer.tsx)、指令栏 (FloatingCommandDock.tsx)、
+│   │       │                             # 审批卡片、任务时间线、Diff/文件预览弹窗、能力库等
+│   │       │   └── agentWorkbench/       # 成员工作台弹窗 (AgentConfigModal.tsx，含长期记忆/SOP) 的各页签、草稿模型与记忆读写 hook│   │       └── styles/                   # 模块化 CSS 与全局设计令牌 (office.css / studioHome.css 等)
 │   └── desktop/                          # Electron 45 桌面端
 │       ├── scripts/                      # build-electron.mjs / prepare-bundle.mjs（esbuild minify + keepNames + linked sourcemap）/
 │       │                                 # dev.mjs / generate-icon.mjs（仅在图标缺失时生成；强制重绘用 pnpm --filter @agent-office/desktop icons）
@@ -152,6 +157,10 @@ agent-office/
 | `tasks` | `id` | Super-Agent 任务全生命周期记录（状态、Inline 摘要、溢写日志路径、Worktree 分支与合并状态） | `idx_tasks_room_created`, `idx_tasks_status` |
 | `agent_sessions` | `(room_id, agent_id)` | 员工短期 CLI 会话句柄（`session_id`）、最近活跃分支与摘要缓存（可随时轻装清空而不影响文件夹长期记忆） | 复合主键索引 |
 | `approvals` | `id` | `ask_user` 发起的人工审批单（问题、状态 `pending/approved/rejected`、人工批注） | `idx_approvals_room_status` |
+| `office_workflow_runs` | `id` | 按房间查询工作流历史、执行目标、审批状态与关联任务，并以原子更新防止重复派单 | `idx_office_workflows_room` |
+| `office_workflow_inputs` | `id` | 与工作流记录在同一事务写入的派发输入，供后续审批使用 | 主键索引 |
+
+内置工作流使用 `agent-office.sqlite`，不依赖 Mastra。工作流定义及运行记录位于 `apps/server/src/workflows/`，通过 `RuntimeService.dispatchTask` 接入任务队列。任务的 `model`、`review_of`、`rework_of` 和 `review_json` 记录执行模型、版本关系及独立验收；`status=completed` 仅表明执行成功。工作流、主管等待和合并入口均需核对最新返工版本。可选 Mastra 示例只通过 Office API 使用已有复查结果。Factory 通过本地 Droid CLI 接入；Mastra Agent HTTP 连接已移除。
 
 ---
 

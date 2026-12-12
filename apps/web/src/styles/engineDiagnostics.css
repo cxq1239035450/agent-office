@@ -1,0 +1,112 @@
+.header-engines button.engine-chip {
+  border: 0;
+}
+.header-engines button.engine-chip:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.engine-chip.is-attention i {
+  background: var(--accent-amber);
+}
+.studio-header .btn-icon.compact-engine-diagnostics {
+  display: none;
+}
+@media (max-width: 1100px) {
+  .studio-header .btn-icon.compact-engine-diagnostics {
+    display: inline-flex;
+  }
+}
+
+.engine-diagnostics {
+  width: min(500px, 94vw);
+  max-height: 92dvh;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  box-shadow: var(--shadow-lg);
+  overflow: auto;
+}
+.engine-diagnostics::backdrop {
+  background: rgb(15 23 42 / 36%);
+}
+.engine-diagnostics-body {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.engine-diagnostics-heading,
+.engine-diagnostics-footer,
+.engine-diagnostics-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.engine-diagnostics h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.engine-diagnostics-switch {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-card-hover);
+  border-radius: var(--radius-md);
+}
+.engine-diagnostics-switch button {
+  flex: 1;
+  padding: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+.engine-diagnostics-switch button[aria-pressed="true"] {
+  background: var(--bg-panel);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.engine-diagnostics-status,
+.engine-diagnostics-footer,
+.engine-diagnostics p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.engine-diagnostics-status {
+  justify-content: flex-start;
+}
+.engine-diagnostics .engine-diagnostics-hint {
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+.engine-diagnostics dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px 20px;
+  margin: 0;
+}
+.engine-diagnostics dt {
+  color: var(--text-muted);
+}
+.engine-diagnostics dd {
+  margin: 0;
+}
+.engine-diagnostics summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.engine-diagnostics ul {
+  max-height: 140px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 0 0 0 18px;
+}
