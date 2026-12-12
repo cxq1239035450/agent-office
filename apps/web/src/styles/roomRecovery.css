@@ -1,0 +1,92 @@
+.sb-recovery {
+  position: relative;
+}
+.sb-recovery strong {
+  margin-left: auto;
+  border-radius: 20px;
+  padding: 1px 6px;
+  font-size: 11px;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.is-collapsed .sb-recovery strong {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.room-recovery {
+  width: min(560px, 94vw);
+  max-height: 88dvh;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-main);
+  overflow: auto;
+}
+.room-recovery::backdrop {
+  background: rgb(15 23 42 / 36%);
+}
+.room-recovery-body,
+.room-recovery section {
+  display: grid;
+  gap: 10px;
+  padding: 20px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.room-recovery section {
+  padding: 14px 0 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.room-recovery header,
+.room-recovery-title,
+.room-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.room-recovery h2 {
+  margin: 0 auto 0 0;
+  font-size: 16px;
+}
+.room-recovery p,
+.room-recovery span {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.room-recovery .room-recovery-issue,
+.room-recovery [role="alert"] {
+  color: var(--danger);
+}
+.room-recovery [role="status"],
+.room-recovery-title span {
+  color: var(--accent);
+}
+.room-recovery-actions select,
+.room-recovery-actions button {
+  min-height: 32px;
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font: inherit;
+}
+.room-recovery-actions select,
+.room-recovery-actions button:not(.btn-primary) {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-main);
+}
+.room-recovery-actions select {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.room-recovery-actions span {
+  margin-right: auto;
+}
+.room-recovery-actions button:not(.btn-primary):hover {
+  background: var(--bg-card-hover);
+}

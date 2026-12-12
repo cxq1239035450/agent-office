@@ -61,13 +61,8 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
   readonly provider = 'antigravity' as const;
   private activeByTask = new Map<string, ChildProcess>();
   private tasksByAgent = new Map<string, Set<string>>();
-  private cachedModels: ProviderModelOption[] | null = null;
-  private modelProbeReason?: string;
-
-  private fetchModelsOnce(): Promise<ProviderModelOption[]> {
-    if (this.cachedModels) {
-      return Promise.resolve(this.cachedModels);
-    }
+  /** RuntimeService owns the cache. Every explicit recheck must query the current account. */
+  private fetchModels(): Promise<Pick<ProviderAvailability, 'models' | 'reason'>> {
     const bin = resolveSafeCliBinary('agy');
     return new Promise((resolve) => {
       const child = spawn(bin.command, ['models'], {
@@ -77,36 +72,39 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
       let out = '';
       let stderr = '';
       let settled = false;
-      this.modelProbeReason = undefined;
-      const finish = (models: ProviderModelOption[]) => {
+      const finish = (models: ProviderModelOption[], reason?: string) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(models);
+        resolve({ models, reason });
       };
       const timer = setTimeout(() => {
+        finish(FALLBACK_AGY_MODELS, 'agy 模型列表请求超时，暂用本地预设。');
         killProcessTree(child);
-        this.modelProbeReason = 'agy 模型列表请求超时，暂用本地预设；请检查网络或运行 agy usage 检查登录。';
-        finish(FALLBACK_AGY_MODELS);
       }, 6000);
+      child.stdin.on('error', () => {});
       child.stdin.end();
-      child.stdout.on('data', (chunk) => (out = appendBounded(out, chunk.toString())));
+      const checkLogin = (text: string) => {
+        if (!settled && needsLogin(text)) {
+          finish(FALLBACK_AGY_MODELS, AGY_AUTH_MESSAGE);
+          killProcessTree(child);
+        }
+      };
+      child.stdout.on('data', (chunk) => {
+        out = appendBounded(out, chunk.toString());
+        checkLogin(out);
+      });
       child.stderr.on('data', (chunk) => {
         stderr = appendBounded(stderr, chunk.toString());
-        if (needsLogin(stderr)) {
-          this.modelProbeReason = AGY_AUTH_MESSAGE;
-          killProcessTree(child);
-          finish(FALLBACK_AGY_MODELS);
-        }
+        checkLogin(stderr);
       });
       child.on('error', () => {
-        this.modelProbeReason = 'agy 模型列表检测失败。';
-        finish(FALLBACK_AGY_MODELS);
+        finish(FALLBACK_AGY_MODELS, 'agy 模型列表检测失败。');
       });
       child.on('close', (code) => {
         if (settled) return;
-        if (needsLogin(out + stderr)) this.modelProbeReason = AGY_AUTH_MESSAGE;
-        if (code !== 0 || this.modelProbeReason) { finish(FALLBACK_AGY_MODELS); return; }
+        if (needsLogin(out + stderr)) return finish(FALLBACK_AGY_MODELS, AGY_AUTH_MESSAGE);
+        if (code !== 0) return finish(FALLBACK_AGY_MODELS, 'agy 模型列表检测失败。');
         const parsed: ProviderModelOption[] = [];
         for (const rawLine of out.split(/\r?\n/)) {
           const line = rawLine.trim();
@@ -120,10 +118,9 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
           }
         }
         if (parsed.length > 0) {
-          this.cachedModels = parsed;
           finish(parsed);
         } else {
-          finish(FALLBACK_AGY_MODELS);
+          finish(FALLBACK_AGY_MODELS, 'agy 模型列表为空，暂用本地预设。');
         }
       });
     });
@@ -149,9 +146,10 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
         resolve(result);
       };
       const timer = setTimeout(() => {
-        killProcessTree(child);
         finish({ available: false, reason: 'agy CLI 版本检测超时，请检查 CLI 是否能正常启动。' });
+        killProcessTree(child);
       }, 10_000);
+      child.stdin.on('error', () => {});
       child.stdin.end();
       child.stdout.on('data', (chunk) => (out = appendBounded(out, chunk.toString())));
       child.stderr.resume();
@@ -161,16 +159,9 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
       });
     });
 
-    const models = versionRes.available
-      ? await this.fetchModelsOnce()
-      : FALLBACK_AGY_MODELS;
-
-    return {
-      ...versionRes,
-      ...(this.modelProbeReason ? { reason: this.modelProbeReason } : {}),
-      ...(this.modelProbeReason === AGY_AUTH_MESSAGE ? { available: false } : {}),
-      models,
-    };
+    if (!versionRes.available) return { ...versionRes, models: FALLBACK_AGY_MODELS };
+    const catalog = await this.fetchModels();
+    return { ...versionRes, ...catalog, available: catalog.reason !== AGY_AUTH_MESSAGE };
   }
 
   async runTask(
@@ -178,6 +169,7 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
     onEvent: OfficeEventListener,
     onOutput?: HeartbeatListener,
   ): Promise<RunTaskResult> {
+    const review = request.readOnlyReview === true;
     const agentKey = `${request.room.id}:${request.agent.id}`;
     const taskKey = request.taskId ?? randomUUID();
     const cwd = request.workingDir ?? request.room.folderPath;
@@ -186,9 +178,9 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
       `[Role: ${request.agent.title}]`,
       request.agent.instructions,
       ...(request.skillContext ? [request.skillContext] : []),
-      ...(request.memoryContext ? [request.memoryContext] : []),
+      ...(!review && request.memoryContext ? [request.memoryContext] : []),
       ...(request.mandate ? [`[Mandate / 授权边界]\n${request.mandate}`] : []),
-      ...(request.priorSummary && !request.sessionId
+      ...(!review && request.priorSummary && !request.sessionId
         ? [`[近期线程上下文]\n${request.priorSummary}`]
         : []),
       `[Task]\n${request.prompt}`,
@@ -223,12 +215,12 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
     };
 
     const selectedModel = sanitizeCliIdentifier(request.agent.model, 'model');
-    const safeSessionId = sanitizeCliIdentifier(request.sessionId, 'sessionId');
+    const safeSessionId = review ? undefined : sanitizeCliIdentifier(request.sessionId, 'sessionId');
     const modelTag = selectedModel ? ` (${selectedModel})` : '';
 
     emit(
       'thinking',
-      request.routeMode === 'pass_through'
+      !review && request.routeMode === 'pass_through'
         ? `直通接收指令${modelTag}，思考中...`
         : `Antigravity 正在思考${modelTag}...`,
     );
@@ -240,10 +232,13 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
       // without any shell interpretation. If falling back to a .cmd wrapper, use stream-json stdin
       // so user prompt characters never pass through cmd.exe!
       const useStdinJson = bin.useShell;
+      // Plan mode and terminal sandboxing are best-effort; the server also verifies the tree.
+      const workspaceFlags = review
+        ? ['--mode', 'plan', '--sandbox', '--disable-slash-commands']
+        : ['--add-dir', cwd];
       const args = useStdinJson
         ? [
-            '--add-dir',
-            cwd,
+            ...workspaceFlags,
             ...(selectedModel ? ['--model', selectedModel] : []),
             ...(safeSessionId ? ['--conversation', safeSessionId] : []),
             '--input-format',
@@ -254,8 +249,7 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
             'Follow stdin message.',
           ]
         : [
-            '--add-dir',
-            cwd,
+            ...workspaceFlags,
             ...(selectedModel ? ['--model', selectedModel] : []),
             ...(safeSessionId ? ['--conversation', safeSessionId] : []),
             '--output-format',
@@ -269,10 +263,10 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
         shell: bin.useShell,
         windowsHide: true,
         env: buildEnvWithGit({
-          AGENT_OFFICE_SESSION_TOKEN: getServerSessionToken(),
+          AGENT_OFFICE_SESSION_TOKEN: review ? undefined : getServerSessionToken(),
           AGENT_OFFICE_ROOM_ID: request.room.id,
           AGENT_OFFICE_AGENT_ID: request.agent.id,
-          AGENT_OFFICE_ROLE: request.agent.roleType === 'lead' ? 'lead' : 'worker',
+          AGENT_OFFICE_ROLE: !review && request.agent.roleType === 'lead' ? 'lead' : 'worker',
           ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
         }),
       });
@@ -299,16 +293,16 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
         if (!line) return;
         try {
           const parsed = JSON.parse(line) as Record<string, unknown>;
-          if (typeof parsed.session_id === 'string') {
+          if (!review && typeof parsed.session_id === 'string') {
             detectedSessionId = parsed.session_id;
-          } else if (typeof parsed.conversation_id === 'string') {
+          } else if (!review && typeof parsed.conversation_id === 'string') {
             detectedSessionId = parsed.conversation_id;
           }
           const type = String(parsed.event ?? parsed.type ?? '');
           // agy 1.5+ uses event/step_update/result, older versions use type.
           const result = parsed.result && typeof parsed.result === 'object'
             ? parsed.result as Record<string, unknown> : undefined;
-          if (typeof result?.conversation_id === 'string') detectedSessionId = result.conversation_id;
+          if (!review && typeof result?.conversation_id === 'string') detectedSessionId = result.conversation_id;
           if (type === 'result' && typeof result?.response === 'string') finalResponse = result.response;
           if (type === 'result' && result?.status && result.status !== 'SUCCESS') {
             runFailure = `agy 执行未完成（${String(result.status)}）：${String(result.error ?? result.response ?? '请查看任务日志')}`;
@@ -379,6 +373,9 @@ export class AntigravityAdapter implements CliRuntimeAdapter {
           lineBuf = '';
         }
         this.untrackProcess(agentKey, taskKey);
+        if (review && code === 0 && !finalResponse?.trim()) {
+          runFailure ??= 'Antigravity 未返回完整的复查结论。';
+        }
         if (code === 0 && !runFailure) {
           if (finalResponse !== undefined) {
             onOutput?.(JSON.stringify({ type: 'agy.result', text: finalResponse, conversation_id: detectedSessionId }) + '\n', 'stdout');

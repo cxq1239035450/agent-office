@@ -36,6 +36,8 @@ import { WorktreeService } from './worktree.service';
 
 import { ApprovalService } from './approval.service';
 import { TaskScheduler } from './task-scheduler';
+import { safeProbe } from './provider-diagnostics';
+import { QualityReview, hasReviewRole, type ReviewDispatch } from './quality-review';
 
 const MAX_PROMPT_LENGTH = 64_000;
 const TERMINAL_TASK_STATUSES = new Set<TaskRecord['status']>([
@@ -60,6 +62,8 @@ export interface WaitForTasksResult {
     agentId: string;
     agentName: string;
     status: TaskRecord['status'];
+    review?: TaskRecord['review'];
+    effectiveTaskId?: string;
     summary?: string;
     error?: string;
     worktreeBranch?: string;
@@ -75,6 +79,7 @@ export class RuntimeService implements OnModuleDestroy {
   private readonly approvals: ApprovalService;
   /** Per-agent (`roomId:agentId`) FIFO execution chains; distinct agents run concurrently. */
   private readonly scheduler = new TaskScheduler();
+  private readonly quality: QualityReview;
   /** Child task IDs whose completion notifications were already delivered to Lead via `wait_for_tasks`. */
   private readonly deliveredToWaiterTaskIds = new Set<string>();
   /** Parent task IDs whose Lead turn already exited while delegated workers are still running (Fan-In CountDownLatch). */
@@ -82,6 +87,7 @@ export class RuntimeService implements OnModuleDestroy {
     string,
     { room: RoomConfig; notifiedIds: Set<string> }
   >();
+  private readonly pendingSingleReplies = new Map<string, RoomConfig>();
   private readonly unsubscribeStateChange?: () => void;
   private providersCache: {
     value: Record<CliProvider, ProviderAvailability>;
@@ -98,6 +104,8 @@ export class RuntimeService implements OnModuleDestroy {
     @Optional() approvalService?: ApprovalService,
   ) {
     this.memory = memoryService ?? new MemoryService();
+    this.quality = new QualityReview(stateStore, worktreeService,
+      (room, agent, dto, id, context) => this.dispatchTask(room, agent, dto, id, context));
     this.approvals = approvalService ?? new ApprovalService(gateway, stateStore, watchdog, this.memory);
     this.adapters = {
       antigravity: new AntigravityAdapter(),
@@ -106,6 +114,18 @@ export class RuntimeService implements OnModuleDestroy {
     };
     this.unsubscribeStateChange = this.stateStore.onStateChange(() => {
       this.evaluatePendingParentBarriers();
+      for (const [id, room] of this.pendingSingleReplies) {
+        const task = this.stateStore.getTask(id);
+        if (task && !this.settled(task)) continue;
+        this.pendingSingleReplies.delete(id);
+        if (!task || this.deliveredToWaiterTaskIds.has(id)) continue;
+        const current = this.resolveLatestRoom(room);
+        const lead = current.agents.find(a => a.id === current.leadAgentId);
+        if (lead) {
+          this.markDeliveredToWaiter([id]);
+          this.wakeLeadWithConsolidatedResults(current, lead, [task]);
+        }
+      }
     });
   }
 
@@ -135,14 +155,14 @@ export class RuntimeService implements OnModuleDestroy {
     return null;
   }
 
-  async checkProviders() {
+  async checkProviders(force = false) {
     const cached = this.getCachedProviders();
-    if (cached) return cached;
+    if (cached && !force) return cached;
     if (!this.providersInFlight) {
       this.providersInFlight = Promise.all([
-        this.adapters.antigravity.checkAvailable(),
-        this.adapters.codex.checkAvailable(),
-        this.adapters.factory.checkAvailable(),
+        safeProbe(this.adapters.antigravity),
+        safeProbe(this.adapters.codex),
+        safeProbe(this.adapters.factory),
       ])
         .then(([antigravity, codex, factory]) => {
           const value = { antigravity, codex, factory };
@@ -170,6 +190,7 @@ export class RuntimeService implements OnModuleDestroy {
     profile: AgentProfile,
     dto: DispatchTaskRequest,
     taskId: string = randomUUID(),
+    internal?: ReviewDispatch,
   ): Promise<DispatchTaskResponse> {
     // A profile may change while this task is awaiting its execution slot.
     const agent = { ...profile };
@@ -194,30 +215,38 @@ export class RuntimeService implements OnModuleDestroy {
     try {
       const isQueuedBehindActive = Boolean(prevQueue);
 
-      const shouldIsolate =
-        agent.roleType === 'worker' && dto.isolateWorktree !== false;
+      const hasReviewer = room.agents.some(hasReviewRole);
+      const shouldIsolate = agent.roleType === 'worker' && (dto.isolateWorktree !== false || hasReviewer);
+      let immediateSession = this.stateStore.getAgentSession(room.id, agent.id);
+      const prepare = async (session?: typeof immediateSession): Promise<Awaited<ReturnType<WorktreeService['prepareWorkerWorkspace']>>> => {
+        if (internal) {
+          const { source, kind, fingerprint } = internal;
+          const workingDir = source.worktreePath!;
+          if (await this.worktreeService.reviewFingerprint(room.folderPath, workingDir) !== fingerprint) {
+            throw new BadRequestException('复查版本已变化，已停止执行，请重新复查。');
+          }
+          return { workingDir, isolated: true,
+            worktreePath: kind === 'rework' ? workingDir : undefined,
+            worktreeBranch: kind === 'rework' ? source.worktreeBranch : undefined };
+        }
+        if (!shouldIsolate) return { workingDir: room.folderPath, isolated: false };
+        const reuse = routeMode === 'pass_through' && session?.worktreePath && !this.quality.busy(session.worktreePath);
+        const prepared = await this.worktreeService.prepareWorkerWorkspace(room, agent, taskId, reuse
+          ? { path: session.worktreePath, branch: session.worktreeBranch } : undefined);
+        if (!prepared.worktreePath && hasReviewer && room.agents.some(a => hasReviewRole(a) && a.model)) {
+          throw new BadRequestException('独立复查需要可用的 Git 工作树。请确认项目已初始化 Git、至少有一次提交且当前用户可访问仓库。');
+        }
+        return prepared;
+      };
 
       // When the agent is idle, prepare workspace immediately so callers receive worktreePath right away.
       // When queued behind an active run on the same agent, defer workspace/session lookup until the prior run finishes.
       let immediatePrepared:
         | Awaited<ReturnType<WorktreeService['prepareWorkerWorkspace']>>
         | undefined;
-      let immediateSession = this.stateStore.getAgentSession(room.id, agent.id);
 
       if (!isQueuedBehindActive) {
-        immediatePrepared = shouldIsolate
-          ? await this.worktreeService.prepareWorkerWorkspace(
-              room,
-              agent,
-              taskId,
-              routeMode === 'pass_through'
-                ? {
-                    path: immediateSession?.worktreePath,
-                    branch: immediateSession?.worktreeBranch,
-                  }
-                : undefined,
-            )
-          : { workingDir: room.folderPath, isolated: false };
+        immediatePrepared = await prepare(immediateSession);
       }
 
       const initialSessionId =
@@ -244,6 +273,9 @@ export class RuntimeService implements OnModuleDestroy {
         agentId: agent.id,
         agentName: agent.name,
         provider: agent.provider,
+        model: agent.model,
+        reviewOf: internal?.kind === 'review' ? internal.source.id : undefined,
+        reworkOf: internal?.kind === 'rework' ? internal.source.id : undefined,
         routeMode,
         parentTaskId: resolvedParentTaskId,
         mandate: dto.mandate,
@@ -345,19 +377,7 @@ export class RuntimeService implements OnModuleDestroy {
           if (isQueuedBehindActive) {
             immediateSession = this.stateStore.getAgentSession(room.id, agent.id);
             priorSummary = immediateSession?.lastSummary;
-            const preparedAfterWait = shouldIsolate
-              ? await this.worktreeService.prepareWorkerWorkspace(
-                  room,
-                  agent,
-                  taskId,
-                  routeMode === 'pass_through'
-                    ? {
-                        path: immediateSession?.worktreePath,
-                        branch: immediateSession?.worktreeBranch,
-                      }
-                    : undefined,
-                )
-              : { workingDir: room.folderPath, isolated: false };
+            const preparedAfterWait = await prepare(immediateSession);
 
             workingDir = preparedAfterWait.workingDir;
             const resolvedSessionId =
@@ -376,13 +396,16 @@ export class RuntimeService implements OnModuleDestroy {
               }) ?? current;
           }
 
+          if (!internal && this.quality.busy(workingDir)) {
+            throw new BadRequestException('该目录正在复查或合并，暂时不能修改。');
+          }
           return await this.executeAndFinalize(
             room,
             agent,
             dto,
             activeTask,
             workingDir,
-            priorSummary,
+            internal ? undefined : priorSummary,
           );
         } catch (queueSetupErr) {
           const errMsg =
@@ -520,12 +543,14 @@ export class RuntimeService implements OnModuleDestroy {
     });
   }
 
-  /**
-   * Event-driven Fork-Join Barrier (`wait_for_tasks`):
-   * Suspends the caller (Lead Agent) without polling while pausing its Watchdog stall timer,
-   * emits live `(done/total)` progress bubbles as each worker notifies completion,
-   * and resolves immediately once all target worker tasks reach a terminal state.
-   */
+  /** A CLI can exit before the independent verdict or the replacement's verdict arrives. */
+  private settled(task: TaskRecord) {
+    const latest = this.quality.latest(task);
+    return isTerminalTaskStatus(latest.status) &&
+      !['pending', 'reviewing', 'reworking'].includes(latest.review?.status ?? '');
+  }
+
+  /** Event-driven fork/join. Pause the lead watchdog until every latest attempt settles. */
   async waitForTasks(
     room: RoomConfig,
     params: {
@@ -570,20 +595,23 @@ export class RuntimeService implements OnModuleDestroy {
       records: TaskRecord[],
       timedOut: boolean,
     ): WaitForTasksResult => {
-      const tasks = records.map((t) => ({
-        id: t.id,
-        agentId: t.agentId,
-        agentName: t.agentName,
-        status: t.status,
-        summary: t.summary,
-        error: t.error,
-        worktreeBranch: t.worktreeBranch,
-        logPath: t.logPath,
-        completedAt: t.completedAt,
-      }));
-      const completedCount = tasks.filter((t) =>
-        isTerminalTaskStatus(t.status),
-      ).length;
+      const tasks = records.map(original => {
+        const t = this.quality.latest(original);
+        return {
+          id: original.id,
+          effectiveTaskId: t.id,
+          review: t.review,
+          agentId: t.agentId,
+          agentName: t.agentName,
+          status: t.status,
+          summary: t.summary,
+          error: t.error,
+          worktreeBranch: t.worktreeBranch,
+          logPath: t.logPath,
+          completedAt: t.completedAt,
+        };
+      });
+      const completedCount = records.filter(t => this.settled(t)).length;
       return {
         allCompleted: completedCount === tasks.length,
         timedOut,
@@ -606,7 +634,7 @@ export class RuntimeService implements OnModuleDestroy {
     const initialRecords = readTargets();
     const seenTerminal = new Set<string>(
       initialRecords
-        .filter((t) => isTerminalTaskStatus(t.status))
+        .filter((t) => this.settled(t))
         .map((t) => t.id),
     );
 
@@ -682,7 +710,7 @@ export class RuntimeService implements OnModuleDestroy {
 
           const current = readTargets();
           const newlyDone = current.filter(
-            (t) => isTerminalTaskStatus(t.status) && !seenTerminal.has(t.id),
+            (t) => this.settled(t) && !seenTerminal.has(t.id),
           );
           if (newlyDone.length === 0) return;
 
@@ -731,7 +759,7 @@ export class RuntimeService implements OnModuleDestroy {
 
       const finalRecords = readTargets();
       const completedIds = finalRecords
-        .filter((t) => isTerminalTaskStatus(t.status))
+        .filter((t) => this.settled(t))
         .map((t) => t.id);
 
       if (!timedOut && completedIds.length === targetIds.length) {
@@ -791,7 +819,7 @@ export class RuntimeService implements OnModuleDestroy {
     if (!this.pendingParentBarriers.has(parentTaskId)) {
       const alreadyTerminal = new Set(
         siblings
-          .filter((s) => isTerminalTaskStatus(s.status))
+          .filter((s) => this.settled(s))
           .map((s) => s.id),
       );
       this.pendingParentBarriers.set(parentTaskId, {
@@ -804,7 +832,7 @@ export class RuntimeService implements OnModuleDestroy {
     }
 
     const activeCount = siblings.filter(
-      (s) => !isTerminalTaskStatus(s.status),
+      (s) => !this.settled(s),
     ).length;
     const doneCount = siblings.length - activeCount;
     const lead = liveRoom.agents.find((a) => a.id === liveRoom.leadAgentId);
@@ -853,13 +881,13 @@ export class RuntimeService implements OnModuleDestroy {
       }
 
       const newlyDone = siblings.filter(
-        (s) => isTerminalTaskStatus(s.status) && !entry.notifiedIds.has(s.id),
+        (s) => this.settled(s) && !entry.notifiedIds.has(s.id),
       );
       for (const d of newlyDone) {
         entry.notifiedIds.add(d.id);
       }
 
-      const remaining = siblings.filter((s) => !isTerminalTaskStatus(s.status));
+      const remaining = siblings.filter((s) => !this.settled(s));
       const lead = liveRoom.agents.find(
         (a) => a.id === liveRoom.leadAgentId,
       );
@@ -918,11 +946,12 @@ export class RuntimeService implements OnModuleDestroy {
       bubbleText: `已收齐全部汇报 (${completedSiblings.length}/${completedSiblings.length})，已唤醒，正在汇总…`,
     });
 
-    const sections = completedSiblings.map((t, idx) =>
+    const sections = completedSiblings.map(t => this.quality.latest(t)).map((t, idx) =>
       [
         `### [${idx + 1}/${completedSiblings.length}] ${t.agentName} (${t.agentId})`,
         `- 任务 ID: ${t.id}`,
         `- 终态: ${t.status}`,
+        ...(t.review ? ['- 独立验收：' + t.review.status + '；' + t.review.issues.join('；').slice(0, 1200)] : []),
         ...(t.worktreeBranch ? [`- Git Worktree 分支: ${t.worktreeBranch}`] : []),
         ...(t.logPath ? [`- 溢写日志句柄 (Spill Log): ${t.logPath}`] : []),
         ...(t.error ? [`- 错误详情: ${t.error}`] : []),
@@ -936,7 +965,7 @@ export class RuntimeService implements OnModuleDestroy {
       '',
       ...sections,
       '',
-      `所有委派专员均已执行完毕并通知到位。请结合以上全部专员的回执结果完成验收与最终汇总交付（如需查阅某位专员的完整原始输出，可按需调用 recall_task_log）。`,
+      '执行完成不代表验收通过。请分别汇报执行状态、复查结论和阻塞问题；未通过的改动不得称为已交付。需要原始输出可调用 recall_task_log。',
     ].join('\n');
 
     const resumeSessionId =
@@ -1013,6 +1042,14 @@ export class RuntimeService implements OnModuleDestroy {
     return { reset: true };
   }
 
+  reviewTask(room: RoomConfig, taskId: string) {
+    return this.quality.request(room, taskId);
+  }
+
+  reworkTask(room: RoomConfig, taskId: string) {
+    return this.quality.rework(room, taskId);
+  }
+
   async cleanupTaskWorktree(
     room: RoomConfig,
     taskId: string,
@@ -1022,11 +1059,12 @@ export class RuntimeService implements OnModuleDestroy {
       return { removed: false };
     }
     const targetPath = task.worktreePath;
-    const res = await this.worktreeService.removeWorktree(
+    if (task.review?.status === 'superseded') throw new BadRequestException('请在最新返工任务中管理此工作树。');
+    const res = await this.quality.exclusive(task, () => this.worktreeService.removeWorktree(
       room.folderPath,
       targetPath,
       task.worktreeBranch,
-    );
+    ));
     if (res.removed) {
       this.stateStore.updateTask(task.id, {
         worktreePath: undefined,
@@ -1045,11 +1083,16 @@ export class RuntimeService implements OnModuleDestroy {
     taskId: string,
   ): Promise<WorktreeMergeResult> {
     const task = this.getTaskOrThrow(room.id, taskId);
-    const res = await this.worktreeService.applyWorktreeChangesToMain(
+    const fingerprint = this.quality.approvedFingerprint(task);
+    if (!fingerprint) return { merged: false, appliedFiles: [],
+      message: '仅可合并已执行成功且由另一模型独立复查通过的最新版本。' };
+    const res = await this.quality.exclusive(task, () => this.worktreeService.applyWorktreeChangesToMain(
       room.folderPath,
       task.worktreePath,
       task.id,
-    );
+      fingerprint,
+    ));
+    if (!res.merged) this.quality.block(task, res.message, 'stale');
     if (res.merged && res.appliedFiles.length > 0) {
       const mergedAt = new Date().toISOString();
       const nextSummary = [
@@ -1091,6 +1134,8 @@ export class RuntimeService implements OnModuleDestroy {
         .trim();
       this.stateStore.updateTask(task.id, {
         mergedAt: undefined,
+        review: task.review && { ...task.review, status: 'stale', updatedAt: new Date().toISOString(),
+          issues: ['该合并已回滚，如需重新合并请先复查。'] },
         summary: cleanedSummary || task.summary,
       });
       this.gateway.broadcast({
@@ -1130,16 +1175,16 @@ export class RuntimeService implements OnModuleDestroy {
       // Isolate memory recall failure from blocking task execution
       let memoryContext = '';
       let skillContext = '';
-      try {
-        const ctx = await this.memory.buildPromptContext(
-          room,
-          agent,
-          agent.provider === 'antigravity' ? 1800 : 2800,
-        );
-        memoryContext = ctx.memoryContext;
-        skillContext = ctx.skillContext;
-      } catch {
-        // Degrade gracefully without memory context
+      if (!task.reviewOf) {
+        try {
+          const ctx = await this.memory.buildPromptContext(
+            room, agent, agent.provider === 'antigravity' ? 1800 : 2800,
+          );
+          memoryContext = ctx.memoryContext;
+          skillContext = ctx.skillContext;
+        } catch {
+          // Degrade gracefully without memory context
+        }
       }
 
       const beforeRun = this.stateStore.getTask(task.id);
@@ -1154,6 +1199,7 @@ export class RuntimeService implements OnModuleDestroy {
           routeMode: task.routeMode,
           workingDir,
           sessionId: task.sessionId,
+          readOnlyReview: Boolean(task.reviewOf),
           priorSummary,
           memoryContext,
           skillContext,
@@ -1188,19 +1234,16 @@ export class RuntimeService implements OnModuleDestroy {
       // Isolate post-task reflection / memory write errors from task result finalization
       let cleanedOutput = result.output ?? '';
       let notesAdded = 0;
-      try {
-        const reflection = await this.memory.extractAndPersistPostTaskReflection(
-          room,
-          agent,
-          task.id,
-          result.output,
-          result.success,
-          result.error,
-        );
-        cleanedOutput = reflection.cleanedOutput;
-        notesAdded = reflection.notesAdded;
-      } catch {
-        // Keep raw result.output if memory write fails
+      if (!task.reviewOf) {
+        try {
+          const reflection = await this.memory.extractAndPersistPostTaskReflection(
+            room, agent, task.id, result.output, result.success, result.error,
+          );
+          cleanedOutput = reflection.cleanedOutput;
+          notesAdded = reflection.notesAdded;
+        } catch {
+          // Keep raw result.output if memory write fails
+        }
       }
 
       if (notesAdded > 0) {
@@ -1219,9 +1262,18 @@ export class RuntimeService implements OnModuleDestroy {
       const baseSummary = this.stateStore.buildInlineSummary(
         cleanedOutput || result.error || '',
       );
-      const wtChanges = await this.worktreeService
-        .summarizeWorktreeChanges(task.worktreePath)
-        .catch(() => undefined);
+      let wtChanges: string | undefined;
+      let inspectionError: string | undefined;
+      if (task.worktreePath) {
+        try {
+          const files = await this.worktreeService.verifiedChanges(room.folderPath, task.worktreePath);
+          if (files.length) wtChanges = '变更文件 (' + files.length + '): ' +
+            files.slice(0, 12).map(f => f.status + ' ' + f.path).join(', ');
+        } catch (e) {
+          inspectionError = '无法核对工作树，改动已保留：' + (e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (task.reworkOf && !wtChanges && !inspectionError) inspectionError = '返工后没有可供复查的改动。';
 
       // Reclaim zero-change ephemeral Git worktrees & branches created for read-only delegated runs
       let retainedWorktreePath = task.worktreePath;
@@ -1229,6 +1281,7 @@ export class RuntimeService implements OnModuleDestroy {
       if (
         task.routeMode === 'delegated' &&
         task.worktreePath &&
+        !inspectionError &&
         !wtChanges
       ) {
         await this.worktreeService
@@ -1244,19 +1297,32 @@ export class RuntimeService implements OnModuleDestroy {
 
       const completedAt = new Date().toISOString();
       const finalSessionId = result.sessionId ?? task.sessionId;
-      const finalTask =
+      let finalTask =
         this.stateStore.updateTask(task.id, {
           status: result.success ? 'completed' : 'failed',
+          review: result.success && (wtChanges || inspectionError) ? {
+            status: inspectionError ? 'blocked' : 'pending', round: 0,
+            issues: inspectionError ? [inspectionError] : [], checks: [], evidence: [], updatedAt: completedAt,
+          } : undefined,
           summary: inlineSummary,
-          worktreePath: retainedWorktreePath,
-          worktreeBranch: retainedWorktreeBranch,
+          // A clean pass-through checkout belongs to the session, not to the merge queue.
+          worktreePath: wtChanges || inspectionError || !result.success ? retainedWorktreePath : undefined,
+          worktreeBranch: wtChanges || inspectionError || !result.success ? retainedWorktreeBranch : undefined,
           sessionId: finalSessionId,
           error: result.error,
           heartbeatAt: completedAt,
           completedAt,
         }) ?? task;
 
-      if (room.agents.find(member => member.id === agent.id)?.provider === agent.provider) {
+      if (finalTask.status === 'completed' && finalTask.review?.status === 'pending' && !task.reworkOf) {
+        try {
+          finalTask = this.quality.request(this.resolveLatestRoom(room), task.id, true);
+        } catch (error) {
+          finalTask = this.quality.block(finalTask, error instanceof Error ? error.message : String(error));
+        }
+      }
+
+      if (!task.reviewOf && !task.reworkOf && room.agents.find(member => member.id === agent.id)?.provider === agent.provider) {
         this.stateStore.upsertAgentSession({
           roomId: room.id,
           agentId: agent.id,
@@ -1273,7 +1339,7 @@ export class RuntimeService implements OnModuleDestroy {
       if (agent.id === room.leadAgentId && finalTask.status !== 'cancelled') {
         const activeChildren = this.stateStore
           .listChildTasks(room.id, finalTask.id)
-          .filter((c) => !isTerminalTaskStatus(c.status));
+          .filter((c) => !this.settled(c));
         if (activeChildren.length > 0) {
           this.registerPendingParentBarrier(room, finalTask.id);
         }
@@ -1290,6 +1356,8 @@ export class RuntimeService implements OnModuleDestroy {
         ) {
           if (finalTask.parentTaskId) {
             this.registerPendingParentBarrier(liveRoom, finalTask.parentTaskId);
+          } else if (!this.settled(finalTask)) {
+            this.pendingSingleReplies.set(finalTask.id, liveRoom);
           } else {
             this.markDeliveredToWaiter([finalTask.id]);
             this.wakeLeadWithConsolidatedResults(liveRoom, lead, [finalTask]);

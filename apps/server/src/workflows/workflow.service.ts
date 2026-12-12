@@ -2,41 +2,22 @@ import {
   BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleDestroy,
 } from '@nestjs/common';
 import type {
-  ResumeWorkflowRequest, StartWorkflowRequest, TaskRecord, WorkflowAvailability, WorkflowRun,
+  ResumeWorkflowRequest, StartWorkflowRequest, WorkflowAvailability, WorkflowRun,
 } from '@agent-office/shared';
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 
 import { RoomsService } from '../rooms/rooms.service';
+import { latestTask } from '../runtime/quality-review';
 import { RuntimeService } from '../runtime/runtime.service';
 import { StateStoreService } from '../store/state-store.service';
 
-import {
-  WorkflowInput, WorkflowOutcome,
-} from './office-workflow';
+import { executionOutcome, projectTasks, WorkflowInput, WorkflowOutcome } from './office-workflow';
 import { WorkflowIndex } from './workflow-index';
-
-interface ExecutionResult {
-  status: string;
-  result?: WorkflowOutcome;
-  error?: unknown;
-}
 
 function message(error: unknown): string {
   if (error && typeof error === 'object' && 'message' in error) return String(error.message);
   return String(error ?? '工作流执行失败');
-}
-
-function fromTask(task: TaskRecord): WorkflowOutcome {
-  return task.status === 'completed'
-    ? { status: 'completed', taskId: task.id, summary: task.summary }
-    : { status: 'failed', taskId: task.id, error: task.error || `任务状态为 ${task.status}` };
-}
-
-function fromResult(result: ExecutionResult): WorkflowOutcome | { status: 'suspended' } {
-  if (result.status === 'suspended') return { status: 'suspended' };
-  if (result.status === 'success' && result.result) return result.result;
-  return { status: 'failed', error: message(result.error ?? `工作流状态为 ${result.status}`) };
 }
 
 @Injectable()
@@ -58,12 +39,12 @@ export class WorkflowService implements OnModuleDestroy {
     this.closed = true;
     this.index.close();
   }
-  async availability(roomId: string): Promise<WorkflowAvailability> { this.rooms.getRoom(roomId); return { available: true }; }
-  private async runInput(id: string, input: WorkflowInput): Promise<ExecutionResult> {
-    const { room } = this.target(input);
-    if (!(await stat(room.folderPath)).isDirectory()) throw new Error('工作室目录不可用');
-    return { status: 'success', result: await this.dispatch(id, input) };
+
+  async availability(roomId: string): Promise<WorkflowAvailability> {
+    this.rooms.getRoom(roomId);
+    return { available: true };
   }
+
   async start(roomId: string, request: StartWorkflowRequest): Promise<WorkflowRun> {
     const prompt = typeof request?.prompt === 'string' ? request.prompt.trim() : '';
     if (!prompt || prompt.length > 64_000) throw new BadRequestException('目标需为 1 到 64000 个字符');
@@ -81,11 +62,9 @@ export class WorkflowService implements OnModuleDestroy {
       parentTaskId: request.parentTaskId?.trim(),
     };
     const { agent } = this.target(input);
-    const id = randomUUID();
-    const record = this.index.create(id, roomId, prompt, agent.name, input.workerId);
-    this.index.saveInput(id, input);
-    if (input.requireApproval) { this.index.settle(roomId, id, { status: 'suspended' }); return this.record(roomId, id); }
-    return this.execute(record, () => this.runInput(id, input), false);
+    const record = this.index.create(randomUUID(), input, agent.name);
+    if (!input.requireApproval) this.launch(record, input);
+    return record;
   }
 
   async resume(roomId: string, id: string, request: ResumeWorkflowRequest): Promise<WorkflowRun> {
@@ -96,16 +75,20 @@ export class WorkflowService implements OnModuleDestroy {
     const record = await this.get(roomId, id);
     if (record.status !== 'suspended') throw new ConflictException('仅等待审批的工作流可以恢复');
     const input = this.index.getInput(id);
-    if (!input) throw new ConflictException('旧工作流需重新发起');
-    if (!this.index.claimResume(roomId, id)) throw new ConflictException('此审批已经处理');
-    const decision = { approved: request.approved, comment: request.comment?.trim() };
-    return this.execute(this.record(roomId, id), () =>
-      decision.approved ? this.runInput(id, input) : Promise.resolve({ status: 'success', result: { status: 'rejected', summary: decision.comment || '审批已拒绝' } }), !decision.approved);
+    if (!input || input.roomId !== roomId || input.prompt !== record.prompt || input.workerId !== record.workerId) {
+      throw new ConflictException('无法核实原审批内容，请重新发起工作流');
+    }
+    if (!this.index.decide(roomId, id, request.approved, request.comment?.trim())) {
+      throw new ConflictException('此审批已经处理');
+    }
+    const decided = this.record(roomId, id);
+    if (request.approved) this.launch(decided, input);
+    return decided;
   }
 
   async list(roomId: string): Promise<WorkflowRun[]> {
     this.rooms.getRoom(roomId);
-    return Promise.all(this.index.list(roomId).map(record => this.reconcile(record)));
+    return this.index.list(roomId).map(record => this.reconcile(record));
   }
 
   async get(roomId: string, id: string): Promise<WorkflowRun> {
@@ -135,51 +118,51 @@ export class WorkflowService implements OnModuleDestroy {
   }
 
   private async dispatch(id: string, input: WorkflowInput): Promise<WorkflowOutcome> {
+    const folderPath = this.rooms.getRoom(input.roomId).folderPath;
+    if (!(await stat(folderPath)).isDirectory()) throw new Error('工作室目录不可用');
+    if (this.closed) throw new Error('工作流服务已停止');
     const { room, agent } = this.target(input);
-    // Committing this claim first prevents SDK replays and concurrent resumes from spawning a second task.
+    // Persist the exact runtime task ID before executing. Recovery must never repeat a write.
     if (!this.index.claimTask(room.id, id)) throw new ConflictException('任务已派发或工作流已结束');
     const routeMode = input.parentTaskId ? 'delegated' : (input.workerId ? 'pass_through' : 'router');
     const { task } = await this.runtime.dispatchTask(room, agent, {
       prompt: input.prompt, routeMode, parentTaskId: input.parentTaskId,
       async: false, autoWakeLead: false,
     }, id);
-    return fromTask(task);
+    if (task.id !== id || (task.roomId && task.roomId !== room.id)) throw new Error('派发的任务与工作流不匹配');
+    return executionOutcome(task);
   }
 
-  private async execute(
-    record: WorkflowRun, work: () => Promise<ExecutionResult>, wait: boolean,
-  ): Promise<WorkflowRun> {
+  private launch(record: WorkflowRun, input: WorkflowInput): void {
     this.active.add(record.id);
-    const settle = async () => {
-      let result: WorkflowOutcome | { status: 'suspended' };
-      try {
-        result = fromResult(await work());
-      } catch (error) {
-        result = { status: 'failed', error: message(error) };
-      }
-      if (!this.closed) this.index.settle(record.roomId, record.id, result);
-    };
-    const done = settle().finally(() => this.active.delete(record.id));
-    if (wait) {
-      await done;
-      return this.record(record.roomId, record.id);
-    }
-    void done.catch(error => this.logger.error(message(error)));
-    return record;
+    void this.dispatch(record.id, input)
+      .catch((error): WorkflowOutcome => ({ status: 'failed', error: message(error) }))
+      .then(result => {
+        if (!this.closed) this.index.settle(record.roomId, record.id, result);
+      })
+      .catch(error => this.logger.error(message(error)))
+      .finally(() => this.active.delete(record.id));
   }
 
-  private async reconcile(record: WorkflowRun): Promise<WorkflowRun> {
-    if (record.status !== 'running' || this.active.has(record.id)) return record;
-    // The previous process may have stopped between writing a task/checkpoint and updating the index.
-    let outcome: WorkflowOutcome | { status: 'suspended' };
-    if (record.taskId) {
-      const task = this.state.getTask(record.taskId);
-      outcome = task && task.roomId === record.roomId ? fromTask(task) :
-        { status: 'failed', error: '服务在派发任务时中断' };
-    } else {
-      outcome = { status: 'failed', error: '服务中断，请重新发起工作流' };
+  private reconcile(record: WorkflowRun): WorkflowRun {
+    if (record.status !== 'running' && record.status !== 'completed') return record;
+    const task = record.taskId ? this.state.getTask?.(record.taskId) : undefined;
+    const root = task?.roomId === record.roomId ? task : undefined;
+    if (record.status === 'running' && !this.active.has(record.id)) {
+      // Recover a lost settlement from the existing task, never by re-dispatching it.
+      const outcome: WorkflowOutcome = root ? executionOutcome(root)
+        : { status: 'failed', error: '服务在派发任务时中断，请重新发起工作流' };
+      if (outcome.status !== 'running') {
+        this.index.settle(record.roomId, record.id, outcome);
+        record = this.record(record.roomId, record.id);
+      }
     }
-    if (!this.active.has(record.id)) this.index.settle(record.roomId, record.id, outcome);
-    return this.record(record.roomId, record.id);
+    if (!root) return record;
+    const children = this.state.listChildTasks?.(record.roomId, root.id) ?? [];
+    // QA calls are evidence, not deliverables. Rework is followed through its source only:
+    // an abandoned attempt or a previous failed review cannot override the latest verdict.
+    const contributors = [root, ...children.filter(child =>
+      child.roomId === record.roomId && !child.reviewOf && !child.reworkOf)];
+    return projectTasks(record, contributors.map(source => latestTask(source, this.state)));
   }
 }

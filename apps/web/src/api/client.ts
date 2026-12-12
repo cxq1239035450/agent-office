@@ -26,7 +26,19 @@ import type {
   ResumeWorkflowRequest,
 } from '@agent-office/shared';
 
+export interface RoomRecoveryEntry {
+  key: string;
+  folderPath: string;
+  roomId?: string;
+  name?: string;
+  issue?: string;
+  removed: boolean;
+  backups: Array<{ id: string; createdAt: string; name: string; agentCount: number }>;
+}
+
 export interface ProviderHealth {
+  checkedAt?: string;
+  diagnostic?: 'detected' | 'unavailable' | 'login_required' | 'timeout' | 'models_unverified' | 'incompatible' | 'error';
   available: boolean;
   reason?: string;
   version?: string;
@@ -81,6 +93,19 @@ class HttpResponseError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+function responseErrorText(body: string, status: number) {
+  try {
+    const data = JSON.parse(body);
+    const message: unknown = data?.message ?? data?.error;
+    if (typeof message === 'string' && message.trim()) return message.trim();
+    if (Array.isArray(message)) {
+      const lines = message.filter((line) => typeof line === 'string' && line.trim());
+      if (lines.length) return lines.join('；');
+    }
+  } catch { /* Responses from older servers may be plain text. */ }
+  return body.trim() || `HTTP ${status}`;
+}
+
 async function request<T>(
   url: string,
   init?: RequestInit,
@@ -113,7 +138,7 @@ async function request<T>(
 
   if (!res.ok) {
     const text = await res.text();
-    throw new HttpResponseError(res.status, text || `HTTP ${res.status}`);
+    throw new HttpResponseError(res.status, responseErrorText(text, res.status));
   }
   const json = (await res.json()) as T;
   if (
@@ -132,6 +157,11 @@ async function request<T>(
  * UI components must call methods on `api` rather than invoking raw `fetch` directly.
  */
 export const api = {
+  listRoomRecovery: () => request<RoomRecoveryEntry[]>('/api/room-recovery'),
+  restoreRoom: (key: string, backupId: string) => request<RoomConfig>(`/api/room-recovery/${encodeURIComponent(key)}/restore`, { method: 'POST', body: JSON.stringify({ backupId }) }),
+  retryRoom: (key: string) => request<RoomConfig>(`/api/room-recovery/${encodeURIComponent(key)}/retry`, { method: 'POST' }),
+  reviewTask: (roomId: string, taskId: string) => request<TaskRecord>(`/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/review`, { method: 'POST' }),
+  reworkTask: (roomId: string, taskId: string) => request<TaskRecord>(`/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/rework`, { method: 'POST' }),
   getWorkflowAvailability: async (roomId: string, signal?: AbortSignal): Promise<WorkflowAvailability> => {
     try {
       const status = await request<WorkflowAvailability>(
@@ -160,7 +190,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   getSnapshot: (signal?: AbortSignal) => request<OfficeSnapshot>('/api/snapshot', { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) }),
-  getHealth: () => request<HealthResponse>('/api/health'),
+  getHealth: (force = false) => request<HealthResponse>(force ? '/api/health?refresh=1' : '/api/health'),
   listRooms: (signal?: AbortSignal) => request<RoomConfig[]>('/api/rooms', { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) }),
   initDefaultRooms: () =>
     request<RoomConfig[]>('/api/rooms/init-defaults', { method: 'POST' }),

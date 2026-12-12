@@ -1,3 +1,4 @@
+import './fixtures/local-only.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -192,7 +193,8 @@ test('fresh and restarted ephemeral-port server refreshes persisted MCP URLs and
     const env = { ...process.env, PORT: '0', AGENT_OFFICE_DATA_DIR: root };
     delete env.AGENT_OFFICE_SERVER_URL;
     delete env.AGENT_OFFICE_SESSION_TOKEN;
-    const child = spawn(process.execPath, [serverEntry], { cwd: repoRoot, env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    const child = spawn(process.execPath, ['--require', './tests/fixtures/local-only.cjs', serverEntry],
+      { cwd: repoRoot, env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     const exited = once(child, 'exit');
     let stderr = '';
     child.stderr.on('data', b => (stderr += b));
@@ -281,7 +283,7 @@ test('zero-change delegated worker task auto-reclaims ephemeral git worktree and
     worktreePath: join(f.root, '.agent-office', 'worktrees', 'w1'),
     worktreeBranch: 'agent-office/worker/12345678',
   });
-  f.worktree.summarizeWorktreeChanges = async () => undefined;
+  f.worktree.verifiedChanges = async () => [];
   f.worktree.removeWorktree = async (folder, wtPath, branch) => {
     removed.push({ folder, wtPath, branch });
     return { removed: true };
@@ -367,7 +369,7 @@ test('zero-change delegated run does not store reclaimed worktree in session and
       ? { workingDir: ptWt, isolated: true, worktreePath: ptWt, worktreeBranch: 'agent-office/worker/pt' }
       : { workingDir: delWt, isolated: true, worktreePath: delWt, worktreeBranch: 'agent-office/worker/del' };
   };
-  f.worktree.summarizeWorktreeChanges = async wtPath => (wtPath === ptWt ? '1 file changed' : undefined);
+  f.worktree.verifiedChanges = async (_, wtPath) => wtPath === ptWt ? [{ status: 'M', path: 'page.tsx' }] : [];
   f.worktree.removeWorktree = async () => ({ removed: true });
   let runIdx = 0;
   f.runtime.setAdapter('codex', {

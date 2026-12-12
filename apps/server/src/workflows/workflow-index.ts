@@ -35,17 +35,31 @@ export class WorkflowIndex {
     if (!columns.has('target_name')) this.db.exec('ALTER TABLE office_workflow_runs ADD COLUMN target_name TEXT');
   }
 
-  saveInput(id: string, input: WorkflowInput): void { this.db.prepare('INSERT INTO office_workflow_inputs VALUES (?, ?)').run(id, JSON.stringify(input)); }
-  getInput(id: string): WorkflowInput | undefined { const row = this.db.prepare('SELECT input_json FROM office_workflow_inputs WHERE id = ?').get(id); return row ? JSON.parse(String(row.input_json)) : undefined; }
+  getInput(id: string): WorkflowInput | undefined {
+    const row = this.db.prepare('SELECT input_json FROM office_workflow_inputs WHERE id = ?').get(id);
+    return row ? JSON.parse(String(row.input_json)) : undefined;
+  }
+
   close(): void { this.db.close(); }
 
-  create(id: string, roomId: string, prompt: string, targetName: string, workerId?: string): WorkflowRun {
+  /** Never expose a suspended workflow without its replay input, or an unapproved run as running. */
+  create(id: string, input: WorkflowInput, targetName: string): WorkflowRun {
+    const { roomId, prompt, workerId } = input;
+    const status = input.requireApproval ? 'suspended' : 'running';
     const now = new Date().toISOString();
-    this.db.prepare(`INSERT INTO office_workflow_runs
-      (id, room_id, prompt, worker_id, target_name, status, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'running', ?, ?)`)
-      .run(id, roomId, prompt, workerId ?? null, targetName, now, now);
-    return { id, roomId, prompt, workerId, targetName, status: 'running', createdAt: now, updatedAt: now };
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare(`INSERT INTO office_workflow_runs
+        (id, room_id, prompt, worker_id, target_name, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, roomId, prompt, workerId ?? null, targetName, status, now, now);
+      this.db.prepare('INSERT INTO office_workflow_inputs (id, input_json) VALUES (?, ?)').run(id, JSON.stringify(input));
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return { id, roomId, prompt, workerId, targetName, status, createdAt: now, updatedAt: now };
   }
 
   get(roomId: string, id: string): WorkflowRun | undefined {
@@ -59,10 +73,10 @@ export class WorkflowIndex {
       WHERE room_id = ? ORDER BY created_at DESC, rowid DESC`).all(roomId).map(row => this.map(row));
   }
 
-  claimResume(roomId: string, id: string): boolean {
-    return !!this.db.prepare(`UPDATE office_workflow_runs SET status = 'running', updated_at = ?
+  decide(roomId: string, id: string, approved: boolean, comment?: string): boolean {
+    return !!this.db.prepare(`UPDATE office_workflow_runs SET status = ?, summary = ?, updated_at = ?
       WHERE room_id = ? AND id = ? AND status = 'suspended' AND task_id IS NULL`)
-      .run(new Date().toISOString(), roomId, id).changes;
+      .run(approved ? 'running' : 'rejected', approved ? null : comment || '审批已拒绝', new Date().toISOString(), roomId, id).changes;
   }
 
   claimTask(roomId: string, id: string): boolean {
@@ -71,12 +85,11 @@ export class WorkflowIndex {
       .run(new Date().toISOString(), roomId, id).changes;
   }
 
-  settle(roomId: string, id: string, outcome: WorkflowOutcome | { status: 'suspended' }): void {
+  settle(roomId: string, id: string, outcome: WorkflowOutcome): void {
     this.db.prepare(`UPDATE office_workflow_runs SET status = ?, updated_at = ?, summary = ?, error = ?
       WHERE room_id = ? AND id = ? AND status = 'running'`).run(
       outcome.status, new Date().toISOString(),
-      'summary' in outcome ? outcome.summary ?? null : null,
-      'error' in outcome ? outcome.error ?? null : null,
+      outcome.summary ?? null, outcome.error ?? null,
       roomId, id,
     );
   }

@@ -78,7 +78,7 @@ server.tool(
 
 server.tool(
   'delegate_task',
-  'Non-blocking Super-Agent task delegation: assign a task with an explicit Mandate to an isolated worker agent (returns taskId immediately so multiple workers can run in parallel; after dispatching all workers, call wait_for_tasks to suspend without polling until all workers notify completion).',
+  'Assign a scoped task to an isolated worker. Dispatch independent tasks in parallel, then call wait_for_tasks with the returned ids, even for a single assignment. Worktree changes trigger independent review by a different model and at most one automatic rework and re-review. Do not duplicate QA, edit the main folder or merge changes yourself.',
   {
     agentId: z.string().describe('Target worker agent ID'),
     instruction: z.string().describe('Actionable task instruction for the worker'),
@@ -92,12 +92,12 @@ server.tool(
       .boolean()
       .optional()
       .describe(
-        'False (default) dispatches asynchronously and returns taskId immediately; true waits for completion and returns Inline Summary + Spill log handle.',
+        'False (default) returns the task record with id immediately. True waits for CLI execution and returns its summary and available review. Execution completion alone is not acceptance.',
       ),
     isolateWorktree: z
       .boolean()
       .optional()
-      .describe('Allocate an isolated Git worktree for concurrent editing (default: true)'),
+      .describe('Keep true (default) for all changes so they can be reviewed in an isolated Git worktree.'),
     autoWakeLead: z
       .boolean()
       .optional()
@@ -170,7 +170,7 @@ if (AGENT_ROLE === 'lead') {
   const workflowUrl = `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/workflows`;
   server.tool(
     'start_workflow',
-    'Dispatch one durable assignment to a worker. Set requireApproval for a human decision before execution. Return the run ID to the user. On an ambiguous connection failure, inspect workflow history before retrying.',
+    'Dispatch one durable assignment. Set requireApproval for a human decision before execution. Return the run ID for tracking, including independent review of changes. Do not dispatch duplicate work or QA. On an ambiguous connection failure, inspect workflow history before retrying.',
     {
       prompt: z.string().trim().min(1),
       workerId: z.string().trim().min(1).describe('Target specialist from list_room_agents'),
@@ -200,7 +200,7 @@ if (AGENT_ROLE === 'lead') {
 
 server.tool(
   'wait_for_tasks',
-  'Event-driven Fork-Join barrier: suspend the Lead Agent in a waiting state (zero polling, Watchdog paused) until ALL specified delegated worker tasks finish and notify back, then wake up with all workers Inline Summaries at once.',
+  'Wait without polling for all delegated tasks, including automatic review and rework. On timeout wait again only for pending ids. Inspect each task’s effectiveTaskId, status, summary and review (issues, checks, evidence). allCompleted means settled, not accepted: for changes require status=completed and review.status=passed for the effective version. Never interpret this as merged.',
   {
     taskIds: z
       .array(z.string())
@@ -254,7 +254,7 @@ server.tool(
 
 server.tool(
   'check_task_status',
-  'Check the status and Inline Summary of a specific delegated taskId, or list recent room tasks when taskId is omitted.',
+  'Inspect a task record, including status, summary and review when available, or list recent tasks. For a superseded version follow review.reworkTaskId. CLI completion alone does not establish that changes passed review. Use wait_for_tasks instead of polling.',
   {
     taskId: z
       .string()

@@ -58,6 +58,7 @@ export function App() {
     snapshot,
     health,
     healthFailed,
+    refreshHealth,
     connection,
     tasksError,
     tasksLoading,
@@ -388,8 +389,12 @@ export function App() {
       )}
       {detailTaskId && selectedRoom && !preview && (
         <TaskDetailModal
+          key={detailTaskId}
           room={selectedRoom}
           taskId={detailTaskId}
+          currentTask={visibleTasks.find((task) => task.id === detailTaskId)}
+          onOpen={setDetailTaskId}
+          onTasksChanged={refreshTasks}
           onClose={() => setDetailTaskId(null)}
           onInspectDiff={worktree.inspectDiff}
           onMergeWorktree={worktree.mergeWorktree}
@@ -409,6 +414,7 @@ export function App() {
       {worktree.diffModal && (
         <CodePreviewModal
           mode="diff"
+          task={tasks.find(t => t.id === worktree.diffModal?.taskId)}
           title={`隔离分支变更预览 (${worktree.diffModal.taskId.slice(0, 8)})`}
           diff={worktree.diffModal.diff}
           loading={worktree.diffModal.loading}
@@ -443,6 +449,8 @@ export function App() {
         />
       )}
       <StudioHeader
+        onRefreshHealth={refreshHealth}
+        tasks={tasks}
         view={view}
         onViewChange={setView}
         health={health}

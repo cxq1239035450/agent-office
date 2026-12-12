@@ -77,7 +77,9 @@ test('Factory availability probes version and help, with bounded timeout and no 
   assert.equal(result.version, '1.24.0');
   assert.deepEqual(h.calls.map(c => c.args), [['--version'], ['exec', '--help']]);
   const timeout = harness(() => {}, { probeTimeoutMs: 10 });
-  assert.equal((await timeout.adapter.checkAvailable()).available, false);
+  const timedOut = await timeout.adapter.checkAvailable();
+  assert.equal(timedOut.available, false);
+  assert.match(timedOut.reason, /超时/);
   assert.equal(timeout.kills.length, 1);
 });
 

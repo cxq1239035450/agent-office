@@ -5,6 +5,7 @@ import { Module } from '@nestjs/common';
 import { OfficeGateway } from './gateway/office.gateway';
 import { MemoryService } from './memory/memory.service';
 import { RoomsController } from './rooms/rooms.controller';
+import { RoomRecoveryController } from './rooms/room-recovery.controller';
 import { RoomsService } from './rooms/rooms.service';
 import { RuntimeService } from './runtime/runtime.service';
 import { WatchdogService } from './runtime/watchdog.service';
@@ -22,7 +23,7 @@ import { WorkflowsController } from './workflows/workflows.controller';
  * - Isolated Git worktrees, process watchdog, and dual-CLI runtime (`RuntimeService`)
  */
 @Module({
-  controllers: [RoomsController, SnapshotController, WorkflowsController],
+  controllers: [RoomsController, RoomRecoveryController, SnapshotController, WorkflowsController],
   providers: [
     StateStoreService,
     SnapshotService,

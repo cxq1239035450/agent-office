@@ -14,6 +14,16 @@
 
 工作流使用内置执行器，审批和执行记录存储在 agent-office.sqlite，无需额外安装运行时。旧版等待审批的任务需重新发起。
 
+### 独立站维护、翻译与复查
+
+1. 项目需要有 Git 提交。为维护、翻译人员分别选择明确的模型，另设一名名称或职位含「独立复查」「验收」或「QA」的专员。复查员必须与执行者是不同员工、不同模型。换 CLI、切换推理档位或使用不明确的模型别名不算独立。
+2. 从「工作流」选择「独立站维护」或「多语种翻译」，填写目标，核对执行人和验收要求。勾选的人工确认发生在派单前。直接派给专员的 Git 工作树改动也会进入相同复查流程。
+3. 在任务详情查看执行状态、复查结论、版本、问题和依据。系统自动检查补丁及常见语言目录中的 JSON 词典。页面、术语和询价流程等由复查员按清单核查；未实测的项目不能当成测试通过。
+4. 首轮明确要求返工时，原专员在同一工作树修复一次，再独立复查。仍未通过时转人工处理。配置缺失、返回格式不符、服务重启中断时不自动重放写操作，请按提示重试或重新派单。任务列表可筛选「需处理」。
+5. 通过后由用户查看 Diff 并合并。服务端检查复查员工、模型、版本和主目录受影响文件；内容变化或回滚后须重新复查。旧任务未记录执行模型时，需要重新派单。
+
+侧栏「工作室恢复」可重试加载、找回移除的工作室或恢复配置。每个目录保留最近 20 个配置快照，范围是工作室配置，不包含项目源文件。点击顶部 CLI 状态可查看检测结果、最近任务和重新检测；检测到可执行文件不等同于已确认登录。
+
 **Factory CLI 接入**：在运行 Office 后端的同一台电脑上安装官方 Droid CLI，并先完成 Factory 登录或在启动后端的环境中设置 FACTORY_API_KEY。执行 droid --version 和 droid exec --help 检查安装；GUI 程序本身不等于 CLI 已安装。
 
 打开工作室成员配置，选择 **Factory CLI**，选择发现的模型或输入模型 ID。也可留空使用 CLI 默认值。后端使用 droid exec --output-format stream-json --auto medium 调用，支持实时日志、会话续接、停止任务和 Git worktree 隔离。不会使用 --skip-permissions-unsafe。
@@ -45,7 +55,7 @@ Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配�
   - **四步自进化飞轮**：任务前自动按预算注入长期记忆与挂载的 `SKILL.md` 路径 → 执行中通过 MCP 工具 `record_memory` / `evolve_playbook` 主动沉淀架构事实与改进 SOP → 任务后自动提取尾块标记并将报错/审批驳回原因归档为「避坑铁律」→ 超出容量阈值时自动压缩去重，完整流水保留于 `lessons.jsonl`。
 - **Git Worktree 并发隔离、三方合并与一键回滚**
   - 专员在 Git 仓库内执行修改时自动分配独立 `.agent-office/worktrees/<agent>-<task>` 分支，基于 `baseCommit + -z` 精确识别已提交（committed）、未跟踪及中文路径变更。
-  - 右侧任务面板支持一键 **「查看 Diff」** 与 **「合并到主目录」**（自动执行 `git merge-file` 三方合并与冲突拦截保护，合并前自动备份快照并支持一键 **「撤销合并」**，方便本地预览站点实时热更新）。
+  - 右侧任务面板支持 **「查看 Diff」** 与 **「合并到主目录」**。若三方合并会引入未复查的内容，需先同步主目录改动再复查。合并前自动备份，支持 **「撤销合并」**。
 - **无损受管配置同步与多重安全边界**
   - 绝不触碰或污染被管理项目根目录原有的 `AGENTS.md`（团队清单仅保存在 `.agent-office/AGENTS.md`），并使用受管区块（`# BEGIN:agent-office-mcp` 及 `_agentOfficeManaged` JSON 合并）增量更新 `.codex/config.toml` 与 `.agents/mcp_config.json`。
   - 内置 `realpath + path.relative` 防目录越界、文件并发原子写锁（`withFileLock` + `atomicWriteFile`）、单员工任务串行队列、Watchdog 无心跳死锁拦截、本机回环 CORS 限制以及 Electron `sandbox: true` 沙箱隔离。
@@ -310,7 +320,7 @@ pnpm test
 
 ### CLI 调度与超时诊断
 
-Factory 主管使用 High 编排权限并限制为工作室 MCP、只读检索和 Script 工具；不开放 shell、文件编辑或其他 MCP。Factory 员工维持 Medium。工具权限取消会报告失败，不能当作交付完成。独立复查由主管派发，员工不得递归委派。
+Factory 主管使用 High 编排权限并限制为工作室 MCP、只读检索和 Script 工具；不开放 shell、文件编辑或其他 MCP。Factory 员工维持 Medium，独立复查仅开放文件读取与检索。独立复查由服务端自动派发，主管通过 `wait_for_tasks` 核对 `effectiveTaskId` 和 `review.status`。员工不得递归委派。
 
 看门狗默认允许启动静默 5 分钟、模型响应静默 10 分钟、工具静默 15 分钟；单次工具执行上限 30 分钟。人工审批和等待子任务暂停计时。不伪造心跳；超时提示包含阶段。可分别使用 AGENT_OFFICE_WATCHDOG_STARTUP_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TOOL_IDLE_TIMEOUT_MS、AGENT_OFFICE_WATCHDOG_TOOL_TIMEOUT_MS 配置毫秒值。旧通用超时设置仍覆盖未单独配置的阶段。
 

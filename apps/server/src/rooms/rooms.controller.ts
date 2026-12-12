@@ -51,12 +51,11 @@ export class RoomsController {
   }
 
   @Get('health')
-  async health(@Query('fast') fast?: string) {
+  async health(@Query('fast') fast?: string, @Query('refresh') refresh?: string) {
     if (fast === '1' || fast === 'true') {
       const cached = this.runtimeService.getCachedProviders();
-      if (!cached) {
-        void this.runtimeService.checkProviders().catch(() => {});
-      }
+      // Token bootstrap and MCP clients must not launch model CLIs. The UI explicitly
+      // requests a full health check when it connects or the user presses refresh.
       return {
         ok: true,
         sessionToken: getServerSessionToken(),
@@ -67,7 +66,7 @@ export class RoomsController {
         },
       };
     }
-    const providers = await this.runtimeService.checkProviders();
+    const providers = await this.runtimeService.checkProviders(refresh === '1');
     return {
       ok: true,
       sessionToken: getServerSessionToken(),
@@ -598,6 +597,16 @@ export class RoomsController {
       task.worktreePath,
       task.worktreeBranch,
     );
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/review')
+  reviewTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
+    return this.runtimeService.reviewTask(this.roomsService.getRoom(roomId), taskId);
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/rework')
+  reworkTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
+    return this.runtimeService.reworkTask(this.roomsService.getRoom(roomId), taskId);
   }
 
   @Post('rooms/:roomId/tasks/:taskId/merge')

@@ -95,17 +95,17 @@ export class FactoryAdapter implements CliRuntimeAdapter {
     return bin.command;
   }
 
-  private probe(command: string, args: string[]): Promise<{ ok: boolean; output: string }> {
+  private probe(command: string, args: string[]): Promise<{ ok: boolean; output: string; timedOut?: boolean }> {
     return new Promise(resolve => {
       let child: ChildProcessWithoutNullStreams;
       try { child = this.spawnProcess(command, args, { shell: false, windowsHide: true, stdio: 'pipe' }); }
       catch { resolve({ ok: false, output: '' }); return; }
       let output = '', settled = false;
-      const finish = (ok: boolean) => {
+      const finish = (ok: boolean, timedOut = false) => {
         if (settled) return;
-        settled = true; clearTimeout(timer); resolve({ ok, output });
+        settled = true; clearTimeout(timer); resolve({ ok, output, timedOut });
       };
-      const timer = setTimeout(() => { this.stopProcess(child); finish(false); }, this.probeTimeoutMs);
+      const timer = setTimeout(() => { finish(false, true); this.stopProcess(child); }, this.probeTimeoutMs);
       child.stdin.on('error', () => {});
       child.stdin.end();
       child.stdout.setEncoding('utf8');
@@ -120,10 +120,12 @@ export class FactoryAdapter implements CliRuntimeAdapter {
     try {
       const command = this.binary();
       const version = await this.probe(command, ['--version']);
+      if (version.timedOut) return { available: false, reason: 'Factory CLI 版本检测超时。' };
       if (!version.ok) return { available: false, reason: '未找到可运行的 Factory CLI。安装 Droid，或设置 AGENT_OFFICE_FACTORY_BIN 后重启后端。' };
       const help = await this.probe(command, ['exec', '--help']);
+      if (help.timedOut) return { available: false, version: version.output.trim(), reason: 'Factory CLI 功能检测超时。' };
       if (!help.ok || !help.output.includes('stream-json')) return {
-        available: false, reason: '当前 Droid 不支持所需的 headless JSON 模式，请更新 Factory CLI。',
+        available: false, version: version.output.trim(), reason: '当前 Droid 不支持所需的 headless JSON 模式，请更新 Factory CLI。',
       };
       let settings: unknown = {};
       try { settings = JSON.parse(readFileSync(join(this.settingsDirectory, 'settings.json'), 'utf8')); } catch { /* Defaults from CLI help. */ }
@@ -135,12 +137,13 @@ export class FactoryAdapter implements CliRuntimeAdapter {
   }
 
   async runTask(request: RunTaskRequest, onEvent: OfficeEventListener, onOutput?: HeartbeatListener): Promise<RunTaskResult> {
+    const review = request.readOnlyReview === true;
     const taskId = request.taskId ?? randomUUID();
     let command: string, model: string | undefined, sessionId: string | undefined;
     try {
       command = this.binary();
       model = sanitizeCliIdentifier(request.agent.model, 'model');
-      sessionId = sanitizeCliIdentifier(request.sessionId, 'sessionId');
+      sessionId = review ? undefined : sanitizeCliIdentifier(request.sessionId, 'sessionId');
     } catch (error) { return { success: false, output: '', error: error instanceof Error ? error.message : 'Factory 参数无效。' }; }
     const emit = (status: AgentWorkStatus, bubbleText: string, detail?: string) => onEvent({
       id: randomUUID(), timestamp: new Date().toISOString(), taskId,
@@ -148,20 +151,23 @@ export class FactoryAdapter implements CliRuntimeAdapter {
     });
     const prompt = [
       `[Role: ${request.agent.title}]\n${request.agent.instructions}`,
-      request.skillContext, request.memoryContext,
+      request.skillContext, !review && request.memoryContext,
       request.mandate && `[Mandate]\n${request.mandate}`,
-      !sessionId && request.priorSummary && `[Previous task summary]\n${request.priorSummary}`,
+      !review && !sessionId && request.priorSummary && `[Previous task summary]\n${request.priorSummary}`,
       `[Task]\n${request.prompt}`,
     ].filter(Boolean).join('\n\n');
     const cwd = request.workingDir ?? request.room.folderPath;
-    const isLead = request.agent.roleType === 'lead' && cwd === request.room.folderPath;
+    const isLead = !review && request.agent.roleType === 'lead' && cwd === request.room.folderPath;
     // Headless Medium cancels write-capable MCP orchestration instead of prompting.
     // Give the router High only with a tool allowlist: no shell, edits, unrelated
     // MCP servers or native subagents. Workers retain Medium and server role checks.
     const routerTools = ['Read', 'Grep', 'Glob', 'LS', 'TodoWrite', 'ToolSearch',
       'Script', 'WaitForScript', 'MCP:agent-office-orchestrator'].join(',');
-    const args = ['exec', '--output-format', 'stream-json', '--auto', isLead ? 'high' : 'medium',
-      ...(isLead ? ['--only-tools', routerTools] : []),
+    // Default Droid exec is read-only. Restrict reviews to file inspection without MCP or shell.
+    const permissions = review
+      ? ['--only-tools', 'Read,Grep,Glob,LS']
+      : ['--auto', isLead ? 'high' : 'medium', ...(isLead ? ['--only-tools', routerTools] : [])];
+    const args = ['exec', '--output-format', 'stream-json', ...permissions,
       ...(model ? ['--model', model] : []), ...(sessionId ? ['--session-id', sessionId] : [])];
     emit('thinking', `Factory${model ? ` · ${model}` : ''}`);
     return new Promise(resolve => {
@@ -171,7 +177,7 @@ export class FactoryAdapter implements CliRuntimeAdapter {
           cwd, shell: false, windowsHide: true, stdio: 'pipe', detached: process.platform !== 'win32',
           env: buildEnvWithGit({
             AGENT_OFFICE_SERVER_URL: process.env.AGENT_OFFICE_SERVER_URL ?? `http://127.0.0.1:${process.env.PORT ?? 3001}`,
-            AGENT_OFFICE_SESSION_TOKEN: getServerSessionToken(), AGENT_OFFICE_ROOM_ID: request.room.id,
+            AGENT_OFFICE_SESSION_TOKEN: review ? undefined : getServerSessionToken(), AGENT_OFFICE_ROOM_ID: request.room.id,
             AGENT_OFFICE_AGENT_ID: request.agent.id,
             AGENT_OFFICE_ROLE: isLead ? 'lead' : 'worker',
             AGENT_OFFICE_TASK_ID: taskId,
@@ -204,7 +210,7 @@ export class FactoryAdapter implements CliRuntimeAdapter {
             /Tool execution cancelled by user/i.test(JSON.stringify(value.error ?? value))) {
           failure = 'Factory 工具调用被取消，派单或写入可能未完成。请检查 CLI 工具权限或人工取消记录；不能将此任务视为完成。';
         }
-        if (typeof value.session_id === 'string' && identifier.test(value.session_id)) sessionId = value.session_id;
+        if (!review && typeof value.session_id === 'string' && identifier.test(value.session_id)) sessionId = value.session_id;
         if (value.type === 'error' || value.is_error === true || value.isError === true && value.type === 'completion') {
           failure = typeof value.message === 'string' ? value.message : 'Droid 报告执行错误。';
         }

@@ -17,6 +17,7 @@ export function useOfficeConnection(revision: number) {
   const [connection, setConnection] = useState('连接中');
   const [tasksError, setError] = useState('');
   const refreshRef = useRef<() => void>(() => {});
+  const probeRef = useRef<() => Promise<boolean>>(async () => false);
 
   useEffect(() => {
     let disposed = false;
@@ -70,23 +71,26 @@ export function useOfficeConnection(revision: number) {
       }
     };
 
-    const refreshHealth = async (): Promise<string | undefined> => {
+    let probeRequest = 0;
+    const refreshHealth = async (force = false): Promise<boolean> => {
+      const requestId = ++probeRequest;
       try {
-        const h = await api.getHealth();
+        const h = await api.getHealth(force);
+        if (disposed || requestId !== probeRequest) return false;
+        if (!h.ok || !h.providers) throw new Error('Invalid health response');
         if (h.sessionToken) {
           setClientSessionToken(h.sessionToken);
         }
-        if (!disposed) {
-          setHealth(h);
-          setHealthFailed(false);
-          useOfficeStore.getState().setProviderCatalog(h.providers);
-        }
-        return h.sessionToken;
+        setHealth(h);
+        setHealthFailed(false);
+        useOfficeStore.getState().setProviderCatalog(h.providers);
+        return true;
       } catch {
-        if (!disposed) setHealthFailed(true);
-        return undefined;
+        if (!disposed && requestId === probeRequest) setHealthFailed(true);
+        return false;
       }
     };
+    probeRef.current = () => refreshHealth(true);
 
     refreshRef.current = () => {
       void refresh();
@@ -162,6 +166,7 @@ export function useOfficeConnection(revision: number) {
       clearTimeout(retry);
       socket?.close();
       refreshRef.current = () => {};
+      probeRef.current = async () => false;
     };
   }, []);
 
@@ -173,6 +178,7 @@ export function useOfficeConnection(revision: number) {
     snapshot,
     health,
     healthFailed,
+    refreshHealth: () => probeRef.current(),
     connection,
     tasksError,
     tasksLoading: !snapshot && !tasksError,

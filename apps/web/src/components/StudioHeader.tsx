@@ -1,6 +1,9 @@
+import { useState } from "react";
+import type { CliProvider, TaskRecord } from "@agent-office/shared";
 import type { HealthResponse } from "../api/client";
 import { ENGINE_IDS, ENGINE_LABELS } from "../engines";
 import { Icon } from "./Icon";
+import { EngineDiagnostics, describeProbe } from "./EngineDiagnostics";
 
 export type OfficeView = "studio" | "building";
 
@@ -9,6 +12,8 @@ interface Props {
   onViewChange: (view: OfficeView) => void;
   health: HealthResponse | null;
   healthFailed: boolean;
+  onRefreshHealth: () => Promise<boolean>;
+  tasks: TaskRecord[];
   /** 仅在办公区视图展示，大楼视图下不属于任何单一工作区。 */
   previewUrl?: string;
   pendingApprovalCount: number;
@@ -35,6 +40,8 @@ export function StudioHeader({
   onViewChange,
   health,
   healthFailed,
+  onRefreshHealth,
+  tasks,
   previewUrl,
   pendingApprovalCount,
   onOpenApprovals,
@@ -45,6 +52,7 @@ export function StudioHeader({
   rightCollapsed,
   onToggleRight,
 }: Props) {
+  const [diagnostic, setDiagnostic] = useState<CliProvider | null>(null);
   return (
     <header className="app-header studio-header">
       <a
@@ -75,19 +83,20 @@ export function StudioHeader({
       </a>
       <div className="header-engines" aria-label="引擎状态">
         {ENGINE_IDS.map((p) => {
-          const ok = !healthFailed && !!health?.providers[p]?.available;
+          const state = describeProbe(p, health, healthFailed);
           return (
-            <span
+            <button
               key={p}
-              className={`engine-chip ${ok ? "is-ready" : "is-off"}`}
-              title={
-                health?.providers[p]?.reason ?? health?.providers[p]?.version ??
-                (ok ? "引擎已就绪" : "引擎未连接")
-              }
+              type="button"
+              className={`engine-chip ${state.tone}`}
+              title={state.label + " · 查看引擎诊断"}
+              aria-label={`${ENGINE_LABELS[p]} · ${state.label}，查看引擎诊断`}
+              aria-haspopup="dialog"
+              onClick={() => setDiagnostic(p)}
             >
               <i />
               {ENGINE_LABELS[p]}
-            </span>
+            </button>
           );
         })}
         {view === "studio" && previewUrl && (
@@ -102,6 +111,28 @@ export function StudioHeader({
           </button>
         )}
       </div>
+
+      <button
+        type="button"
+        className="btn-icon compact-engine-diagnostics"
+        aria-label="查看引擎诊断"
+        aria-haspopup="dialog"
+        onClick={() => setDiagnostic("codex")}
+      >
+        <Icon name="plug" size={16} />
+      </button>
+      {diagnostic && (
+        <EngineDiagnostics
+          provider={diagnostic}
+          onSelect={setDiagnostic}
+          onClose={() => setDiagnostic(null)}
+          onRefresh={onRefreshHealth}
+          tasks={tasks}
+          health={health}
+          healthFailed={healthFailed}
+          preview={preview}
+        />
+      )}
 
       <div className="header-view-switch" role="group" aria-label="视图切换">
         <button

@@ -58,7 +58,12 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   notifyStateChange(): void { this.changed(); }
   private changed(): void { this.revision++; this.stateEvents.emit('change'); }
   snapshotTasks(): TaskRecord[] {
-    return (this.db.prepare(`WITH ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS room_rank, ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC) AS agent_rank FROM tasks) SELECT * FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR status IN ('queued','running','waiting_approval') ORDER BY created_at DESC`).all() as Record<string, unknown>[])
+    return (this.db.prepare(`WITH ranked AS (SELECT *,
+      ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS room_rank,
+      ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC) AS agent_rank FROM tasks)
+      SELECT * FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR status IN ('queued','running','waiting_approval')
+      OR json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')
+      ORDER BY created_at DESC`).all() as Record<string, unknown>[])
       .map(row => this.mapTaskRow(row));
   }
   private readonly approvalEvents = new EventEmitter();
@@ -159,10 +164,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         ON approvals(room_id, status, created_at DESC);
     `);
 
-    try {
-      this.db.exec('ALTER TABLE tasks ADD COLUMN merged_at TEXT;');
-    } catch {
-      // Column already exists
+    const columns = new Set(this.db.prepare('PRAGMA table_info(tasks)').all().map(row => row.name));
+    for (const column of ['merged_at', 'model', 'review_of', 'rework_of', 'review_json']) {
+      if (!columns.has(column)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
     }
   }
 
@@ -179,6 +183,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       WHERE status IN ('queued', 'running', 'waiting_approval')
     `);
     const res = stmt.run(now);
+    // Never replay a write after a crash. Keep the checkout and let the user recheck it.
+    this.db.prepare(`UPDATE tasks SET review_json = json_set(review_json,
+      '$.status', 'blocked', '$.updatedAt', ?, '$.issues', json_array('服务重启中断了复查或返工，请核对当前改动后重新复查。'))
+      WHERE json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')`).run(now);
     this.db
       .prepare(
         `UPDATE approvals
@@ -219,6 +227,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   clearAllData(): void {
     if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_workflow_runs'").get()) {
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_workflow_inputs'").get()) {
+        this.db.exec('DELETE FROM office_workflow_inputs');
+      }
       this.db.exec('DELETE FROM office_workflow_runs');
     }
     this.db.exec(`
@@ -238,8 +249,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           id, room_id, agent_id, agent_name, provider, route_mode,
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
-          heartbeat_at, created_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          heartbeat_at, created_at, completed_at, model, review_of, rework_of, review_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         task.id,
@@ -261,6 +272,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         task.heartbeatAt,
         task.createdAt,
         task.completedAt ?? null,
+        task.model ?? null,
+        task.reviewOf ?? null,
+        task.reworkOf ?? null,
+        task.review ? JSON.stringify(task.review) : null,
       );
     this.changed();
     return task;
@@ -278,6 +293,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         | 'worktreeBranch'
         | 'sessionId'
         | 'mergedAt'
+        | 'review'
         | 'error'
         | 'heartbeatAt'
         | 'completedAt'
@@ -299,6 +315,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           worktree_branch = ?,
           session_id = ?,
           merged_at = ?,
+          review_json = ?,
           error = ?,
           heartbeat_at = ?,
           completed_at = ?
@@ -312,6 +329,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         next.worktreeBranch ?? null,
         next.sessionId ?? null,
         next.mergedAt ?? null,
+        next.review ? JSON.stringify(next.review) : null,
         next.error ?? null,
         next.heartbeatAt,
         next.completedAt ?? null,
@@ -948,6 +966,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       agentId: String(row.agent_id),
       agentName: String(row.agent_name),
       provider: row.provider as TaskRecord['provider'],
+      model: row.model ? String(row.model) : undefined,
+      reviewOf: row.review_of ? String(row.review_of) : undefined,
+      reworkOf: row.rework_of ? String(row.rework_of) : undefined,
+      review: row.review_json ? JSON.parse(String(row.review_json)) : undefined,
       routeMode: row.route_mode as TaskRecord['routeMode'],
       parentTaskId: row.parent_task_id ? String(row.parent_task_id) : undefined,
       mandate: row.mandate ? String(row.mandate) : undefined,

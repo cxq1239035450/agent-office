@@ -1,4 +1,6 @@
-export type WorkflowStatus = 'running' | 'suspended' | 'completed' | 'failed' | 'rejected';
+import type { TaskReview } from './runtime.js';
+
+export type WorkflowStatus = 'running' | 'suspended' | 'completed' | 'failed' | 'rejected' | 'reviewing' | 'changes_requested' | 'blocked';
 
 export interface WorkflowAvailability {
   available: boolean;
@@ -18,6 +20,7 @@ export interface ResumeWorkflowRequest {
 }
 
 export interface WorkflowRun {
+  review?: TaskReview;
   id: string;
   roomId: string;
   prompt: string;

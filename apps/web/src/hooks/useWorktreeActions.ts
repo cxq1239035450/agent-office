@@ -25,7 +25,7 @@ export interface DiffModalState {
 interface Options {
   room: RoomConfig | null;
   tasks: TaskRecord[];
-  /** 合并 / 回滚会改变任务记录上的 mergedAt，调用方需要重新拉取快照。 */
+  /** 合并 / 回滚会改变 mergedAt，合并失败也可能让复查结果过期。 */
   onTasksChanged: () => void;
   onError: (message: string) => void;
   /** 把合并 / 回滚结果回显到当前沟通对象的指令栏输出区。 */
@@ -95,17 +95,21 @@ export function useWorktreeActions({
     if (!room) return;
     try {
       const res = await api.mergeTaskWorktree(room.id, taskId);
-      onTasksChanged();
       if (!res.merged && res.conflicts?.length) {
+        setDiffModal((prev) => prev?.taskId === taskId ? { ...prev, error: res.message } : prev);
         onError(res.message);
         return;
       }
-      if (diffModal?.taskId === taskId) {
-        setDiffModal((prev) => (prev ? { ...prev, merged: res.merged } : null));
-      }
+      setDiffModal((prev) => prev?.taskId === taskId
+        ? { ...prev, merged: res.merged, error: res.merged ? undefined : res.message }
+        : prev);
       onReport(`${res.message}\n${res.appliedFiles.slice(0, 8).join("\n")}`);
     } catch (e) {
-      onError(`合并失败：${message(e)}`);
+      const error = `合并失败：${message(e)}`;
+      setDiffModal((prev) => prev?.taskId === taskId ? { ...prev, error } : prev);
+      onError(error);
+    } finally {
+      onTasksChanged();
     }
   }
 

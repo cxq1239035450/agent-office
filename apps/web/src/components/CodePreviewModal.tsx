@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   FileContentPreview,
+  TaskRecord,
   WorktreeDiffResult,
 } from "@agent-office/shared";
 import { Icon } from "./Icon";
+import { mergeBlockReason } from "./TaskReviewPanel";
 import "../styles/memoryModal.css";
 
 interface FilePreviewProps {
@@ -19,6 +21,7 @@ interface DiffPreviewProps {
   mode: "diff";
   title: string;
   diff: WorktreeDiffResult | null;
+  task?: TaskRecord;
   loading: boolean;
   merged?: boolean;
   error?: string;
@@ -31,6 +34,9 @@ type Props = FilePreviewProps | DiffPreviewProps;
 export function CodePreviewModal(props: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [merging, setMerging] = useState(false);
+  const mergeReason = props.mode === "diff"
+    ? mergeBlockReason(props.task?.id === props.diff?.taskId ? props.task : undefined)
+    : undefined;
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -40,7 +46,7 @@ export function CodePreviewModal(props: Props) {
   }, []);
 
   const handleMerge = async () => {
-    if (props.mode !== "diff") return;
+    if (props.mode !== "diff" || props.merged || mergeReason || merging) return;
     setMerging(true);
     try {
       await props.onMerge();
@@ -122,7 +128,7 @@ export function CodePreviewModal(props: Props) {
         <footer className="memory-modal-footer">
           <span className="muted">
             {props.mode === "diff"
-              ? "合并会将隔离分支中的新增/修改文件直接同步回主工作区，触发本地站点热更新"
+              ? mergeReason ?? "合并会将隔离分支中的新增/修改文件直接同步回主工作区，触发本地站点热更新"
               : "只读文件预览"}
           </span>
           <div style={{ display: "flex", gap: 8 }}>
@@ -135,7 +141,8 @@ export function CodePreviewModal(props: Props) {
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={merging || props.merged}
+                  disabled={merging || props.merged || Boolean(mergeReason)}
+                  title={mergeReason}
                   onClick={handleMerge}
                 >
                   <Icon name="check" size={14} />

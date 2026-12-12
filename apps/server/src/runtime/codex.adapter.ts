@@ -19,7 +19,7 @@ import {
   sanitizeCliIdentifier,
 } from '../common/fs-safety';
 import { getServerSessionToken } from '../common/local-auth';
-import { ORCHESTRATOR_AUTO_APPROVED_TOOLS } from '../common/orchestrator-tools';
+import { LEAD_REVIEW_PROTOCOL, ORCHESTRATOR_AUTO_APPROVED_TOOLS } from '../common/orchestrator-tools';
 
 const MAX_CAPTURE_CHARS = 256_000;
 
@@ -232,6 +232,7 @@ export class CodexAdapter implements CliRuntimeAdapter {
     onEvent: OfficeEventListener,
     onOutput?: HeartbeatListener,
   ): Promise<RunTaskResult> {
+    const review = request.readOnlyReview === true;
     const agentKey = `${request.room.id}:${request.agent.id}`;
     const taskKey = request.taskId ?? randomUUID();
     const cwd = request.workingDir ?? request.room.folderPath;
@@ -240,22 +241,20 @@ export class CodexAdapter implements CliRuntimeAdapter {
       `[Role: ${request.agent.title}]`,
       request.agent.instructions,
       ...(request.skillContext ? [request.skillContext] : []),
-      ...(request.memoryContext
+      ...(!review && request.memoryContext
         ? [
             request.sessionId
               ? [
                   `[长期记忆提醒]\n你的专属长期记忆位于 \`.agent-office/agents/${request.agent.id}/\`。若本轮发现新的项目规律或流程改进，请调用 \`record_memory(agentId="${request.agent.id}", ...)\` / \`evolve_playbook(agentId="${request.agent.id}", ...)\`，或在回复末尾附带 \`<!-- MEMORY_NOTE: ... -->\`。`,
-                  ...(request.agent.roleType === 'lead'
-                    ? [
-                        `[主管并行派单与汇聚唤醒协议]\n向多名专员派发任务时，先连续调用 \`delegate_task(..., wait=false)\` 拿到全部 \`taskId\`，随后立即调用一次 \`wait_for_tasks(taskIds=[...])\` 挂起等待全部专员完成通知（严禁循环调用 \`check_task_status\` 轮询或未收齐回执就提前收尾）。`,
-                      ]
+                  ...(request.agent.roleType === 'lead' && !request.agent.instructions?.includes(LEAD_REVIEW_PROTOCOL)
+                    ? [LEAD_REVIEW_PROTOCOL]
                     : []),
                 ].join('\n\n')
               : request.memoryContext,
           ]
         : []),
       ...(request.mandate ? [`[Mandate / 授权边界]\n${request.mandate}`] : []),
-      ...(request.priorSummary && !request.sessionId
+      ...(!review && request.priorSummary && !request.sessionId
         ? [`[近期线程上下文]\n${request.priorSummary}`]
         : []),
       `[Task]\n${request.prompt}`,
@@ -291,12 +290,12 @@ export class CodexAdapter implements CliRuntimeAdapter {
     };
 
     const selectedModel = sanitizeCliIdentifier(request.agent.model, 'model');
-    const safeSessionId = sanitizeCliIdentifier(request.sessionId, 'sessionId');
+    const safeSessionId = review ? undefined : sanitizeCliIdentifier(request.sessionId, 'sessionId');
     const modelTag = selectedModel ? ` (${selectedModel})` : '';
 
     emit(
       'thinking',
-      request.routeMode === 'pass_through'
+      !review && request.routeMode === 'pass_through'
         ? `直通续接会话${modelTag}，思考中...`
         : `正在分析任务${modelTag}...`,
     );
@@ -305,7 +304,8 @@ export class CodexAdapter implements CliRuntimeAdapter {
 
     return new Promise((resolve) => {
       const modelFlags = selectedModel ? ['-m', selectedModel] : [];
-      const mcpOverrides = buildOrchestratorMcpOverrides(request, cwd);
+      // Reviews never inherit Office write tools, persisted project trust or a prior session.
+      const mcpOverrides = review ? ['-c', 'mcp_servers={}'] : buildOrchestratorMcpOverrides(request, cwd);
       // Headless workers must eventually return a connection failure to their supervisor.
       // Keep the CLI's bounded retry/fallback behavior instead of retrying forever.
       const connectionOverrides = ['-c', 'features.unbounded_connection_retries=false'];
@@ -325,11 +325,10 @@ export class CodexAdapter implements CliRuntimeAdapter {
             '-',
           ]
         : [
-            'exec',
-            '--trust',
+            ...(review ? ['-a', 'never', 'exec', '--ephemeral'] : ['exec', '--trust']),
             '--skip-git-repo-check',
             '-s',
-            'workspace-write',
+            review ? 'read-only' : 'workspace-write',
             ...mcpOverrides,
             ...connectionOverrides,
             ...modelFlags,
@@ -342,7 +341,7 @@ export class CodexAdapter implements CliRuntimeAdapter {
         shell: bin.useShell,
         windowsHide: true,
         env: buildEnvWithGit({
-          AGENT_OFFICE_SESSION_TOKEN: getServerSessionToken(),
+          AGENT_OFFICE_SESSION_TOKEN: review ? undefined : getServerSessionToken(),
           AGENT_OFFICE_ROOM_ID: request.room.id,
           AGENT_OFFICE_AGENT_ID: request.agent.id,
           ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
@@ -358,19 +357,22 @@ export class CodexAdapter implements CliRuntimeAdapter {
       let stderrBuf = '';
       let detectedSessionId = safeSessionId;
       let turnFailure: string | undefined;
+      let reviewResponse = '';
+      let turnCompleted = false;
 
       const handleJsonLine = (line: string) => {
         const trimmed = line.trim();
         if (!trimmed) return;
         try {
           const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-          if (typeof parsed.thread_id === 'string') {
+          if (!review && typeof parsed.thread_id === 'string') {
             detectedSessionId = parsed.thread_id;
-          } else if (typeof parsed.session_id === 'string') {
+          } else if (!review && typeof parsed.session_id === 'string') {
             detectedSessionId = parsed.session_id;
           }
 
           const eventType = String(parsed.type ?? '');
+          if (eventType === 'turn.completed') turnCompleted = true;
           if (eventType === 'turn.failed') {
             const failure = parsed.error as { message?: unknown } | undefined;
             turnFailure = typeof failure?.message === 'string' ? failure.message : 'Codex 回合执行失败，请查看任务日志。';
@@ -418,6 +420,9 @@ export class CodexAdapter implements CliRuntimeAdapter {
           } else if (itemType === 'file_change' || itemType.includes('patch')) {
             emit('writing', '写入工作区文件...', trimmed);
           } else if (itemType === 'agent_message') {
+            if (review && eventType === 'item.completed') {
+              reviewResponse = typeof item?.text === 'string' ? item.text.trim() : '';
+            }
             if (typeof item?.text === 'string' && item.text.trim()) {
               emit('writing', summarizeFirstLine(item.text), trimmed);
             }
@@ -467,11 +472,15 @@ export class CodexAdapter implements CliRuntimeAdapter {
           lineBuf = '';
         }
         this.untrackProcess(agentKey, taskKey);
+        // A tool result or an unfinished turn containing a verdict is not a review.
+        if (review && code === 0 && (!turnCompleted || !reviewResponse)) {
+          turnFailure ??= 'Codex 未返回完整的复查结论。';
+        }
         if (code === 0 && !turnFailure) {
           emit('idle', '任务完成');
           resolve({
             success: true,
-            output: stdoutBuf.trim(),
+            output: review ? reviewResponse : stdoutBuf.trim(),
             sessionId: detectedSessionId,
           });
         } else {

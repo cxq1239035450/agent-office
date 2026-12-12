@@ -6,7 +6,6 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { RoomsService } from './rooms/rooms.service';
-import { ConfigSyncService } from './sync/config-sync.service';
 import {
   getServerSessionToken,
   isLoopbackHost,
@@ -91,9 +90,7 @@ async function bootstrap() {
   }
 
   // Initialization may have generated port 0 or a previous desktop port. Refresh before readiness.
-  for (const room of app.get(RoomsService).listRooms()) {
-    await app.get(ConfigSyncService).syncRoom(room);
-  }
+  await app.get(RoomsService).refreshConfigSync();
 
   console.log(`Agent Office Server listening on ${serverUrl}`);
 

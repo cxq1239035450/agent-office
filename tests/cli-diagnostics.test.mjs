@@ -19,6 +19,31 @@ function child() {
   return c;
 }
 
+test('agy can lose and recover login after a successful catalog check without restarting', async t => {
+  const { safeProbe } = require('../apps/server/dist/runtime/provider-diagnostics.js');
+  const safety = require('../apps/server/dist/common/fs-safety.js');
+  t.mock.method(safety, 'resolveSafeCliBinary', () => ({ command: 'fake-agy', useShell: false }));
+  const catalogs = ['a\tFirst', 'Authentication required https://private?token=secret', '', 'b\tSecond'];
+  t.mock.method(require('node:child_process'), 'spawn', (_bin, args) => {
+    const c = child();
+    queueMicrotask(() => {
+      c.stdout.write(args[0] === '--version' ? 'agy 1.2.3' : catalogs.shift());
+      c.emit('close', 0);
+    });
+    return c;
+  });
+  const agy = new AntigravityAdapter();
+  assert.equal((await safeProbe(agy)).models[0].id, 'a');
+  const expired = await safeProbe(agy);
+  assert.equal(expired.available, false);
+  assert.equal(expired.diagnostic, 'login_required');
+  assert.doesNotMatch(JSON.stringify(expired), /private|secret/);
+  assert.equal((await safeProbe(agy)).diagnostic, 'models_unverified');
+  const restored = await safeProbe(agy);
+  assert.equal(restored.available, true);
+  assert.equal(restored.models[0].id, 'b');
+});
+
 test('Codex failures remain failures even when process exits zero; reconnects are bounded', async t => {
   const c = child(); let args;
   t.mock.method(require('node:child_process'), 'spawn', (_bin, argv) => { args = argv; return c; });

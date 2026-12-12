@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { RoomConfig } from "@agent-office/shared";
 import { Icon } from "./Icon";
+import { RoomRecovery } from "./RoomRecovery";
 import { buildingFloors } from "../game/buildingModel";
 import "../styles/workspaceSidebar.css";
 
@@ -89,6 +90,13 @@ export function WorkspaceSidebar({
       </div>
 
       <div className="sb-footer">
+        {!preview && (
+          <RoomRecovery
+            collapsed={collapsed}
+            selectedId={selectedRoom?.id}
+            revision={rooms.map(room => room.id + ":" + room.updatedAt).join("|")}
+          />
+        )}
         <button
           type="button"
           className="sb-tool-btn sb-collapse"

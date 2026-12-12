@@ -126,8 +126,9 @@ agent-office/
 | `agent_sessions` | `(room_id, agent_id)` | 员工短期 CLI 会话句柄（`session_id`）、最近活跃分支与摘要缓存（可随时轻装清空而不影响文件夹长期记忆） | 复合主键索引 |
 | `approvals` | `id` | `ask_user` 发起的人工审批单（问题、状态 `pending/approved/rejected`、人工批注） | `idx_approvals_room_status` |
 | `office_workflow_runs` | `id` | 按房间查询工作流历史、执行目标、审批状态与关联任务，并以原子更新防止重复派单 | `idx_office_workflows_room` |
+| `office_workflow_inputs` | `id` | 与工作流记录在同一事务写入的派发输入，供后续审批使用 | 主键索引 |
 
-Mastra 运行快照由 LibSQLStore 单独写入数据目录中的 `mastra-workflows.sqlite`。工作流与引擎可以独立启用。工作流定义及 Office 运行记录位于 `apps/server/src/workflows/`，通过 `RuntimeService.dispatchTask` 接入现有任务队列。Factory 的本地 Droid CLI 适配器位于 `apps/server/src/runtime/factory.adapter.ts`；Mastra Agent HTTP 连接已移除。UI 与 MCP 均通过房间级工作流接口访问运行状态。
+内置工作流使用 `agent-office.sqlite`，不依赖 Mastra。工作流定义及运行记录位于 `apps/server/src/workflows/`，通过 `RuntimeService.dispatchTask` 接入任务队列。任务的 `model`、`review_of`、`rework_of` 和 `review_json` 记录执行模型、版本关系及独立验收；`status=completed` 仅表明执行成功。工作流、主管等待和合并入口均需核对最新返工版本。可选 Mastra 示例只通过 Office API 使用已有复查结果。Factory 通过本地 Droid CLI 接入；Mastra Agent HTTP 连接已移除。
 
 ---
 

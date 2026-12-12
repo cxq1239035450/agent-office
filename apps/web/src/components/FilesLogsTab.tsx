@@ -9,6 +9,7 @@ import type {
 import { api, type FileEntry } from "../api/client";
 import { STATUS_LABELS } from "../game/buildingModel";
 import { Icon } from "./Icon";
+import { mergeBlockReason, ReviewBadge } from "./TaskReviewPanel";
 
 interface Props {
   room: RoomConfig;
@@ -46,7 +47,7 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   queued: "排队中",
   running: "执行中",
   waiting_approval: "待确认",
-  completed: "已完成",
+  completed: "执行完成",
   failed: "失败",
   stalled: "执行受阻",
   cancelled: "已停止",
@@ -178,8 +179,10 @@ export function FilesLogsTab({
               </div>
 
               <div className="task-prompt-line" title={t.prompt}>
-                {t.prompt}
+                {t.reviewOf ? "独立复查 · 核对改动并提供验证依据" : t.reworkOf ? "返工 · 按复查意见修复" : t.prompt}
               </div>
+
+              <ReviewBadge task={t} onOpen={onOpenTaskDetail && (() => onOpenTaskDetail(t.id))} />
 
               {t.worktreeBranch && (
                 <div className="task-item-top" style={{ flexWrap: "wrap", gap: 6 }}>
@@ -202,6 +205,8 @@ export function FilesLogsTab({
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
+                          disabled={Boolean(mergeBlockReason(t))}
+                          title={mergeBlockReason(t)}
                           onClick={() => void onMergeWorktree(t.id)}
                         >
                           合并到主目录
@@ -219,6 +224,7 @@ export function FilesLogsTab({
                       <button
                         type="button"
                         className="btn btn-sm"
+                        disabled={["reviewing", "reworking", "superseded"].includes(t.review?.status ?? "")}
                         onClick={() => handleCleanupWorktree(t.id)}
                       >
                         清理分支
@@ -228,7 +234,7 @@ export function FilesLogsTab({
                 </div>
               )}
 
-              {(t.summary || t.error) && (
+              {(t.error || (!t.reviewOf && t.summary)) && (
                 <div
                   className={`task-summary-snippet ${t.error ? "is-error" : ""}`}
                 >

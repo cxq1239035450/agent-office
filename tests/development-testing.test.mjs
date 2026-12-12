@@ -50,7 +50,7 @@ test('acceptance requires nonempty evidence and rejects contradictory pass claim
 
 // Execute the registered step functions against their schemas. This is a contract
 // test, not a substitute for installing/running the real Mastra SDK in Studio.
-function harness({ report = passed, failDevelopment = false, mutateRoom = false } = {}) {
+function harness({ report = passed, failDevelopment = false, mutateRoom = false, client } = {}) {
   const calls = [];
   const steps = [];
   const office = {
@@ -66,7 +66,7 @@ function harness({ report = passed, failDevelopment = false, mutateRoom = false 
     const chain = { then(step) { steps.push(step); return chain; }, commit() { return { options, steps }; } };
     return chain;
   } };
-  const workflow = defineDevelopmentTestingWorkflow(sdk, office);
+  const workflow = defineDevelopmentTestingWorkflow(sdk, client ?? office);
   return { calls, workflow, async run(overrides = {}) {
     let data = workflow.options.inputSchema.parse({ roomId: 'room', developerId: 'dev', goal: 'Implement feature', ...overrides });
     for (const step of steps) data = step.outputSchema.parse(await step.execute({ inputData: step.inputSchema.parse(data) }));
@@ -117,13 +117,108 @@ test('Office dispatch uses local auth, fresh sessions and the shared working dir
     return new Response(JSON.stringify(url.endsWith('/api/health?fast=1') ? { sessionToken: 'test-token' } :
       { task: { id: 'task', status: 'completed' }, output: 'full report' }), { headers: { 'content-type': 'application/json' } });
   } });
-  assert.deepEqual(await office.run('room', tester, 'test'), { taskId: 'task', output: 'full report' });
+  assert.deepEqual(await office.run('room', tester, 'test'), {
+    taskId: 'task', task: { id: 'task', status: 'completed' }, output: 'full report',
+  });
   const dispatch = requests[1];
   assert.equal(dispatch.init.headers['X-Agent-Office-Token'], 'test-token');
   assert.deepEqual(JSON.parse(dispatch.init.body), {
     prompt: 'test', async: false, routeMode: 'delegated', isolateWorktree: false, autoWakeLead: false,
   });
   assert.equal(dispatch.init.redirect, 'error');
+});
+
+// No sockets or external programs: exercise the actual API client and both output schemas.
+function officeFixture() {
+  const requests = [];
+  const initial = {
+    id: 'dev-task', roomId: 'room', agentId: 'dev', model: developer.model, status: 'completed',
+    worktreePath: 'D:/checkout', review: { status: 'reviewing', reviewTaskId: 'qa-task' },
+  };
+  const qa = { id: 'qa-task', status: 'completed' };
+  const review = {
+    status: 'passed', reviewerId: 'qa', reviewerModel: tester.model, reviewTaskId: 'qa-task',
+    fingerprint: 'a'.repeat(64), issues: [], evidence: ['Checked desktop and mobile navigation'],
+    checks: [{ name: 'Git', status: 'passed', evidence: 'No whitespace issues' }],
+  };
+  const task = { id: initial.id, effectiveTaskId: initial.id, agentId: 'dev', status: 'completed', review };
+  const wait = { allCompleted: true, timedOut: false, tasks: [task] };
+  const client = createOfficeClient({ baseUrl: 'http://127.0.0.1:3001', send: async (url, init) => {
+    const path = new URL(url).pathname;
+    if (init.method === 'POST') {
+      assert.equal(init.headers['X-Agent-Office-Token'], 'token');
+      requests.push({ path, body: JSON.parse(init.body) });
+    }
+    switch (path) {
+      case '/api/health': return Response.json({ providers, sessionToken: 'token' });
+      case '/api/rooms/room': return Response.json(room);
+      case '/api/rooms/room/agents/dev/dispatch': return Response.json({ task: initial, output: 'updated' });
+      case '/api/rooms/room/agents/qa/dispatch': return Response.json({ task: qa, output: encode(passed) });
+      case '/api/rooms/room/tasks/wait': return Response.json(wait);
+      default: throw new Error('unexpected request ' + url);
+    }
+  } });
+  return { ...harness({ client }), requests, initial, qa, task, review, wait };
+}
+
+test('Office review waits for the original task, follows rework and reports evidence without a second QA dispatch', async () => {
+  for (const repaired of [false, true]) {
+    const f = officeFixture();
+    if (repaired) {
+      f.task.effectiveTaskId = 'rework';
+      f.review.reviewTaskId = 'qa-after-rework';
+    }
+    const result = await f.run();
+    assert.deepEqual(f.requests.map(r => r.path), ['/api/rooms/room/agents/dev/dispatch', '/api/rooms/room/tasks/wait']);
+    assert.deepEqual(f.requests[1].body.taskIds, ['dev-task']);
+    assert.equal(result.developmentTaskId, 'dev-task');
+    assert.equal(result.effectiveTaskId, f.task.effectiveTaskId);
+    assert.equal(result.testTaskId, f.review.reviewTaskId);
+    assert.equal(result.report.source, 'office-review');
+    assert.equal(result.report.fingerprint, f.review.fingerprint);
+    assert.deepEqual(result.report.evidence, f.review.evidence);
+    assert.deepEqual(result.report.checks, f.review.checks);
+  }
+});
+
+test('ambiguous, failed or stale Office review cannot pass or trigger fallback testing', async () => {
+  for (const mutate of [
+    f => { f.wait.timedOut = true; }, f => { f.wait.tasks.push(f.task); },
+    f => { f.task.id = 'other'; }, f => { delete f.task.effectiveTaskId; },
+    f => { f.task.agentId = 'other'; }, f => { f.task.status = 'failed'; },
+    f => { f.review.reviewTaskId = 'dev-task'; }, f => { delete f.review.reviewTaskId; },
+    f => { f.review.reviewerId = 'another'; }, f => { f.review.reviewerModel = developer.model; },
+    f => { delete f.review.reviewerModel; }, f => { delete f.review.fingerprint; },
+    f => { f.initial.review.fingerprint = 'b'.repeat(64); }, f => { f.review.status = 'stale'; },
+    f => { f.review.status = 'changes_requested'; }, f => { f.review.issues = ['unresolved']; },
+    f => { f.review.checks = []; }, f => { f.review.checks[0].status = 'skipped'; },
+    f => { f.review.checks.push({ name: 'translation', status: 'failed', evidence: 'wrong unit' }); },
+    f => { f.review.evidence = [' ']; }, f => { f.task.effectiveTaskId = 'rework-with-old-qa'; },
+  ]) {
+    const f = officeFixture();
+    mutate(f);
+    await assert.rejects(f.run(), /复查|任务/);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.requests.at(-1).path, '/api/rooms/room/tasks/wait');
+  }
+});
+
+test('legacy shared-directory testing remains available but never accepts a separate or reclaimed checkout', async () => {
+  const legacy = officeFixture();
+  delete legacy.initial.model;
+  delete legacy.initial.worktreePath;
+  delete legacy.initial.review;
+  assert.deepEqual((await legacy.run()).report, passed);
+  const isolated = officeFixture();
+  delete isolated.initial.review;
+  await assert.rejects(isolated.run(), /工作目录/);
+  assert.equal(isolated.requests.length, 1);
+  for (const field of [{ worktreePath: 'D:/tester' }, { worktreeBranch: 'qa-branch' }, { model: tester.model }]) {
+    const f = officeFixture();
+    Object.assign(f.qa, field);
+    await assert.rejects(f.run({ testOnly: true }), /工作目录/);
+    assert.equal(f.requests.length, 1);
+  }
 });
 
 test('Office rejects remote origins, failed tasks, malformed responses and HTTP errors', async () => {

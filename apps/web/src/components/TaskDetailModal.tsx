@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   RoomConfig,
   TaskDetailResponse,
   TaskLogRecallResult,
+  TaskRecord,
   TaskStatus,
 } from "@agent-office/shared";
 import { api } from "../api/client";
@@ -10,12 +11,16 @@ import { Character } from "./Character";
 import { FormattedMarkdown } from "./FormattedMarkdown";
 import { intermediateMessages } from "./agentFeedbackModel";
 import { Icon } from "./Icon";
+import { mergeBlockReason, reviewReport, TaskReviewPanel } from "./TaskReviewPanel";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import "../styles/memoryModal.css";
 
 interface Props {
   room: RoomConfig;
   taskId: string;
+  currentTask?: TaskRecord;
+  onOpen: (id: string) => void;
+  onTasksChanged: () => void;
   onClose: () => void;
   onInspectDiff?: (taskId: string) => void;
   onMergeWorktree?: (taskId: string) => Promise<void>;
@@ -28,7 +33,7 @@ const STATUS_TEXT: Record<TaskStatus, string> = {
   queued: "排队中",
   running: "执行中",
   waiting_approval: "待人工确认",
-  completed: "已完成",
+  completed: "执行完成",
   failed: "失败",
   stalled: "超时中止",
   cancelled: "已取消",
@@ -43,17 +48,22 @@ const ROUTE_TEXT: Record<string, string> = {
 export function TaskDetailModal({
   room,
   taskId,
+  currentTask,
+  onTasksChanged,
   onClose,
   onInspectDiff,
   onMergeWorktree,
   onRollbackMerge,
+  onOpen,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const requestId = useRef(0);
   const [tab, setTab] = useState<DetailTab>("report");
   const [detail, setDetail] = useState<TaskDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [logKeyword, setLogKeyword] = useState("");
   const [rawLog, setRawLog] = useState<TaskLogRecallResult | null>(null);
@@ -66,37 +76,54 @@ export function TaskDetailModal({
     }
   }, []);
 
-  const fetchDetail = async () => {
+  const fetchDetail = useCallback(async () => {
+    // A snapshot or a merge can invalidate a poll that is still in flight.
+    const id = ++requestId.current;
     setLoading(true);
     setError("");
     try {
       const data = await api.getTaskDetail(room.id, taskId);
-      setDetail(data);
+      if (id === requestId.current) setDetail(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (id === requestId.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  };
+  }, [room.id, taskId]);
 
   useEffect(() => {
     void fetchDetail();
-  }, [room.id, taskId]);
+  }, [fetchDetail, currentTask?.status, currentTask?.review?.updatedAt, currentTask?.mergedAt]);
 
-  // Auto-refresh live steps & output every 2.5s while the inspected task is still active
+  // A completed branch can still be under review or being reworked.
   useEffect(() => {
     const st = detail?.task.status;
-    if (st !== "running" && st !== "queued" && st !== "waiting_approval") {
+    const review = detail?.task.review?.status;
+    if (st !== "running" && st !== "queued" && st !== "waiting_approval" &&
+        review !== "reviewing" && review !== "reworking") {
       return;
     }
-    const timer = setInterval(() => {
-      api
-        .getTaskDetail(room.id, taskId)
-        .then((data) => setDetail(data))
-        .catch(() => {});
-    }, 2500);
-    return () => clearInterval(timer);
-  }, [room.id, taskId, detail?.task.status]);
+    if (loading || submitting) return;
+    const timer = setTimeout(() => void fetchDetail(), 2500);
+    return () => clearTimeout(timer);
+  }, [fetchDetail, loading, submitting, detail?.task.status, detail?.task.review?.status]);
+
+  const submitReview = async (kind: "review" | "rework") => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const submit = kind === "review" ? api.reviewTask : api.reworkTask;
+      await submit(room.id, taskId);
+      await fetchDetail();
+    } catch (err) {
+      await fetchDetail();
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+      onTasksChanged();
+    }
+  };
 
   const loadRawLog = async (grep?: string) => {
     setLoadingLog(true);
@@ -120,6 +147,7 @@ export function TaskDetailModal({
   }, [tab]);
 
   const task = detail?.task;
+  const mergeReason = mergeBlockReason(task);
   const processMessages = detail
     ? intermediateMessages(detail.messages, detail.fullResponse)
     : [];
@@ -144,7 +172,11 @@ export function TaskDetailModal({
 
   const handleCopyReport = async () => {
     if (!detail) return;
-    const text = `# 任务指令\n${detail.task.prompt}\n\n# 执行结果\n${detail.fullResponse}`;
+    const text = [
+      "# 任务指令\n" + detail.task.prompt,
+      "# 执行结果\n" + detail.fullResponse,
+      detail.task.review && reviewReport(detail.task.review),
+    ].filter(Boolean).join("\n\n");
     await navigator.clipboard.writeText(text).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
@@ -265,6 +297,13 @@ export function TaskDetailModal({
             <div className="memory-empty">正在读取完整任务报告…</div>
           ) : tab === "report" && detail ? (
             <div className="task-detail-sections">
+              <TaskReviewPanel
+                task={detail.task}
+                busy={loading || submitting}
+                onReview={() => void submitReview("review")}
+                onRework={() => void submitReview("rework")}
+                onOpen={onOpen}
+              />
               <section className="task-detail-box is-prompt">
                 <div className="task-detail-box-label">任务完整描述 (Prompt)</div>
                 <pre className="task-prompt-full">{detail.task.prompt}</pre>
@@ -316,7 +355,7 @@ export function TaskDetailModal({
                       >
                         #{idx + 1} · {st.kind === "mcp" ? "MCP 工具调用" : "终端命令"}
                       </span>
-                      <span>{st.status === "done" ? "已完成" : "执行中"}</span>
+                      <span>{st.status === "done" ? "已完成" : st.status === "failed" ? "失败" : "执行中"}</span>
                     </div>
                     <code className="step-cmd-code">{st.title}</code>
                   </div>
@@ -359,7 +398,7 @@ export function TaskDetailModal({
           <span className="muted">
             {task?.logPath ? `日志路径: ${task.logPath}` : `任务 ID: ${taskId}`}
           </span>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="task-review-row">
             {task?.worktreePath && task.status !== "running" && (
               <>
                 {onInspectDiff && (
@@ -390,6 +429,8 @@ export function TaskDetailModal({
                     <button
                       type="button"
                       className="btn btn-primary"
+                      disabled={Boolean(mergeReason) || loading || submitting}
+                      title={mergeReason}
                       onClick={async () => {
                         await onMergeWorktree(task.id);
                         await fetchDetail();

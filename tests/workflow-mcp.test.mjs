@@ -55,6 +55,29 @@ test('lead MCP dispatch uses room credentials, defaults to human approval and re
   assert.equal(JSON.parse(missing.content[0].text).message, 'Run not found in current room');
 });
 
+test('lead MCP preserves review state separately from CLI completion through one rework', async t => {
+  const client = await connect(t, 'lead', { taskId: 'lead-task' });
+  const call = async (name, args) => {
+    const res = await client.callTool({ name, arguments: args });
+    assert.ok(!res.isError, res.content[0].text);
+    return JSON.parse(res.content[0].text);
+  };
+  const task = await call('delegate_task', { agentId: 'translator', instruction: 'Update fr.json', wait: true });
+  assert.equal(task.status, 'completed');
+  assert.equal(task.review.status, 'reviewing');
+  const original = await call('check_task_status', { taskId: task.id });
+  assert.equal(original.review.status, 'superseded');
+  const result = await call('wait_for_tasks', { taskIds: [task.id] });
+  assert.equal(result.allCompleted, true);
+  const [final] = result.tasks;
+  assert.equal(final.id, task.id);
+  assert.equal(final.effectiveTaskId, original.review.reworkTaskId);
+  assert.equal(final.summary, 'Updated page');
+  assert.equal(final.review.status, 'changes_requested');
+  assert.deepEqual(final.review.issues, ['Missing placeholder']);
+  assert.deepEqual(final.review.evidence, ['fr.json']);
+});
+
 test('lead MCP without a current task can still start a standalone workflow', async (t) => {
   const client = await connect(t, 'lead');
   const assignment = { prompt: 'Review the report', workerId: 'analyst' };
