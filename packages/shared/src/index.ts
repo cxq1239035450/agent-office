@@ -2,5 +2,6 @@ export * from './types/workspace.js';
 export * from './types/events.js';
 export * from './types/runtime.js';
 export * from './types/characters.js';
+export * from './types/desktop.js';
 
 export * from './types/snapshot.js';

@@ -1,18 +1,60 @@
 #!/usr/bin/env node
+import type {
+  ApprovalRequest,
+  AgentMemorySnapshot,
+  DispatchTaskRequest,
+  DispatchTaskResponse,
+  LessonEntry,
+  RoomConfig,
+  TaskLogRecallResult,
+  TaskRecord,
+} from '@agent-office/shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import {
+  createApiClient,
+  dispatchAndWait,
+  textResult,
+  toToolResult,
+  waitForTasksChunked,
+  type ToolResult,
+} from './api.js';
+import { readOrchestratorEnv, type OrchestratorEnv } from './env.js';
+import { ORCHESTRATOR_MCP_VERSION } from './version.js';
 
-const SERVER_URL =
-  process.env.AGENT_OFFICE_SERVER_URL ?? 'http://127.0.0.1:3001';
-const ROOM_ID = process.env.AGENT_OFFICE_ROOM_ID ?? '';
-const AGENT_ROLE = process.env.AGENT_OFFICE_ROLE ?? 'lead';
-const DEFAULT_AGENT_ID = process.env.AGENT_OFFICE_AGENT_ID ?? 'lead';
-const CURRENT_TASK_ID = process.env.AGENT_OFFICE_TASK_ID ?? undefined;
+let env: OrchestratorEnv;
+try {
+  env = readOrchestratorEnv(process.env);
+} catch (err) {
+  console.error(
+    `[agent-office-orchestrator] Invalid environment: ${err instanceof Error ? err.message : String(err)}`,
+  );
+  process.exit(1);
+}
+
+const {
+  roomId: ROOM_ID,
+  role: AGENT_ROLE,
+  agentId: SELF_AGENT_ID,
+  taskId: CURRENT_TASK_ID,
+} = env;
+const api = createApiClient(env.serverUrl);
+const roomPath = `/api/rooms/${encodeURIComponent(ROOM_ID)}`;
+const agentPath = (agentId: string) =>
+  `${roomPath}/agents/${encodeURIComponent(agentId)}`;
+
+const ID_MAX = 200;
+const TEXT_MAX = 64_000;
+const id = () => z.string().trim().min(1).max(ID_MAX);
+
+/** Ask-user approvals wait up to the server default (180 s) before auto-resolving. */
+const APPROVAL_WAIT_TIMEOUT_MS = 200_000;
+const SYNC_DISPATCH_TIMEOUT_MS = 1_800_000;
 
 const server = new McpServer({
   name: 'agent-office-orchestrator',
-  version: '0.3.0',
+  version: ORCHESTRATOR_MCP_VERSION,
 });
 
 const READ_ONLY_LOCAL_TOOL = {
@@ -29,41 +71,43 @@ const SAFE_ORCHESTRATOR_WRITE_TOOL = {
   openWorldHint: false,
 } as const;
 
+function leadOnly(message: string): ToolResult | undefined {
+  return AGENT_ROLE === 'worker' ? textResult(message, true) : undefined;
+}
+
+/**
+ * Workers may only write their own folder memory; the lead may curate any team member's memory.
+ * Returns the effective agent ID or an error result.
+ */
+function resolveWritableAgent(
+  agentId: string | undefined,
+): string | ToolResult {
+  const target = agentId ?? SELF_AGENT_ID;
+  if (target !== SELF_AGENT_ID && AGENT_ROLE !== 'lead') {
+    return textResult(
+      `Workers can only write their own memory (${SELF_AGENT_ID}); use scope 'shared' for team-wide facts.`,
+      true,
+    );
+  }
+  return target;
+}
+
 server.tool(
   'list_room_agents',
   'List all agents in the current workspace room along with their responsibilities, CLI providers, and active task states.',
   {},
   READ_ONLY_LOCAL_TOOL,
   async () => {
-    const [roomRes, tasksRes] = await Promise.all([
-      fetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}`),
-      fetch(`${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks?limit=15`),
+    const [room, tasks] = await Promise.all([
+      api.request<RoomConfig>('GET', roomPath),
+      api.request<TaskRecord[]>('GET', `${roomPath}/tasks?limit=15`),
     ]);
-    if (!roomRes.ok) {
-      return {
-        content: [
-          { type: 'text', text: `Failed to fetch room agents: ${roomRes.status}` },
-        ],
-        isError: true,
-      };
-    }
-    const room = (await roomRes.json()) as { agents?: unknown[] };
-    const recentTasks = tasksRes.ok ? await tasksRes.json() : [];
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(
-            {
-              agents: room.agents ?? [],
-              recentTasks,
-            },
-            null,
-            2,
-          ),
-        },
-      ],
-    };
+    if (!room.ok) return toToolResult(room);
+    return textResult({
+      agents: room.data?.agents ?? [],
+      recentTasks: tasks.ok ? tasks.data : [],
+      ...(tasks.ok ? {} : { recentTasksError: tasks.message }),
+    });
   },
 );
 
@@ -71,10 +115,16 @@ server.tool(
   'delegate_task',
   'Non-blocking Super-Agent task delegation: assign a task with an explicit Mandate to an isolated worker agent (returns taskId immediately so multiple workers can run in parallel; after dispatching all workers, call wait_for_tasks to suspend without polling until all workers notify completion).',
   {
-    agentId: z.string().describe('Target worker agent ID'),
-    instruction: z.string().describe('Actionable task instruction for the worker'),
+    agentId: id().describe('Target worker agent ID'),
+    instruction: z
+      .string()
+      .trim()
+      .min(1)
+      .max(TEXT_MAX)
+      .describe('Actionable task instruction for the worker'),
     mandate: z
       .string()
+      .max(TEXT_MAX)
       .optional()
       .describe(
         'Immutable scope boundary & constraints (e.g., allowed files, prohibited operations, acceptance criteria)',
@@ -83,12 +133,14 @@ server.tool(
       .boolean()
       .optional()
       .describe(
-        'False (default) dispatches asynchronously and returns taskId immediately; true waits for completion and returns Inline Summary + Spill log handle.',
+        'False (default) dispatches asynchronously and returns taskId immediately; true waits for completion and returns Inline Summary + Spill log handle (prefer false + wait_for_tasks for long work).',
       ),
     isolateWorktree: z
       .boolean()
       .optional()
-      .describe('Allocate an isolated Git worktree for concurrent editing (default: true)'),
+      .describe(
+        'Allocate an isolated Git worktree for concurrent editing (default: true)',
+      ),
     autoWakeLead: z
       .boolean()
       .optional()
@@ -105,55 +157,41 @@ server.tool(
     isolateWorktree = true,
     autoWakeLead = false,
   }) => {
-    if (AGENT_ROLE === 'worker') {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: 'Workers cannot recursively delegate tasks. Complete your Mandate or report back to the Router.',
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    const res = await fetch(
-      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(agentId)}/dispatch`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: instruction,
-          routeMode: 'delegated',
-          parentTaskId: CURRENT_TASK_ID,
-          mandate,
-          async: !wait,
-          isolateWorktree,
-          autoWakeLead,
-        }),
-      },
+    const denied = leadOnly(
+      'Workers cannot recursively delegate tasks. Complete your Mandate or report back to the Router.',
     );
+    if (denied) return denied;
 
-    const data = (await res.json()) as {
-      task?: Record<string, unknown>;
-      message?: string;
+    const body: DispatchTaskRequest = {
+      prompt: instruction,
+      routeMode: 'delegated',
+      parentTaskId: CURRENT_TASK_ID,
+      mandate,
+      async: !wait,
+      isolateWorktree,
+      autoWakeLead,
     };
-    if (!res.ok) {
-      return {
-        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-        isError: true,
-      };
+    if (wait) {
+      return toToolResult(
+        await dispatchAndWait(
+          api,
+          {
+            dispatch: `${agentPath(agentId)}/dispatch`,
+            wait: `${roomPath}/tasks/wait`,
+            task: (taskId) => `${roomPath}/tasks/${encodeURIComponent(taskId)}`,
+          },
+          body,
+          { waiterTaskId: CURRENT_TASK_ID, timeoutMs: SYNC_DISPATCH_TIMEOUT_MS },
+        ),
+      );
     }
-
+    const result = await api.request<DispatchTaskResponse>(
+      'POST',
+      `${agentPath(agentId)}/dispatch`,
+      body,
+    );
     // Inline & Spill: return structured task metadata + concise Inline summary + Spill log handle
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(data.task ?? data, null, 2),
-        },
-      ],
-    };
+    return toToolResult(result, (data) => data?.task ?? data);
   },
 );
 
@@ -162,8 +200,9 @@ server.tool(
   'Event-driven Fork-Join barrier: suspend the Lead Agent in a waiting state (zero polling, Watchdog paused) until ALL specified delegated worker tasks finish and notify back, then wake up with all workers Inline Summaries at once.',
   {
     taskIds: z
-      .array(z.string())
+      .array(id())
       .min(1)
+      .max(100)
       .optional()
       .describe(
         'List of delegated worker taskIds to await (if omitted, awaits all child tasks delegated by the current Lead task)',
@@ -174,40 +213,24 @@ server.tool(
       .min(5)
       .max(1800)
       .optional()
-      .describe('Maximum seconds to wait before returning partial progress (default: 900)'),
+      .describe(
+        'Maximum seconds to wait before returning partial progress (default: 900)',
+      ),
   },
   READ_ONLY_LOCAL_TOOL,
   async ({ taskIds, timeoutSeconds = 900 }) => {
-    if (AGENT_ROLE === 'worker') {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: 'Workers cannot await delegated tasks; only the Lead Router coordinates worker barriers.',
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    const res = await fetch(
-      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks/wait`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          taskIds,
-          waiterTaskId: CURRENT_TASK_ID,
-          timeoutMs: timeoutSeconds * 1000,
-        }),
-        signal: AbortSignal.timeout((timeoutSeconds + 15) * 1000),
-      },
+    const denied = leadOnly(
+      'Workers cannot await delegated tasks; only the Lead Router coordinates worker barriers.',
     );
-    const data = await res.json();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      isError: !res.ok,
-    };
+    if (denied) return denied;
+
+    return toToolResult(
+      await waitForTasksChunked(api, `${roomPath}/tasks/wait`, {
+        taskIds,
+        waiterTaskId: CURRENT_TASK_ID,
+        timeoutMs: timeoutSeconds * 1000,
+      }),
+    );
   },
 );
 
@@ -215,31 +238,37 @@ server.tool(
   'check_task_status',
   'Check the status and Inline Summary of a specific delegated taskId, or list recent room tasks when taskId is omitted.',
   {
-    taskId: z
-      .string()
+    taskId: id()
       .optional()
-      .describe('Task ID returned by delegate_task (omit to list recent tasks)'),
+      .describe(
+        'Task ID returned by delegate_task (omit to list recent tasks)',
+      ),
   },
   READ_ONLY_LOCAL_TOOL,
-  async ({ taskId }) => {
-    const url = taskId
-      ? `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks/${encodeURIComponent(taskId)}`
-      : `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks?limit=20`;
-    const res = await fetch(url);
-    const data = await res.json();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      isError: !res.ok,
-    };
-  },
+  async ({ taskId }) =>
+    taskId
+      ? toToolResult(
+          await api.request<TaskRecord>(
+            'GET',
+            `${roomPath}/tasks/${encodeURIComponent(taskId)}`,
+          ),
+        )
+      : toToolResult(
+          await api.request<TaskRecord[]>('GET', `${roomPath}/tasks?limit=20`),
+        ),
 );
 
 server.tool(
   'recall_task_log',
   'Chain of Recall: selectively read line slices or grep matches from a worker task spilled log file (.agent-office/runs/<taskId>.log) without flooding context.',
   {
-    taskId: z.string().describe('Task ID whose spilled log should be inspected'),
-    offsetLines: z.number().int().min(0).optional().describe('0-based starting line offset'),
+    taskId: id().describe('Task ID whose spilled log should be inspected'),
+    offsetLines: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('0-based starting line offset'),
     limitLines: z
       .number()
       .int()
@@ -249,8 +278,11 @@ server.tool(
       .describe('Max lines to return (default 80)'),
     grep: z
       .string()
+      .max(500)
       .optional()
-      .describe('Optional case-insensitive keyword filter to locate specific errors or outputs'),
+      .describe(
+        'Optional case-insensitive keyword filter to locate specific errors or outputs',
+      ),
   },
   READ_ONLY_LOCAL_TOOL,
   async ({ taskId, offsetLines, limitLines, grep }) => {
@@ -259,14 +291,12 @@ server.tool(
     if (limitLines !== undefined) qs.set('limit', String(limitLines));
     if (grep) qs.set('grep', grep);
     const query = qs.toString();
-    const res = await fetch(
-      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/tasks/${encodeURIComponent(taskId)}/log${query ? `?${query}` : ''}`,
+    return toToolResult(
+      await api.request<TaskLogRecallResult>(
+        'GET',
+        `${roomPath}/tasks/${encodeURIComponent(taskId)}/log${query ? `?${query}` : ''}`,
+      ),
     );
-    const data = await res.json();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      isError: !res.ok,
-    };
   },
 );
 
@@ -276,60 +306,57 @@ server.tool(
   {
     question: z
       .string()
-      .describe('Question, Mandate boundary check, or high-risk action requiring human approval'),
-    agentId: z
-      .string()
+      .trim()
+      .min(1)
+      .max(TEXT_MAX)
+      .describe(
+        'Question, Mandate boundary check, or high-risk action requiring human approval',
+      ),
+    agentId: id()
       .optional()
-      .describe('Optional agent ID raising the request (defaults to room lead)'),
+      .describe(
+        'Optional agent ID raising the request (defaults to AGENT_OFFICE_AGENT_ID)',
+      ),
     wait: z
       .boolean()
       .optional()
       .describe('Wait for human resolution before returning (default: true)'),
   },
   SAFE_ORCHESTRATOR_WRITE_TOOL,
-  async ({ question, agentId, wait = true }) => {
-    const res = await fetch(
-      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/approvals`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          agentId,
+  async ({ question, agentId, wait = true }) =>
+    toToolResult(
+      await api.request<ApprovalRequest>(
+        'POST',
+        `${roomPath}/approvals`,
+        {
+          agentId: agentId ?? SELF_AGENT_ID,
           taskId: CURRENT_TASK_ID,
           question,
           wait,
-        }),
-      },
-    );
-    const data = await res.json();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      isError: !res.ok,
-    };
-  },
+        },
+        wait ? APPROVAL_WAIT_TIMEOUT_MS : undefined,
+      ),
+    ),
 );
 
 server.tool(
   'read_memory',
   'Read workspace shared memory (shared.md) and your own folder-stored long-term memory (memory.md, playbook.md).',
   {
-    agentId: z
-      .string()
+    agentId: id()
       .optional()
-      .describe('Your agent ID (defaults to AGENT_OFFICE_AGENT_ID)'),
+      .describe(
+        'Agent whose memory to read (defaults to your own AGENT_OFFICE_AGENT_ID)',
+      ),
   },
   READ_ONLY_LOCAL_TOOL,
-  async ({ agentId }) => {
-    const targetId = agentId || DEFAULT_AGENT_ID;
-    const res = await fetch(
-      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory`,
-    );
-    const data = await res.json();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      isError: !res.ok,
-    };
-  },
+  async ({ agentId }) =>
+    toToolResult(
+      await api.request<AgentMemorySnapshot>(
+        'GET',
+        `${agentPath(agentId ?? SELF_AGENT_ID)}/memory`,
+      ),
+    ),
 );
 
 server.tool(
@@ -338,46 +365,48 @@ server.tool(
   {
     content: z
       .string()
-      .describe('Concise, reusable fact, baseline, or pitfall lesson to remember across future tasks'),
+      .trim()
+      .min(1)
+      .max(8_000)
+      .describe(
+        'Concise, reusable fact, baseline, or pitfall lesson to remember across future tasks',
+      ),
     scope: z
       .enum(['self', 'shared'])
       .optional()
-      .describe("'self' writes to your personal memory.md; 'shared' writes to workspace shared.md (default: 'self')"),
+      .describe(
+        "'self' writes to your personal memory.md; 'shared' writes to workspace shared.md (default: 'self')",
+      ),
     kind: z
       .enum(['insight', 'pitfall', 'feedback'])
       .optional()
       .describe('Type of memory entry (default: insight)'),
     section: z
       .string()
+      .trim()
+      .min(1)
+      .max(120)
       .optional()
       .describe('Optional markdown heading to file under'),
-    agentId: z
-      .string()
+    agentId: id()
       .optional()
-      .describe('Your agent ID (defaults to AGENT_OFFICE_AGENT_ID)'),
+      .describe(
+        'Target agent ID (defaults to your own; only the room lead may write another agent memory)',
+      ),
   },
   SAFE_ORCHESTRATOR_WRITE_TOOL,
   async ({ content, scope = 'self', kind = 'insight', section, agentId }) => {
-    const targetId = agentId || DEFAULT_AGENT_ID;
-    const res = await fetch(
-      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/record`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scope,
-          kind,
-          section,
-          content,
-          taskId: CURRENT_TASK_ID,
-        }),
-      },
+    const target = resolveWritableAgent(agentId);
+    if (typeof target !== 'string') return target;
+    return toToolResult(
+      await api.request('POST', `${agentPath(target)}/memory/record`, {
+        scope,
+        kind,
+        section,
+        content,
+        taskId: CURRENT_TASK_ID,
+      }),
     );
-    const data = await res.json();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      isError: !res.ok,
-    };
   },
 );
 
@@ -387,36 +416,34 @@ server.tool(
   {
     rule: z
       .string()
-      .describe('Actionable workflow rule or verification step to follow on future tasks'),
+      .trim()
+      .min(1)
+      .max(4_000)
+      .describe(
+        'Actionable workflow rule or verification step to follow on future tasks',
+      ),
     reason: z
       .string()
+      .max(4_000)
       .optional()
       .describe('Why this rule improves accuracy, speed, or avoids a mistake'),
-    agentId: z
-      .string()
+    agentId: id()
       .optional()
-      .describe('Your agent ID (defaults to AGENT_OFFICE_AGENT_ID)'),
+      .describe(
+        'Target agent ID (defaults to your own; only the room lead may edit another agent playbook)',
+      ),
   },
   SAFE_ORCHESTRATOR_WRITE_TOOL,
   async ({ rule, reason, agentId }) => {
-    const targetId = agentId || DEFAULT_AGENT_ID;
-    const res = await fetch(
-      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/playbook`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          rule,
-          reason,
-          taskId: CURRENT_TASK_ID,
-        }),
-      },
+    const target = resolveWritableAgent(agentId);
+    if (typeof target !== 'string') return target;
+    return toToolResult(
+      await api.request('POST', `${agentPath(target)}/memory/playbook`, {
+        rule,
+        reason,
+        taskId: CURRENT_TASK_ID,
+      }),
     );
-    const data = await res.json();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      isError: !res.ok,
-    };
   },
 );
 
@@ -426,30 +453,39 @@ server.tool(
   {
     keyword: z
       .string()
+      .trim()
+      .max(200)
       .optional()
       .describe('Optional keyword filter'),
     allAgents: z
       .boolean()
       .optional()
       .describe('Search across all agents in this room (default: false)'),
-    limit: z.number().int().min(1).max(50).optional(),
-    agentId: z.string().optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(50)
+      .optional()
+      .describe('Maximum lessons to return (default: 15)'),
+    agentId: id()
+      .optional()
+      .describe(
+        'Agent whose lessons to search (defaults to your own; ignored when allAgents is true)',
+      ),
   },
   READ_ONLY_LOCAL_TOOL,
   async ({ keyword, allAgents = false, limit = 15, agentId }) => {
-    const targetId = agentId || DEFAULT_AGENT_ID;
     const qs = new URLSearchParams();
     if (keyword) qs.set('keyword', keyword);
     if (allAgents) qs.set('all', 'true');
-    if (limit) qs.set('limit', String(limit));
-    const res = await fetch(
-      `${SERVER_URL}/api/rooms/${encodeURIComponent(ROOM_ID)}/agents/${encodeURIComponent(targetId)}/memory/lessons?${qs.toString()}`,
+    qs.set('limit', String(limit));
+    return toToolResult(
+      await api.request<LessonEntry[]>(
+        'GET',
+        `${agentPath(agentId ?? SELF_AGENT_ID)}/memory/lessons?${qs.toString()}`,
+      ),
     );
-    const data = await res.json();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      isError: !res.ok,
-    };
   },
 );
 

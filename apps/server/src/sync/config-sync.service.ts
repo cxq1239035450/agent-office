@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { mkdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { McpServerConfig, RoomConfig } from '@agent-office/shared';
 import {
   atomicWriteFile,
@@ -10,20 +10,11 @@ import {
   upsertManagedTomlBlock,
   withFileLock,
 } from '../common/fs-safety';
-
-const ORCHESTRATOR_SERVER_NAME = 'agent-office-orchestrator';
-const ORCHESTRATOR_AUTO_APPROVED_TOOLS = [
-  'list_room_agents',
-  'delegate_task',
-  'wait_for_tasks',
-  'check_task_status',
-  'recall_task_log',
-  'ask_user',
-  'read_memory',
-  'record_memory',
-  'evolve_playbook',
-  'recall_lessons',
-] as const;
+import {
+  ORCHESTRATOR_AUTO_APPROVED_TOOLS,
+  ORCHESTRATOR_SERVER_NAME,
+  resolveOrchestratorEntryScript,
+} from '../common/orchestrator-constants';
 
 /**
  * Non-destructively syncs `.agent-office/room.json` into provider-specific
@@ -32,19 +23,7 @@ const ORCHESTRATOR_AUTO_APPROVED_TOOLS = [
  */
 @Injectable()
 export class ConfigSyncService {
-  private readonly orchestratorEntryScript =
-    process.env.AGENT_OFFICE_ORCHESTRATOR_SCRIPT ??
-    resolve(
-      __dirname,
-      '..',
-      '..',
-      '..',
-      '..',
-      'packages',
-      'orchestrator-mcp',
-      'dist',
-      'index.js',
-    );
+  private readonly orchestratorEntryScript = resolveOrchestratorEntryScript();
 
   async syncRoom(room: RoomConfig): Promise<void> {
     await this.syncRoomToDir(room, room.folderPath, false, room.leadAgentId);
@@ -198,22 +177,32 @@ export class ConfigSyncService {
     const tomlLines: string[] = [
       '# Managed by Agent Office ConfigSyncService (do not edit inside markers)',
     ];
+    const usedSectionKeys = new Set<string>();
     for (const srv of this.buildEffectiveMcpServers(
       room,
       isWorkerWorktree,
       agentId,
     )) {
-      const sectionKey = srv.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const sectionKey = toMcpTomlSectionKey(srv.name);
+      // A repeated TOML table makes Codex reject the whole config file, so a room.json edited
+      // by hand with colliding names keeps only the first server instead of breaking every agent.
+      if (usedSectionKeys.has(sectionKey)) {
+        console.warn(
+          `[config-sync] Skipping MCP server "${srv.name}": TOML section key "${sectionKey}" is already used in room ${room.id}`,
+        );
+        continue;
+      }
+      usedSectionKeys.add(sectionKey);
       tomlLines.push(`[mcp_servers.${sectionKey}]`);
       if (srv.transport === 'stdio' && srv.command) {
-        tomlLines.push(`command = ${JSON.stringify(srv.command)}`);
+        tomlLines.push(`command = ${tomlString(srv.command)}`);
         if (srv.args && srv.args.length > 0) {
-          tomlLines.push(`args = ${JSON.stringify(srv.args)}`);
+          tomlLines.push(`args = [${srv.args.map((a) => tomlString(String(a))).join(',')}]`);
         }
         if (srv.env && Object.keys(srv.env).length > 0) {
           tomlLines.push(`[mcp_servers.${sectionKey}.env]`);
           for (const [k, v] of Object.entries(srv.env)) {
-            tomlLines.push(`${k} = ${JSON.stringify(v)}`);
+            tomlLines.push(`${tomlKey(k)} = ${tomlString(String(v))}`);
           }
         }
         if (srv.name === ORCHESTRATOR_SERVER_NAME) {
@@ -223,7 +212,7 @@ export class ConfigSyncService {
           }
         }
       } else if (srv.url) {
-        tomlLines.push(`url = ${JSON.stringify(srv.url)}`);
+        tomlLines.push(`url = ${tomlString(srv.url)}`);
       }
       tomlLines.push('');
     }
@@ -245,4 +234,49 @@ export class ConfigSyncService {
       await atomicWriteFile(tomlPath, updatedToml);
     });
   }
+}
+
+/** Environment variable names accepted for user MCP servers (POSIX portable names). */
+export const MCP_ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Codex `[mcp_servers.<key>]` table key for an MCP server name. Distinct names can collapse to the
+ * same key (`a.b` and `a_b`), so callers accepting user input must reject such collisions.
+ */
+export function toMcpTomlSectionKey(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+/** True when a user server would overwrite the built-in orchestrator entry in either config file. */
+export function isReservedMcpServerName(name: string): boolean {
+  return (
+    name === ORCHESTRATOR_SERVER_NAME ||
+    toMcpTomlSectionKey(name) === toMcpTomlSectionKey(ORCHESTRATOR_SERVER_NAME)
+  );
+}
+
+/**
+ * Encodes a TOML basic string. `JSON.stringify` is not sufficient: it leaves U+007F unescaped and
+ * emits lone-surrogate `\uD800` escapes, both of which TOML parsers reject.
+ */
+export function tomlString(value: string): string {
+  let out = '"';
+  for (const ch of value) {
+    const cp = ch.codePointAt(0)!;
+    if (ch === '"') out += '\\"';
+    else if (ch === '\\') out += '\\\\';
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\r') out += '\\r';
+    else if (ch === '\t') out += '\\t';
+    else if (ch === '\b') out += '\\b';
+    else if (ch === '\f') out += '\\f';
+    else if (cp < 0x20 || cp === 0x7f) out += `\\u${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+    else if (cp >= 0xd800 && cp <= 0xdfff) out += '\\uFFFD';
+    else out += ch;
+  }
+  return `${out}"`;
+}
+
+function tomlKey(key: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(key) ? key : tomlString(key);
 }

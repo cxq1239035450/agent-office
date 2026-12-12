@@ -55,21 +55,31 @@ const serverProc = spawn(
   { cwd: serverRoot, stdio: 'inherit' },
 );
 
+const killTree = (child) => {
+  if (!child.pid || child.exitCode !== null) return;
+  try {
+    if (process.platform === 'win32') {
+      // child.kill() only ends the direct child on Windows, leaving `node --watch`'s server
+      // process (and its port) behind; taskkill /T walks the whole process tree.
+      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } else {
+      child.kill();
+    }
+  } catch {}
+};
+
 const shutdown = () => {
-  try {
-    tscWatch.kill();
-  } catch {}
-  try {
-    serverProc.kill();
-  } catch {}
+  killTree(tscWatch);
+  killTree(serverProc);
   process.exit(0);
 };
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 serverProc.on('exit', (code) => {
-  try {
-    tscWatch.kill();
-  } catch {}
+  killTree(tscWatch);
   process.exit(code ?? 0);
 });

@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   RoomConfig,
   TaskDetailResponse,
   TaskLogRecallResult,
   TaskStatus,
 } from "@agent-office/shared";
-import { api } from "../api/client";
+import { api, isAbortError } from "../api/client";
+import { useOfficeStore } from "../store/officeStore";
 import { Character } from "./Character";
 import { Icon } from "./Icon";
 import { resolveSpriteKey } from "../game/pixelSprites";
@@ -14,6 +15,8 @@ import "../styles/memoryModal.css";
 interface Props {
   room: RoomConfig;
   taskId: string;
+  /** Bumped by the parent after task-changing actions or a reconnect. */
+  refreshKey?: number;
   onClose: () => void;
   onInspectDiff?: (taskId: string) => void;
   onMergeWorktree?: (taskId: string) => Promise<void>;
@@ -21,6 +24,13 @@ interface Props {
 }
 
 type DetailTab = "report" | "steps" | "rawlog";
+
+/** Live events already announce progress; these only coalesce bursts and cover missed frames. */
+const EVENT_REFRESH_DELAY_MS = 1200;
+const FALLBACK_REFRESH_MS = 15_000;
+
+const isActiveStatus = (status: TaskStatus | undefined) =>
+  status === "running" || status === "queued" || status === "waiting_approval";
 
 const STATUS_TEXT: Record<TaskStatus, string> = {
   queued: "排队中",
@@ -196,6 +206,7 @@ function FormattedMarkdown({ content }: { content: string }) {
 export function TaskDetailModal({
   room,
   taskId,
+  refreshKey = 0,
   onClose,
   onInspectDiff,
   onMergeWorktree,
@@ -219,37 +230,69 @@ export function TaskDetailModal({
     }
   }, []);
 
-  const fetchDetail = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await api.getTaskDetail(room.id, taskId);
-      setDetail(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const detailAbort = useRef<AbortController | null>(null);
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  const fetchDetail = useCallback(
+    async (background = false) => {
+      detailAbort.current?.abort();
+      const controller = new AbortController();
+      detailAbort.current = controller;
+      if (!background) {
+        setLoading(true);
+        setError("");
+      }
+      try {
+        const data = await api.getTaskDetail(room.id, taskId, controller.signal);
+        if (!controller.signal.aborted) setDetail(data);
+      } catch (err) {
+        if (!background && !isAbortError(err) && !controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!background && !controller.signal.aborted) setLoading(false);
+      }
+    },
+    [room.id, taskId],
+  );
 
   useEffect(() => {
     void fetchDetail();
-  }, [room.id, taskId]);
+    return () => detailAbort.current?.abort();
+  }, [fetchDetail]);
 
-  // Auto-refresh live steps & output every 2.5s while the inspected task is still active
+  useEffect(
+    () => () => window.clearTimeout(copyTimer.current),
+    [],
+  );
+
+  const latestTaskEventId = useOfficeStore(
+    (s) =>
+      s.recentEvents.find((e) => e.roomId === room.id && e.taskId === taskId)
+        ?.id,
+  );
+  const taskActive = isActiveStatus(detail?.task.status);
+  const isFirstRefresh = useRef(true);
+
   useEffect(() => {
-    const st = detail?.task.status;
-    if (st !== "running" && st !== "queued" && st !== "waiting_approval") {
+    if (isFirstRefresh.current) {
+      isFirstRefresh.current = false;
       return;
     }
-    const timer = setInterval(() => {
-      api
-        .getTaskDetail(room.id, taskId)
-        .then((data) => setDetail(data))
-        .catch(() => {});
-    }, 2500);
-    return () => clearInterval(timer);
-  }, [room.id, taskId, detail?.task.status]);
+    const timer = window.setTimeout(
+      () => void fetchDetail(true),
+      EVENT_REFRESH_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [fetchDetail, latestTaskEventId, refreshKey]);
+
+  useEffect(() => {
+    if (!taskActive) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void fetchDetail(true);
+    }, FALLBACK_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [fetchDetail, taskActive]);
 
   const loadRawLog = async (grep?: string) => {
     setLoadingLog(true);
@@ -297,7 +340,8 @@ export function TaskDetailModal({
     const text = `# 任务指令\n${detail.task.prompt}\n\n# 执行结果\n${detail.fullResponse}`;
     await navigator.clipboard.writeText(text).catch(() => {});
     setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
   };
 
   return (

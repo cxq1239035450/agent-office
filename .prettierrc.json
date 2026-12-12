@@ -1,0 +1,13 @@
+{
+  "singleQuote": true,
+  "semi": true,
+  "trailingComma": "all",
+  "printWidth": 80,
+  "endOfLine": "auto",
+  "overrides": [
+    {
+      "files": "apps/web/src/**/*.tsx",
+      "options": { "singleQuote": false }
+    }
+  ]
+}

@@ -23,9 +23,13 @@
 
 ```text
 agent-office/
-├── package.json                          # 根脚本入口（dev / build / typecheck / test / desktop:*）
+├── package.json                          # 根脚本入口（dev / build / typecheck / lint / format / test / desktop:*），engines.node >= 22.6.0
 ├── pnpm-workspace.yaml                   # Workspace 包声明（apps/*, packages/*）
-├── tsconfig.base.json                    # 全局 TypeScript 编译基线（ES2022, strict: true）
+├── tsconfig.base.json                    # 全局 TypeScript 编译基线（ES2022, strict, isolatedModules）；各包 tsconfig 均 extends 它，仅覆盖差异项
+├── eslint.config.mjs                     # ESLint flat config（@eslint/js + typescript-eslint recommended，apps/web 追加 react-hooks）
+├── .prettierrc.json / .prettierignore    # Prettier 风格基线（单引号、尾逗号、80 列；apps/web 的 .tsx 使用双引号）
+├── .github/workflows/ci.yml              # CI：ubuntu + windows × Node 22，install → typecheck → lint → test
+├── .npmrc                                # 默认镜像源 registry.npmmirror.com（海外贡献者可覆盖，见 README）
 ├── README.md                             # 项目总览、启动打包、数据目录与恢复指南
 ├── agent.md                              # 本文件：架构规范、命名约定与开发 Checklist
 ├── docs/
@@ -38,11 +42,17 @@ agent-office/
 │   │           ├── workspace.ts          # RoomConfig、AgentProfile、记忆快照、Worktree Diff/Merge、文件预览类型
 │   │           ├── runtime.ts            # TaskRecord、ApprovalRequest、CliRuntimeAdapter、模型发现契约
 │   │           ├── events.ts             # WebSocket 实时事件 OfficeEvent 与 AgentWorkStatus 状态枚举
-│   │           └── characters.ts         # 13 种像素角色预设 CHARACTER_PRESETS
+│   │           ├── snapshot.ts           # GET /api/snapshot 全量快照 OfficeSnapshot
+│   │           ├── desktop.ts            # Electron 预加载桥 AgentOfficeDesktopBridge（preload.ts 与 web desktop.d.ts 共用）
+│   │           └── characters.ts         # 13 种像素角色预设 CHARACTER_PRESETS（as const，CharacterPresetId 为字面量联合）
 │   └── orchestrator-mcp/                 # 注入到被管理工作区的内置 MCP 服务器
-│       └── src/index.ts                  # 工具：list_room_agents / delegate_task / check_task_status /
-│                                         #       recall_task_log / ask_user / read_memory / record_memory /
-│                                         #       evolve_playbook / recall_lessons
+│       └── src/
+│           ├── index.ts                  # 10 个工具：list_room_agents / delegate_task / wait_for_tasks / check_task_status /
+│           │                             #       recall_task_log / ask_user / read_memory / record_memory /
+│           │                             #       evolve_playbook / recall_lessons
+│           ├── api.ts                    # createApiClient（统一超时、网络错误、非 2xx、非 JSON → MCP isError）与 wait_for_tasks 分段长轮询
+│           ├── env.ts                    # 启动环境校验（缺少 SERVER_URL / ROOM_ID / AGENT_ID 时 stderr 报错并退出）
+│           └── version.ts                # MCP 版本号（须与 package.json 一致，由测试断言）
 ├── apps/
 │   ├── server/                           # NestJS 11 服务端
 │   │   └── src/
@@ -57,16 +67,29 @@ agent-office/
 │   │       ├── sync/
 │   │       │   └── config-sync.service.ts# 受管区块无损同步 AGENTS.md、.codex/config.toml、.agents/mcp_config.json
 │   │       ├── rooms/
-│   │       │   ├── rooms.controller.ts   # /api/* REST 控制器与入参校验
-│   │       │   └── rooms.service.ts      # 房间生命周期、预设工作室生成、Skills/MCP 管理、安全文件浏览
+│   │       │   ├── rooms.controller.ts   # /api/* REST 控制器（DTO 由全局 ValidationPipe 校验）
+│   │       │   ├── rooms.service.ts      # 房间生命周期、Skills/MCP 管理、安全文件浏览
+│   │       │   ├── dto/                  # class-validator 请求 DTO（room / agent / capability / task / memory）
+│   │       │   ├── presets/              # 内置工作室预设（default-workspaces.preset.ts、standalone-site.preset.ts）
+│   │       │   └── query-params.ts       # 整数查询参数安全解析（避免 NaN 进入 LIMIT）
 │   │       ├── runtime/
 │   │       │   ├── runtime.service.ts    # 任务编排核心：单员工串行队列、异常兜底收尾、审批挂起与回执唤醒
-│   │       │   ├── codex.adapter.ts      # Codex CLI 无 Shell 适配器、模型缓存探测、NDJSON 行缓冲
-│   │       │   ├── antigravity.adapter.ts# Antigravity CLI 无 Shell 适配器、模型探测、NDJSON 行缓冲
+│   │       │   ├── task-scheduler.ts     # TaskScheduler：roomId:agentId FIFO 同步占位
+│   │       │   ├── task-wait.ts          # wait_for_tasks Fork-Join 屏障实现
+│   │       │   ├── fan-in-barrier.ts     # 子任务回执汇聚与主管自动唤醒
+│   │       │   ├── task-status.ts        # 终态 / 活跃态集合与判定
+│   │       │   ├── approval.service.ts   # ApprovalService：人工审批创建、等待与决议
+│   │       │   ├── base-cli.adapter.ts   # BaseCliAdapter：无 Shell 子进程、NDJSON 行缓冲、输出滑窗上限、进程树终止
+│   │       │   ├── codex.adapter.ts      # Codex CLI 适配器（继承 BaseCliAdapter）、模型缓存探测
+│   │       │   ├── antigravity.adapter.ts# Antigravity CLI 适配器（继承 BaseCliAdapter）、模型探测
 │   │       │   ├── worktree.service.ts   # Git Worktree 隔离、baseCommit+-z 变更检测、三方合并与快照回滚
+│   │       │   ├── worktree-merge.facade.ts # 任务级合并/撤销合并（仅终态任务可合并，同步 mergedAt）
+│   │       │   ├── worktree-janitor.ts   # 已合并且过保留期的 Worktree 后台保守清理
 │   │       │   └── watchdog.service.ts   # 子进程心跳监控与超时死锁自动拦截
 │   │       └── gateway/
-│   │           └── office.gateway.ts     # /ws/office WebSocket 实时广播网关
+│   │           ├── office.gateway.ts     # /ws/office WebSocket 实时广播网关（升级时校验 Origin）
+│   │           ├── origin-policy.ts      # HTTP CORS 与 WS 共用的本机回环 Origin 白名单
+│   │           └── snapshot.*.ts         # GET /api/snapshot 快照控制器与服务
 │   ├── web/                              # React 19 前端工作台
 │   │   └── src/
 │   │       ├── App.tsx                   # 应用主壳层、WS 连接同步、顶栏、浮动指令栏与右侧抽屉路由
@@ -75,18 +98,25 @@ agent-office/
 │   │       ├── store/officeStore.ts      # Zustand 全局实时状态（房间列表、员工实时状态、事件去重队列）
 │   │       ├── game/                     # 楼层计算模型 (buildingModel.ts)、精灵映射与预览样板数据
 │   │       ├── components/               # 2.5D 大楼 (Building.tsx)、9 工位场景 (StudioScene.tsx)、等轴测图元、
-│   │       │                             # 任务时间线、长期记忆弹窗 (MemoryModal.tsx)、Diff/文件预览弹窗、能力库等
+│   │       │                             # 任务时间线、成员工作台 (AgentConfigModal.tsx，含长期记忆/SOP)、Diff/文件预览弹窗、能力库等
 │   │       └── styles/                   # 模块化 CSS 与全局设计令牌 (office.css / studioHome.css 等)
 │   └── desktop/                          # Electron 45 桌面端
-│       ├── scripts/                      # build-electron.mjs / prepare-bundle.mjs / dev.mjs / generate-icon.mjs
+│       ├── scripts/                      # build-electron.mjs / prepare-bundle.mjs（esbuild minify + keepNames + linked sourcemap）/
+│       │                                 # dev.mjs / generate-icon.mjs（仅在图标缺失时生成；强制重绘用 pnpm --filter @agent-office/desktop icons）
 │       └── src/
-│           ├── main.ts                   # Electron 主进程：内嵌后端子进程管理、沙箱窗口、导航白名单与系统对话框
-│           └── preload.ts                # 安全预加载桥：仅暴露 pickDirectory / openPath / openExternal / getMeta
-└── tests/                                # 自动化回归测试套件（Node native test runner）
+│           ├── main.ts                   # Electron 主进程：内嵌后端单例复用、IPC 发送方 Origin 校验、权限默认拒绝、导航/重定向白名单
+│           └── preload.ts                # 安全预加载桥：仅暴露 pickDirectory / openPath（仅限已存在目录）/ openExternal（仅 http/https）/ getMeta
+└── tests/                                # 自动化回归测试套件（Node native test runner，按文件并行执行）
+    ├── git-test-context.cjs              # 仅对一次性临时测试仓库注入 safe.directory，不修改全局 Git 配置
     ├── building.test.mjs                 # 楼层排序与纯函数不变性测试
+    ├── workspace-refresh.test.mjs        # 前端 loadOfficeState 刷新逻辑测试
     ├── super-agent.test.mjs              # 异步拆单、Worktree 隔离、日志召回、直通会话、审批与 Watchdog 测试
     ├── memory-self-optimize.test.mjs     # 文件夹长期记忆、后置自反思沉淀、驳回反馈学习与分支合并测试
-    └── security-hardening.test.mjs       # 受管配置无损同步、同前缀防越界、并发写锁、单员工串行队列、三方合并与回滚测试
+    ├── security-hardening.test.mjs       # 受管配置无损同步、同前缀防越界、并发写锁、单员工串行队列、三方合并与回滚测试
+    ├── lifecycle-regressions.test.mjs    # 调度占位、审批终态、快照与合并回滚等生命周期回归测试
+    ├── runtime-hardening.test.mjs        # CLI 参数转义与二进制解析缓存、UTF-8 分块解码、审批超时 / 停止任务、合并拒绝与多次回滚、Worktree 清理
+    ├── server-hardening.test.mjs         # Origin 策略、快照缓存、DTO 校验与 whitelist、Skill/MCP 入参防注入、房间删除停任务
+    └── mcp-orchestrator.test.mjs         # Orchestrator MCP：API 错误映射、非 JSON 响应、启动环境校验、wait_for_tasks 分段长轮询、stdio 端到端
 ```
 
 ---
@@ -134,8 +164,11 @@ agent-office/
    - 每次修改 `packages/shared/src/**` 后，必须先运行 `pnpm --filter @agent-office/shared build` 更新 `dist/*.d.ts`，再执行全仓 `pnpm typecheck`。
 2. **`@agent-office/orchestrator-mcp` 进程隔离原则**：
    - 该包会被 `codex` / `agy` 作为独立子进程拉起，**严禁直接打开 `agent-office.sqlite`**（避免跨进程 SQLite 写锁竞争），所有状态读写必须通过环境变量 `AGENT_OFFICE_SERVER_URL` 调用后端 REST 接口完成。
+   - 启动时必须具备 `AGENT_OFFICE_SERVER_URL`、`AGENT_OFFICE_ROOM_ID`、`AGENT_OFFICE_AGENT_ID`（缺失即 stderr 报错并以非 0 退出）；`AGENT_OFFICE_ROLE` 缺省按最小权限视为 `worker`。专员（worker）只能写自己的记忆与 SOP，主管（lead）可代写其他成员。
+   - 工具内部禁止裸写 `fetch`，统一使用 `src/api.ts` 的 `api.request()` / `toToolResult()`（默认 15s 超时，网络错误、非 2xx、非 JSON 一律返回 `isError: true`）。单次 HTTP 请求须低于 Node fetch（undici）固定的 300s `headersTimeout`，长等待必须像 `waitForTasksChunked` 一样分段（每段 ≤ 240s）。
 3. **`@agent-office/desktop` 打包同步原则**：
-   - `apps/desktop/scripts/prepare-bundle.mjs` 使用 `esbuild` 将 `server` 与 `orchestrator-mcp` 打包为独立 CommonJS（外部化 `node:sqlite` 等内置模块），并复制 `apps/web/dist`。新增后端或前端功能后，需执行 `pnpm --filter @agent-office/desktop bundle` 同步桌面资源包。
+   - `apps/desktop/scripts/prepare-bundle.mjs` 使用 `esbuild` 将 `server` 与 `orchestrator-mcp` 打包为独立 CommonJS（外部化 `node:sqlite` 等内置模块，`minify` + `keepNames` + `sourcemap: 'linked'`），并复制 `apps/web/dist`。NestJS 依赖类名生成模块令牌，**严禁关闭 `keepNames`**；`class-validator` / `class-transformer` 是后端真实依赖，必须打进包内而不能外部化。新增后端或前端功能后，需执行 `pnpm --filter @agent-office/desktop bundle` 同步桌面资源包。
+   - 桌面预加载桥类型 `AgentOfficeDesktopBridge` 唯一定义于 `packages/shared/src/types/desktop.ts`；`preload.ts` 只能 `import type` 引用（沙箱预加载无法 `require` 工作区包）。
 
 ### 3.2 后端安全与并发红线（强制执行）
 
@@ -198,18 +231,23 @@ agent-office/
   - 在对应领域 Service 实现核心逻辑（若新建 Service，注册至 `app.module.ts`；在被测试直接 `new` 构造的服务中对新增依赖使用 `@Optional()` 提供默认实例以保持测试兼容）。
   - 在 `RoomsController`（或新 Controller）暴露 REST 路由，补齐空值、枚举、数值范围（`Number.isFinite`）与 `roomId` 归属校验。
 - [ ] **Step 4 · 评估是否暴露给 Agent 自调用（`@agent-office/orchestrator-mcp`）**
-  - 若主管或专员需要在执行任务期间主动调用该能力，在 `packages/orchestrator-mcp/src/index.ts` 注册 `server.tool(...)`（使用 `zod` 定义清晰的参数描述，内部 `fetch` 后端 API）。
+  - 若主管或专员需要在执行任务期间主动调用该能力，在 `packages/orchestrator-mcp/src/index.ts` 注册 `server.tool(...)`（使用 `zod` 定义清晰的参数描述并为字符串加 `.min(1)` / `.max(...)`，通过 `api.request<共享类型>()` + `toToolResult()` 调用后端 API）。
+  - 同步把工具名加入 `apps/server/src/common/orchestrator-constants.ts` 的 `ORCHESTRATOR_AUTO_APPROVED_TOOLS`（如需免审），并在 `tests/mcp-orchestrator.test.mjs` 补充用例。
 - [ ] **Step 5 · 接入前端客户端与界面（`apps/web`）**
   - 在 `apps/web/src/api/client.ts` 增加类型化调用函数。
   - 接入对应组件并验证 `preview` 只读模式隔离、窄屏（`<= 1100px`）抽屉自适应、键盘可访问性与中文提示文案。
 - [ ] **Step 6 · 评估桌面端桥接与资源同步（`apps/desktop`）**
-  - 如需操作系统原生能力（如文件对话框、打开外部应用），在 `preload.ts`、`apps/web/src/desktop.d.ts` 与 `apps/desktop/src/main.ts` 成对声明 IPC 通道，确保在 `sandbox: true` 下正常工作，并校验入参协议。
+  - 如需操作系统原生能力（如文件对话框、打开外部应用），先扩展 `packages/shared/src/types/desktop.ts` 中的 `AgentOfficeDesktopBridge`，再在 `preload.ts` 与 `apps/desktop/src/main.ts` 成对实现 IPC 通道（`apps/web/src/desktop.d.ts` 自动复用共享类型），确保在 `sandbox: true` 下正常工作。
+  - 每个 `ipcMain.handle` 必须先调用 `isTrustedSender(event)`（校验 `senderFrame` Origin 等于应用 Origin），并严格校验入参（例如 `openPath` 只接受已存在目录，`openExternal` 只接受 http/https）。新增浏览器权限需求时在 `registerSecurityPolicies()` 中按 Origin 显式放行，其余默认拒绝。
 - [ ] **Step 7 · 自动化测试、全仓构建与桌面端同步验收**
-  - 在 `tests/` 下补充集成测试用例（覆盖正常路径与异常/越界/并发边界），并将其加入根 `package.json` 的 `"test"` 脚本。
+  - 在 `tests/` 下新建 `<topic>.test.mjs` 补充集成测试用例（覆盖正常路径与异常/越界/并发边界）。根脚本使用 `tests/*.test.mjs` 通配，**新文件自动纳入，无需修改 `package.json`**。
+  - 测试文件之间并行执行（Node 默认 `--test-concurrency`），每个用例必须使用独立的 `mkdtemp` 临时目录与随机端口（`listen(0)`），不得依赖固定端口或共享全局状态。
   - 依次执行并通过：
-    1. `pnpm typecheck`（全仓 5 包零类型错误）
-    2. `pnpm test`（全量构建 + 串行通过所有 `.test.mjs`）
-    3. 如涉及桌面端或前后端运行产物变更，执行 `pnpm --filter @agent-office/desktop bundle` 同步桌面资源包。
+    1. `pnpm typecheck`（先构建 shared，再对全仓 5 包做零错误类型检查）
+    2. `pnpm lint`（ESLint 零 error；warning 视为待清理技术债）
+    3. `pnpm test`（`build:test` 仅构建 shared / server / orchestrator-mcp，再并行运行全部 `.test.mjs`；产物已是最新时可直接 `pnpm test:only`）
+    4. 如涉及桌面端或前后端运行产物变更，执行 `pnpm --filter @agent-office/desktop bundle` 同步桌面资源包。
+  - 提交前可用 `pnpm exec prettier --check <改动文件>` 检查格式；`pnpm format` / `pnpm format:check` 作用于整仓，存量代码尚未统一格式化，请勿整仓重排造成无关 diff。CI（`.github/workflows/ci.yml`）会在 ubuntu 与 windows 上依次执行 `typecheck` → `lint` → `test`。
 
 ---
 
@@ -219,10 +257,10 @@ agent-office/
 | :--- | :--- |
 | [README.md](./README.md) | 项目架构概览、Web 与桌面端启动打包命令、SQLite 与 `.agent-office` 存储说明、备份与恢复指南 |
 | [agent.md](./agent.md) | 工程研发规范总纲（目录拓扑、表命名约定、前后端与安全红线、注释规范、新模块 Checklist） |
-| [docs/design/README.md](./docs/design/README.md) | 早期办公楼视觉设定、`team-atlas.png` 13 角色精灵图集排列顺序说明 |
+| [docs/design/README.md](./docs/design/README.md) | 早期办公楼视觉设定、`team-atlas.webp` 13 角色精灵图集排列顺序说明 |
 | [packages/shared/src/types/workspace.ts](./packages/shared/src/types/workspace.ts) | 房间配置 `RoomConfig`、员工画像 `AgentProfile`、记忆快照与 Worktree Diff/Merge 核心数据结构 |
 | [packages/shared/src/types/runtime.ts](./packages/shared/src/types/runtime.ts) | 任务记录 `TaskRecord`、审批单 `ApprovalRequest` 与双 CLI 运行时适配器统一接口 `CliRuntimeAdapter` |
-| [packages/orchestrator-mcp/src/index.ts](./packages/orchestrator-mcp/src/index.ts) | 注入给主管与专员的 9 个内置 MCP 工具定义与参数协议 |
+| [packages/orchestrator-mcp/src/index.ts](./packages/orchestrator-mcp/src/index.ts) | 注入给主管与专员的 10 个内置 MCP 工具定义与参数协议（HTTP 封装见 `src/api.ts`） |
 | [apps/server/src/common/fs-safety.ts](./apps/server/src/common/fs-safety.ts) | 目录防越界、文件互斥锁、原子写入、受管区块无损合并与 CLI 参数安全校验工具集 |
 | [apps/server/src/memory/memory.service.ts](./apps/server/src/memory/memory.service.ts) | `.agent-office/memory/shared.md` 与 `agents/<id>/` 长期记忆读写、压缩与后置自反思沉淀实现 |
 | [apps/server/src/runtime/runtime.service.ts](./apps/server/src/runtime/runtime.service.ts) | 任务队列串行/并行调度、Watchdog 生命周期、审批挂起唤醒与统一异常收尾主干 |

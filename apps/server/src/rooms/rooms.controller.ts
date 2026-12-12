@@ -13,12 +13,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type {
-  ApprovalStatus,
-  DispatchTaskRequest,
-  LessonEntry,
-  McpServerConfig,
-} from '@agent-office/shared';
+import { sanitizeCliIdentifier } from '../common/fs-safety';
 import { OfficeGateway } from '../gateway/office.gateway';
 import { MemoryService } from '../memory/memory.service';
 import { RuntimeService } from '../runtime/runtime.service';
@@ -26,14 +21,33 @@ import { WorktreeService } from '../runtime/worktree.service';
 import { StateStoreService } from '../store/state-store.service';
 import {
   AddAgentDto,
+  BroadcastDto,
   CreateRoomDto,
   CreateStandaloneStudioDto,
-  RoomsService,
+  DispatchTaskDto,
+  EvolvePlaybookDto,
+  McpServerDto,
+  PassThroughDto,
+  RecordMemoryDto,
+  RequestApprovalDto,
+  ResolveApprovalDto,
+  RunAgentDto,
+  StopAgentDto,
+  ToggleEnabledDto,
   UpdateAgentDto,
+  UpdateAgentMemoryDto,
   UpdateRoomDto,
   UpsertSkillDto,
-} from './rooms.service';
+  WaitForTasksDto,
+} from './dto';
+import { parseIntQuery, parseOptionalIntQuery } from './query-params';
+import { RoomsService } from './rooms.service';
 
+/**
+ * `/api/*` REST surface. Bodies are DTO classes checked by the global `ValidationPipe`
+ * (`whitelist: true`, unknown fields are stripped, not rejected); the explicit checks kept here
+ * cover trimmed-empty strings and length limits that decorators do not express.
+ */
 @Controller('api')
 export class RoomsController {
   private readonly memory: MemoryService;
@@ -77,7 +91,7 @@ export class RoomsController {
    * 1-click preset to create or update the Standalone Website Optimization Studio.
    */
   @Post('rooms/presets/standalone-site')
-  createStandaloneStudio(@Body() dto?: CreateStandaloneStudioDto) {
+  createStandaloneStudio(@Body() dto: CreateStandaloneStudioDto) {
     return this.roomsService.createStandaloneSiteStudio(dto);
   }
 
@@ -85,9 +99,7 @@ export class RoomsController {
    * Broadcasts a goal to the Lead agent of EVERY workspace in parallel (used by Building Overview).
    */
   @Post('rooms/broadcast')
-  async broadcastToAllLeads(
-    @Body() body: { prompt: string; mandate?: string },
-  ) {
+  async broadcastToAllLeads(@Body() body: BroadcastDto) {
     if (!body?.prompt?.trim()) {
       throw new BadRequestException('prompt is required');
     }
@@ -200,16 +212,7 @@ export class RoomsController {
   async runAgent(
     @Param('roomId') roomId: string,
     @Param('agentId') agentId: string,
-    @Body()
-    body: {
-      prompt: string;
-      async?: boolean;
-      routeMode?: DispatchTaskRequest['routeMode'];
-      mandate?: string;
-      isolateWorktree?: boolean;
-      autoWakeLead?: boolean;
-      parentTaskId?: string;
-    },
+    @Body() body: RunAgentDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
     const agent = room.agents.find((a) => a.id === agentId);
@@ -259,7 +262,7 @@ export class RoomsController {
   dispatchAgentTask(
     @Param('roomId') roomId: string,
     @Param('agentId') agentId: string,
-    @Body() body: DispatchTaskRequest,
+    @Body() body: DispatchTaskDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
     const agent = room.agents.find((a) => a.id === agentId);
@@ -272,7 +275,13 @@ export class RoomsController {
       throw new BadRequestException('prompt is required');
     }
     return this.runtimeService.dispatchTask(room, agent, {
-      ...body,
+      prompt: body.prompt,
+      routeMode: body.routeMode,
+      parentTaskId: body.parentTaskId,
+      mandate: body.mandate,
+      isolateWorktree: body.isolateWorktree,
+      autoWakeLead: body.autoWakeLead,
+      sessionId: sanitizeCliIdentifier(body.sessionId, 'sessionId'),
       async: body.async ?? true,
     });
   }
@@ -285,7 +294,7 @@ export class RoomsController {
   passThroughToWorker(
     @Param('roomId') roomId: string,
     @Param('agentId') agentId: string,
-    @Body() body: { prompt: string; async?: boolean; isolateWorktree?: boolean },
+    @Body() body: PassThroughDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
     const agent = room.agents.find((a) => a.id === agentId);
@@ -309,7 +318,7 @@ export class RoomsController {
   async stopAgent(
     @Param('roomId') roomId: string,
     @Param('agentId') agentId: string,
-    @Body() body?: { taskId?: string },
+    @Body() body: StopAgentDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
     const agent = room.agents.find((a) => a.id === agentId);
@@ -360,16 +369,16 @@ export class RoomsController {
   updateAgentMemory(
     @Param('roomId') roomId: string,
     @Param('agentId') agentId: string,
-    @Body()
-    body: {
-      sharedMemory?: string;
-      playbook?: string;
-      memory?: string;
-    },
+    @Body() body: UpdateAgentMemoryDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
     const session = this.stateStore?.getAgentSession(roomId, agentId);
-    return this.memory.updateAgentMemoryFiles(room, agentId, body, {
+    const patch = {
+      sharedMemory: body?.sharedMemory,
+      playbook: body?.playbook,
+      memory: body?.memory,
+    };
+    return this.memory.updateAgentMemoryFiles(room, agentId, patch, {
       sessionId: session?.sessionId,
     });
   }
@@ -378,14 +387,7 @@ export class RoomsController {
   async recordAgentMemory(
     @Param('roomId') roomId: string,
     @Param('agentId') agentId: string,
-    @Body()
-    body: {
-      scope?: 'self' | 'shared';
-      section?: string;
-      content: string;
-      taskId?: string;
-      kind?: LessonEntry['kind'];
-    },
+    @Body() body: RecordMemoryDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
     if (!body?.content?.trim()) {
@@ -433,12 +435,7 @@ export class RoomsController {
   async evolveAgentPlaybook(
     @Param('roomId') roomId: string,
     @Param('agentId') agentId: string,
-    @Body()
-    body: {
-      rule: string;
-      reason?: string;
-      taskId?: string;
-    },
+    @Body() body: EvolvePlaybookDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
     if (!body?.rule?.trim()) {
@@ -481,7 +478,7 @@ export class RoomsController {
     const room = this.roomsService.getRoom(roomId);
     return this.memory.recallLessons(room, agentId, {
       keyword,
-      limit: limit ? Number(limit) : 20,
+      limit: parseIntQuery(limit, 20, { min: 1, max: 100 }),
       includeAllAgents: all === 'true',
     });
   }
@@ -496,19 +493,14 @@ export class RoomsController {
     this.roomsService.getRoom(roomId);
     return this.runtimeService.listRoomTasks(
       roomId,
-      limit ? Number(limit) : 50,
+      parseIntQuery(limit, 50, { min: 1, max: 500 }),
     );
   }
 
   @Post('rooms/:roomId/tasks/wait')
   waitForTasks(
     @Param('roomId') roomId: string,
-    @Body()
-    body?: {
-      taskIds?: string[];
-      waiterTaskId?: string;
-      timeoutMs?: number;
-    },
+    @Body() body: WaitForTasksDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
     if (body?.taskIds !== undefined && !Array.isArray(body.taskIds)) {
@@ -549,8 +541,8 @@ export class RoomsController {
   ) {
     this.roomsService.getRoom(roomId);
     return this.runtimeService.recallTaskLog(roomId, taskId, {
-      offsetLines: offset ? Number(offset) : undefined,
-      limitLines: limit ? Number(limit) : undefined,
+      offsetLines: parseOptionalIntQuery(offset, { min: 0 }),
+      limitLines: parseOptionalIntQuery(limit, { min: 1 }),
       grep,
     });
   }
@@ -614,23 +606,16 @@ export class RoomsController {
   @Post('rooms/:roomId/approvals')
   requestApproval(
     @Param('roomId') roomId: string,
-    @Body()
-    body: {
-      agentId?: string;
-      taskId?: string;
-      question: string;
-      wait?: boolean;
-      timeoutMs?: number;
-    },
+    @Body() body: RequestApprovalDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
+    if (!body?.question?.trim()) {
+      throw new BadRequestException('question is required');
+    }
     const targetId = body.agentId ?? room.leadAgentId;
     const agent = room.agents.find((a) => a.id === targetId) ?? room.agents[0];
     if (!agent) {
       throw new NotFoundException('No agent found in room');
-    }
-    if (!body?.question?.trim()) {
-      throw new BadRequestException('question is required');
     }
     return this.runtimeService.requestApproval(room, agent, {
       question: body.question.trim(),
@@ -644,14 +629,10 @@ export class RoomsController {
   resolveApproval(
     @Param('roomId') roomId: string,
     @Param('approvalId') approvalId: string,
-    @Body()
-    body: {
-      decision: Exclude<ApprovalStatus, 'pending'>;
-      responseText?: string;
-    },
+    @Body() body: ResolveApprovalDto,
   ) {
     const room = this.roomsService.getRoom(roomId);
-    if (body.decision !== 'approved' && body.decision !== 'rejected') {
+    if (body?.decision !== 'approved' && body?.decision !== 'rejected') {
       throw new BadRequestException('decision must be approved or rejected');
     }
     return this.runtimeService.resolveApproval(
@@ -673,9 +654,9 @@ export class RoomsController {
   toggleSkill(
     @Param('roomId') roomId: string,
     @Param('skillId') skillId: string,
-    @Body() body: { enabled: boolean },
+    @Body() body: ToggleEnabledDto,
   ) {
-    return this.roomsService.toggleSkill(roomId, skillId, body.enabled);
+    return this.roomsService.toggleSkill(roomId, skillId, body?.enabled);
   }
 
   @Delete('rooms/:roomId/skills/:skillId')
@@ -689,7 +670,7 @@ export class RoomsController {
   @Post('rooms/:roomId/mcp')
   upsertMcp(
     @Param('roomId') roomId: string,
-    @Body() body: McpServerConfig,
+    @Body() body: McpServerDto,
   ) {
     return this.roomsService.upsertMcpServer(roomId, body);
   }
@@ -698,9 +679,9 @@ export class RoomsController {
   toggleMcp(
     @Param('roomId') roomId: string,
     @Param('serverName') serverName: string,
-    @Body() body: { enabled: boolean },
+    @Body() body: ToggleEnabledDto,
   ) {
-    return this.roomsService.toggleMcpServer(roomId, serverName, body.enabled);
+    return this.roomsService.toggleMcpServer(roomId, serverName, body?.enabled);
   }
 
   @Delete('rooms/:roomId/mcp/:serverName')

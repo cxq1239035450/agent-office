@@ -6,7 +6,7 @@ export interface CharacterPreset {
   defaultTitle: string;
 }
 
-export const CHARACTER_PRESETS: CharacterPreset[] = [
+export const CHARACTER_PRESETS = [
   // 核心研发类
   { id: 'lead', label: '主 Agent', category: 'core', badgeColor: '#3b4252', defaultTitle: 'Team Lead' },
   { id: 'researcher', label: '研究员', category: 'core', badgeColor: '#8f9779', defaultTitle: 'Researcher' },
@@ -22,6 +22,6 @@ export const CHARACTER_PRESETS: CharacterPreset[] = [
   { id: 'analyst', label: '数据分析师', category: 'content', badgeColor: '#60a5fa', defaultTitle: 'Data Analyst' },
   { id: 'community', label: '社群专员', category: 'content', badgeColor: '#f4a261', defaultTitle: 'Community Manager' },
   { id: 'pm', label: '项目经理', category: 'content', badgeColor: '#7c8450', defaultTitle: 'Project Manager' },
-];
+] as const satisfies readonly CharacterPreset[];
 
 export type CharacterPresetId = (typeof CHARACTER_PRESETS)[number]['id'];

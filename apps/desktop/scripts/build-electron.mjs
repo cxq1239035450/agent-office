@@ -12,26 +12,28 @@ export async function buildElectronMain() {
   ensureIcons();
   mkdirSync(outDir, { recursive: true });
 
+  const commonOptions = {
+    bundle: true,
+    platform: 'node',
+    target: 'node22',
+    format: 'cjs',
+    external: ['electron'],
+    minify: true,
+    keepNames: true,
+    legalComments: 'none',
+    sourcemap: 'linked',
+  };
+
   await Promise.all([
     build({
+      ...commonOptions,
       entryPoints: [resolve(desktopRoot, 'src', 'main.ts')],
       outfile: resolve(outDir, 'main.cjs'),
-      bundle: true,
-      platform: 'node',
-      target: 'node22',
-      format: 'cjs',
-      external: ['electron'],
-      sourcemap: false,
     }),
     build({
+      ...commonOptions,
       entryPoints: [resolve(desktopRoot, 'src', 'preload.ts')],
       outfile: resolve(outDir, 'preload.cjs'),
-      bundle: true,
-      platform: 'node',
-      target: 'node22',
-      format: 'cjs',
-      external: ['electron'],
-      sourcemap: false,
     }),
   ]);
 }

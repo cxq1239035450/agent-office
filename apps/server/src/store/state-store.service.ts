@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
-import { createReadStream, existsSync, mkdirSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync } from 'node:fs';
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -21,6 +21,30 @@ import type {
   TaskStatus,
 } from '@agent-office/shared';
 
+/** Incremental spill-log writer for one running task. */
+export interface TaskSpillWriter {
+  /** Streamed CLI output; partial lines are held until their newline (or `close()`). */
+  write(chunk: string, stream: 'stdout' | 'stderr'): void;
+  /** Complete out-of-band text written immediately, bypassing partial-line buffering. */
+  writeLine(text: string, stream: 'stdout' | 'stderr'): void;
+  /** Flushes partial lines and resolves once the file handle is closed. Idempotent. */
+  close(): Promise<void>;
+}
+
+/** A partial line longer than this is flushed as-is so spill buffering stays bounded. */
+const MAX_SPILL_PARTIAL_CHARS = 64 * 1024;
+
+function formatSpillChunk(chunk: string, stream: 'stdout' | 'stderr'): string {
+  const prefix = stream === 'stderr' ? '[stderr] ' : '';
+  const formatted = chunk
+    .split('\n')
+    .map((line, idx, arr) =>
+      idx === arr.length - 1 && line === '' ? '' : `${prefix}${line}`,
+    )
+    .join('\n');
+  if (!formatted) return '';
+  return formatted.endsWith('\n') ? formatted : `${formatted}\n`;
+}
 export interface AgentSessionRecord {
   roomId: string;
   agentId: string;
@@ -34,6 +58,16 @@ export interface AgentSessionRecord {
 @Injectable()
 export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   private db!: DatabaseSync;
+  /** Prepared statements keyed by SQL text; `DatabaseSync.prepare` recompiles on every call. */
+  private readonly statements = new Map<string, ReturnType<DatabaseSync['prepare']>>();
+  private stmt(sql: string): ReturnType<DatabaseSync['prepare']> {
+    let statement = this.statements.get(sql);
+    if (!statement) {
+      statement = this.db.prepare(sql);
+      this.statements.set(sql, statement);
+    }
+    return statement;
+  }
   private readonly stateEvents = new EventEmitter();
   revision = 0;
   onStateChange(listener: () => void): () => void {
@@ -42,7 +76,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
   private changed(): void { this.revision++; this.stateEvents.emit('change'); }
   snapshotTasks(): TaskRecord[] {
-    return (this.db.prepare(`WITH ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS room_rank, ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC) AS agent_rank FROM tasks) SELECT * FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR status IN ('queued','running','waiting_approval') ORDER BY created_at DESC`).all() as Record<string, unknown>[])
+    return (this.stmt(`WITH ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS room_rank, ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC) AS agent_rank FROM tasks) SELECT * FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR status IN ('queued','running','waiting_approval') ORDER BY created_at DESC`).all() as Record<string, unknown>[])
       .map(row => this.mapTaskRow(row));
   }
   private readonly approvalEvents = new EventEmitter();
@@ -66,6 +100,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    this.statements.clear();
     try {
       this.db?.close();
     } catch {
@@ -113,6 +148,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       CREATE INDEX IF NOT EXISTS idx_tasks_status
         ON tasks(status);
 
+      CREATE INDEX IF NOT EXISTS idx_tasks_room_parent
+        ON tasks(room_id, parent_task_id);
+
       CREATE TABLE IF NOT EXISTS agent_sessions (
         room_id TEXT NOT NULL,
         agent_id TEXT NOT NULL,
@@ -153,7 +191,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
    */
   recoverInterruptedTasks(): number {
     const now = new Date().toISOString();
-    const stmt = this.db.prepare(`
+    const stmt = this.stmt(`
       UPDATE tasks
       SET status = 'failed',
           error = COALESCE(error, '服务重启，先前运行中的子进程已中断'),
@@ -161,8 +199,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       WHERE status IN ('queued', 'running', 'waiting_approval')
     `);
     const res = stmt.run(now);
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE approvals
          SET status = 'rejected',
              response_text = COALESCE(response_text, '服务重启自动关闭'),
@@ -176,16 +213,14 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   // -------------------- Room Registry --------------------
 
   listRegisteredFolders(): string[] {
-    const rows = this.db
-      .prepare('SELECT folder_path FROM room_registry ORDER BY updated_at ASC')
+    const rows = this.stmt('SELECT folder_path FROM room_registry ORDER BY updated_at ASC')
       .all() as Array<{ folder_path: string }>;
     return rows.map((r) => r.folder_path);
   }
 
   upsertRegisteredRoom(roomId: string, folderPath: string): void {
     const now = new Date().toISOString();
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO room_registry (room_id, folder_path, updated_at)
          VALUES (?, ?, ?)
          ON CONFLICT(room_id) DO UPDATE SET
@@ -196,7 +231,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   removeRegisteredRoom(roomId: string): void {
-    this.db.prepare('DELETE FROM room_registry WHERE room_id = ?').run(roomId);
+    this.stmt('DELETE FROM room_registry WHERE room_id = ?').run(roomId);
   }
 
   clearAllData(): void {
@@ -211,8 +246,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   // -------------------- Tasks (CRUD + Heartbeat) --------------------
 
   createTask(task: TaskRecord): TaskRecord {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO tasks (
           id, room_id, agent_id, agent_name, provider, route_mode,
           parent_task_id, mandate, prompt, status, summary, log_path,
@@ -268,8 +302,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const terminal = ['completed', 'failed', 'cancelled', 'stalled'];
     if (patch.status && patch.status !== existing.status && terminal.includes(existing.status)) return existing;
     const next: TaskRecord = { ...existing, ...patch };
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE tasks SET
           status = ?,
           summary = ?,
@@ -302,21 +335,18 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   touchTaskHeartbeat(taskId: string): void {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE tasks SET heartbeat_at = ? WHERE id = ?')
+    this.stmt('UPDATE tasks SET heartbeat_at = ? WHERE id = ?')
       .run(now, taskId);
   }
 
   getTask(taskId: string): TaskRecord | undefined {
-    const row = this.db
-      .prepare('SELECT * FROM tasks WHERE id = ?')
+    const row = this.stmt('SELECT * FROM tasks WHERE id = ?')
       .get(taskId) as Record<string, unknown> | undefined;
     return row ? this.mapTaskRow(row) : undefined;
   }
 
   listRoomTasks(roomId: string, limit = 50): TaskRecord[] {
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         'SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC LIMIT ?',
       )
       .all(roomId, limit) as Array<Record<string, unknown>>;
@@ -324,8 +354,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   listChildTasks(roomId: string, parentTaskId: string): TaskRecord[] {
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         'SELECT * FROM tasks WHERE room_id = ? AND parent_task_id = ? ORDER BY created_at ASC',
       )
       .all(roomId, parentTaskId) as Array<Record<string, unknown>>;
@@ -333,8 +362,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   listActiveTasks(): TaskRecord[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM tasks WHERE status IN ('queued', 'running', 'waiting_approval')`)
+    const rows = this.stmt(`SELECT * FROM tasks WHERE status IN ('queued', 'running', 'waiting_approval')`)
       .all() as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapTaskRow(r));
   }
@@ -345,8 +373,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     roomId: string,
     agentId: string,
   ): AgentSessionRecord | undefined {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         'SELECT * FROM agent_sessions WHERE room_id = ? AND agent_id = ?',
       )
       .get(roomId, agentId) as Record<string, unknown> | undefined;
@@ -365,8 +392,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   upsertAgentSession(record: AgentSessionRecord): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO agent_sessions (
           room_id, agent_id, session_id, last_summary,
           worktree_path, worktree_branch, updated_at
@@ -390,16 +416,14 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   clearAgentSession(roomId: string, agentId: string): void {
-    this.db
-      .prepare('DELETE FROM agent_sessions WHERE room_id = ? AND agent_id = ?')
+    this.stmt('DELETE FROM agent_sessions WHERE room_id = ? AND agent_id = ?')
       .run(roomId, agentId);
   }
 
   // -------------------- Approvals (Mandate / ask_user) --------------------
 
   createApproval(req: ApprovalRequest): ApprovalRequest {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO approvals (
           id, room_id, agent_id, agent_name, task_id,
           question, status, response_text, created_at, resolved_at
@@ -421,6 +445,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     return req;
   }
 
+  /**
+   * Resolves a still-pending approval. The `status = 'pending'` guard makes resolution idempotent:
+   * an already-resolved approval is returned unchanged and no resolution event is re-emitted.
+   */
   resolveApproval(
     approvalId: string,
     decision: Exclude<ApprovalStatus, 'pending'>,
@@ -429,13 +457,12 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const existing = this.getApproval(approvalId);
     if (!existing) return undefined;
     const resolvedAt = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE approvals
-         SET status = ?, response_text = ?, resolved_at = ?
-         WHERE id = ?`,
-      )
-      .run(decision, responseText ?? null, resolvedAt, approvalId);
+    const res = this.stmt(
+      `UPDATE approvals
+       SET status = ?, response_text = ?, resolved_at = ?
+       WHERE id = ? AND status = 'pending'`,
+    ).run(decision, responseText ?? null, resolvedAt, approvalId);
+    if (Number(res.changes ?? 0) === 0) return existing;
     this.changed();
     const updated = this.getApproval(approvalId);
     if (updated) {
@@ -443,10 +470,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     }
     return updated;
   }
-
   getApproval(approvalId: string): ApprovalRequest | undefined {
-    const row = this.db
-      .prepare('SELECT * FROM approvals WHERE id = ?')
+    const row = this.stmt('SELECT * FROM approvals WHERE id = ?')
       .get(approvalId) as Record<string, unknown> | undefined;
     return row ? this.mapApprovalRow(row) : undefined;
   }
@@ -458,7 +483,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const sql = onlyPending
       ? `SELECT * FROM approvals WHERE room_id = ? AND status = 'pending' ORDER BY created_at DESC`
       : `SELECT * FROM approvals WHERE room_id = ? ORDER BY created_at DESC LIMIT 30`;
-    const rows = this.db.prepare(sql).all(roomId) as Array<
+    const rows = this.stmt(sql).all(roomId) as Array<
       Record<string, unknown>
     >;
     return rows.map((r) => this.mapApprovalRow(r));
@@ -513,26 +538,96 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     return logPath;
   }
 
+  private readonly activeSpillWriters = new Map<string, TaskSpillWriter>();
+
+  /**
+   * Opens the single append stream used for a task's spill log while its CLI runs. Writes are
+   * ordered (one stream instead of fire-and-forget `appendFile` per chunk) and line-aligned per
+   * stream, so an NDJSON frame split across chunks is still logged as one line. Callers must
+   * await `close()` before anything reads the log.
+   */
+  openTaskSpillWriter(logPath: string): TaskSpillWriter {
+    const existing = this.activeSpillWriters.get(logPath);
+    if (existing) return existing;
+
+    const out = createWriteStream(logPath, { flags: 'a', encoding: 'utf-8' });
+    // Spill logging is best-effort; a disk error must not crash the task run.
+    out.on('error', () => {});
+    const partial: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' };
+    let closing: Promise<void> | undefined;
+
+    const writeFormatted = (text: string, stream: 'stdout' | 'stderr') => {
+      const formatted = formatSpillChunk(text, stream);
+      if (formatted && !out.destroyed) out.write(formatted);
+    };
+
+    const writer: TaskSpillWriter = {
+      write: (chunk, stream) => {
+        if (closing) return;
+        const combined = partial[stream] + chunk;
+        const lastNewline = combined.lastIndexOf('\n');
+        if (lastNewline === -1) {
+          if (combined.length > MAX_SPILL_PARTIAL_CHARS) {
+            partial[stream] = '';
+            writeFormatted(combined, stream);
+          } else {
+            partial[stream] = combined;
+          }
+          return;
+        }
+        partial[stream] = combined.slice(lastNewline + 1);
+        writeFormatted(combined.slice(0, lastNewline + 1), stream);
+      },
+      writeLine: (text, stream) => {
+        if (closing) return;
+        writeFormatted(text, stream);
+      },
+      close: () => {
+        if (!closing) {
+          closing = new Promise<void>((resolvePromise) => {
+            for (const stream of ['stdout', 'stderr'] as const) {
+              if (partial[stream]) {
+                writeFormatted(partial[stream], stream);
+                partial[stream] = '';
+              }
+            }
+            if (out.closed) {
+              resolvePromise();
+              return;
+            }
+            out.once('close', () => resolvePromise());
+            out.end();
+          }).finally(() => {
+            if (this.activeSpillWriters.get(logPath) === writer) {
+              this.activeSpillWriters.delete(logPath);
+            }
+          });
+        }
+        return closing;
+      },
+    };
+    this.activeSpillWriters.set(logPath, writer);
+    return writer;
+  }
+
+  /**
+   * Appends out-of-band lines (e.g. barrier notices). Routed through the task's open spill writer
+   * when one exists so they keep their order relative to streamed CLI output.
+   */
   async appendTaskSpillLog(
     logPath: string,
     chunk: string,
     stream: 'stdout' | 'stderr',
   ): Promise<void> {
-    const prefix = stream === 'stderr' ? '[stderr] ' : '';
-    const formatted = chunk
-      .split('\n')
-      .map((line, idx, arr) =>
-        idx === arr.length - 1 && line === '' ? '' : `${prefix}${line}`,
-      )
-      .join('\n');
+    const active = this.activeSpillWriters.get(logPath);
+    if (active) {
+      active.writeLine(chunk, stream);
+      return;
+    }
+    const formatted = formatSpillChunk(chunk, stream);
     if (!formatted) return;
-    await appendFile(
-      logPath,
-      formatted.endsWith('\n') ? formatted : `${formatted}\n`,
-      'utf-8',
-    );
+    await appendFile(logPath, formatted, 'utf-8');
   }
-
   /**
    * Builds a high-signal Inline Summary from raw CLI NDJSON / stdout
    * while full details remain spilled in `.agent-office/runs/<taskId>.log`.
@@ -790,6 +885,51 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /**
+   * Batch lookup by primary key in a single query (`json_each` keeps one cached statement for any
+   * list size). Returns tasks in the order of `ids`, skipping unknown ids.
+   */
+  getTasksByIds(ids: readonly string[]): TaskRecord[] {
+    const unique = Array.from(new Set(ids));
+    if (unique.length === 0) return [];
+    const rows = this.stmt(
+      'SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?))',
+    ).all(JSON.stringify(unique)) as Array<Record<string, unknown>>;
+    const byId = new Map<string, TaskRecord>();
+    for (const row of rows) {
+      const task = this.mapTaskRow(row);
+      byId.set(task.id, task);
+    }
+    return unique
+      .map((id) => byId.get(id))
+      .filter((t): t is TaskRecord => Boolean(t));
+  }
+
+  /** Registered rooms (`room_id` + absolute `folder_path`), oldest registration first. */
+  listRegisteredRooms(): Array<{ roomId: string; folderPath: string }> {
+    const rows = this.stmt(
+      'SELECT room_id, folder_path FROM room_registry ORDER BY updated_at ASC',
+    ).all() as Array<{ room_id: string; folder_path: string }>;
+    return rows.map((r) => ({ roomId: r.room_id, folderPath: r.folder_path }));
+  }
+
+  /** Tasks owning a worktree whose changes were merged before `mergedBeforeIso`. */
+  listMergedWorktreeTasks(mergedBeforeIso: string): TaskRecord[] {
+    const rows = this.stmt(
+      `SELECT * FROM tasks
+       WHERE merged_at IS NOT NULL AND merged_at < ? AND worktree_path IS NOT NULL
+       ORDER BY merged_at ASC`,
+    ).all(mergedBeforeIso) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTaskRow(r));
+  }
+
+  /** Every task (any status) that ran inside the given worktree directory, newest first. */
+  listTasksByWorktreePath(worktreePath: string): TaskRecord[] {
+    const rows = this.stmt(
+      'SELECT * FROM tasks WHERE worktree_path = ? ORDER BY created_at DESC',
+    ).all(worktreePath) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTaskRow(r));
+  }
   private mapTaskRow(row: Record<string, unknown>): TaskRecord {
     return {
       id: String(row.id),
@@ -830,5 +970,15 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       createdAt: String(row.created_at),
       resolvedAt: row.resolved_at ? String(row.resolved_at) : undefined,
     };
+  }
+
+  /** Pending approvals across every room (newest first) in one query, for snapshot projection. */
+  listPendingApprovals(): ApprovalRequest[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at DESC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapApprovalRow(r));
   }
 }

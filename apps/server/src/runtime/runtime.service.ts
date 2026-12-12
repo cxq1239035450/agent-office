@@ -3,13 +3,12 @@ import {
   Injectable,
   NotFoundException,
   OnModuleDestroy,
+  OnModuleInit,
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type {
   AgentProfile,
-  ApprovalRequest,
-  ApprovalStatus,
   CliProvider,
   CliRuntimeAdapter,
   DispatchTaskRequest,
@@ -20,64 +19,49 @@ import type {
   TaskDetailResponse,
   TaskLogRecallResult,
   TaskRecord,
+  WaitForTasksRequest,
+  WaitForTasksResult,
   WorktreeMergeResult,
 } from '@agent-office/shared';
 import { OfficeGateway } from '../gateway/office.gateway';
 import { MemoryService } from '../memory/memory.service';
 import { StateStoreService } from '../store/state-store.service';
 import { AntigravityAdapter } from './antigravity.adapter';
+import { ApprovalService } from './approval.service';
 import { CodexAdapter } from './codex.adapter';
+import { FanInBarrierCoordinator } from './fan-in-barrier';
+import { TaskScheduler } from './task-scheduler';
+import { ACTIVE_TASK_STATUSES, isTerminalTaskStatus } from './task-status';
+import { TaskWaitCoordinator } from './task-wait';
 import { WatchdogService } from './watchdog.service';
+import { WorktreeJanitor } from './worktree-janitor';
+import { WorktreeMergeFacade } from './worktree-merge.facade';
 import { WorktreeService } from './worktree.service';
 
-import { ApprovalService } from './approval.service';
-import { TaskScheduler } from './task-scheduler';
+export type { WaitForTasksResult } from '@agent-office/shared';
 
 const MAX_PROMPT_LENGTH = 64_000;
-const TERMINAL_TASK_STATUSES = new Set<TaskRecord['status']>([
-  'completed',
-  'failed',
-  'stalled',
-  'cancelled',
-]);
 
-function isTerminalTaskStatus(status: TaskRecord['status']): boolean {
-  return TERMINAL_TASK_STATUSES.has(status);
-}
-
-export interface WaitForTasksResult {
-  allCompleted: boolean;
-  timedOut: boolean;
-  total: number;
-  completedCount: number;
-  pendingCount: number;
-  tasks: Array<{
-    id: string;
-    agentId: string;
-    agentName: string;
-    status: TaskRecord['status'];
-    summary?: string;
-    error?: string;
-    worktreeBranch?: string;
-    logPath?: string;
-    completedAt?: string;
-  }>;
-}
-
+/**
+ * Task orchestration facade:
+ * - Owns dispatch (per-agent FIFO via `TaskScheduler`, cross-agent parallel) and the
+ *   `executeAndFinalize` try/catch/finally that guarantees terminal task states.
+ * - Delegates Fork-Join waits to `TaskWaitCoordinator`, premature-exit Lead wake-ups to
+ *   `FanInBarrierCoordinator`, approvals to `ApprovalService`, merges to `WorktreeMergeFacade`,
+ *   and merged-worktree retention to `WorktreeJanitor`.
+ * All coordination state is in-memory; durable task state lives in `StateStoreService`.
+ */
 @Injectable()
-export class RuntimeService implements OnModuleDestroy {
+export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   private readonly adapters: Record<CliProvider, CliRuntimeAdapter>;
   private readonly memory: MemoryService;
   private readonly approvals: ApprovalService;
   /** Per-agent (`roomId:agentId`) FIFO execution chains; distinct agents run concurrently. */
   private readonly scheduler = new TaskScheduler();
-  /** Child task IDs whose completion notifications were already delivered to Lead via `wait_for_tasks`. */
-  private readonly deliveredToWaiterTaskIds = new Set<string>();
-  /** Parent task IDs whose Lead turn already exited while delegated workers are still running (Fan-In CountDownLatch). */
-  private readonly pendingParentBarriers = new Map<
-    string,
-    { room: RoomConfig; notifiedIds: Set<string> }
-  >();
+  private readonly barriers: FanInBarrierCoordinator;
+  private readonly waits: TaskWaitCoordinator;
+  private readonly merges: WorktreeMergeFacade;
+  private readonly janitor: WorktreeJanitor;
   private readonly unsubscribeStateChange?: () => void;
 
   constructor(
@@ -94,22 +78,42 @@ export class RuntimeService implements OnModuleDestroy {
       antigravity: new AntigravityAdapter(),
       codex: new CodexAdapter(),
     };
+    this.barriers = new FanInBarrierCoordinator(gateway, stateStore, (room, lead, req) =>
+      this.dispatchTask(room, lead, { ...req, routeMode: 'router', async: true }),
+    );
+    this.waits = new TaskWaitCoordinator(gateway, stateStore, watchdog, this.barriers);
+    this.merges = new WorktreeMergeFacade(gateway, stateStore, worktreeService);
+    this.janitor = new WorktreeJanitor(stateStore, worktreeService);
     this.unsubscribeStateChange = this.stateStore.onStateChange(() => {
-      this.evaluatePendingParentBarriers();
+      this.barriers.scheduleEvaluation();
     });
   }
 
-  onModuleDestroy(): void {
-    this.unsubscribeStateChange?.();
+  onModuleInit(): void {
+    this.janitor.start();
   }
 
-  private markDeliveredToWaiter(ids: Iterable<string>): void {
-    if (this.deliveredToWaiterTaskIds.size > 2000) {
-      this.deliveredToWaiterTaskIds.clear();
-    }
-    for (const id of ids) {
-      this.deliveredToWaiterTaskIds.add(id);
-    }
+  /**
+   * Shutdown: stop timers and in-memory waits first, then kill every CLI child tree so no
+   * codex/agy process outlives the server. Interrupted tasks are failed by store recovery on the
+   * next start, so nothing here touches the (possibly already closing) database.
+   */
+  async onModuleDestroy(): Promise<void> {
+    this.unsubscribeStateChange?.();
+    this.janitor.stop();
+    this.waits.releaseAll();
+    this.barriers.clear();
+    this.watchdog.unregisterAll();
+    await Promise.allSettled(
+      Object.values(this.adapters).map((adapter) =>
+        (adapter as Partial<{ stopAll(): Promise<void> }>).stopAll?.(),
+      ),
+    );
+  }
+
+  /** Runs one merged-worktree retention sweep now; resolves with the number of removed worktrees. */
+  sweepMergedWorktrees(nowMs?: number): Promise<number> {
+    return this.janitor.sweep(nowMs);
   }
 
   /** Allows test harnesses to swap a mock adapter without spawning external CLIs. */
@@ -424,6 +428,11 @@ export class RuntimeService implements OnModuleDestroy {
     };
   }
 
+  /**
+   * Cancels an agent's active/queued tasks (or one task), kills its CLI process tree, drops Lead
+   * barriers, and rejects pending approvals of the cancelled tasks so blocking `ask_user`
+   * callers are released instead of waiting for their timeout.
+   */
   async stopAgentTask(
     provider: CliProvider,
     roomId: string,
@@ -434,35 +443,19 @@ export class RuntimeService implements OnModuleDestroy {
       .listActiveTasks()
       .filter(
         (t) =>
-          t.roomId === roomId && t.agentId === agentId &&
-          (taskId ? t.id === taskId : true) &&
-          (t.status === 'running' ||
-            t.status === 'queued' ||
-            t.status === 'waiting_approval'),
+          t.roomId === roomId &&
+          t.agentId === agentId &&
+          (taskId ? t.id === taskId : true),
       );
 
     const now = new Date().toISOString();
-    for (const [parentId, entry] of Array.from(
-      this.pendingParentBarriers.entries(),
-    )) {
-      if (
-        entry.room.id === roomId &&
-        entry.room.leadAgentId === agentId &&
-        (!taskId || parentId === taskId)
-      ) {
-        this.pendingParentBarriers.delete(parentId);
-      }
-    }
-    for (const t of active) {
-      this.watchdog.unregister(t.id);
-      this.pendingParentBarriers.delete(t.id);
-      this.stateStore.updateTask(t.id, {
-        status: 'cancelled',
-        error: '已手动停止任务',
-        completedAt: now,
-        heartbeatAt: now,
-      });
-    }
+    this.barriers.dropForLead(roomId, agentId, taskId);
+    this.cancelTasks(active, now);
+    this.approvals.closePendingApprovals(
+      roomId,
+      '任务已停止，审批自动关闭',
+      active.map((t) => t.id),
+    );
 
     await this.adapters[provider].stopTask(roomId, agentId, taskId);
 
@@ -479,413 +472,67 @@ export class RuntimeService implements OnModuleDestroy {
   }
 
   /**
+   * Stops everything running for a room before it is removed or reset: cancels active and queued
+   * tasks, kills their CLI process trees, unregisters their watchdog entries, drops Fan-In
+   * barriers, releases `wait_for_tasks` waiters, and rejects every pending approval in the room.
+   */
+  async stopRoomTasks(roomId: string): Promise<void> {
+    const active = this.stateStore.listActiveTasks().filter((t) => t.roomId === roomId);
+    const now = new Date().toISOString();
+
+    this.barriers.dropRoom(roomId);
+    this.cancelTasks(active, now);
+    this.approvals.closePendingApprovals(roomId, '工作区已停止，审批自动关闭');
+    this.waits.releaseRoom(roomId);
+
+    const targets = new Map<string, { agentId: string; provider: CliProvider }>();
+    for (const t of active) {
+      targets.set(`${t.provider}:${t.agentId}`, { agentId: t.agentId, provider: t.provider });
+    }
+    await Promise.allSettled(
+      Array.from(targets.values()).map(({ agentId, provider }) =>
+        this.adapters[provider].stopTask(roomId, agentId),
+      ),
+    );
+
+    for (const { agentId, provider } of targets.values()) {
+      this.gateway.broadcast({
+        id: randomUUID(),
+        timestamp: now,
+        roomId,
+        agentId,
+        provider,
+        status: 'idle',
+        bubbleText: '已停止',
+      });
+    }
+  }
+
+  private cancelTasks(tasks: TaskRecord[], nowIso: string): void {
+    for (const t of tasks) {
+      if (!ACTIVE_TASK_STATUSES.has(t.status)) continue;
+      this.watchdog.unregister(t.id);
+      this.barriers.drop(t.id);
+      this.stateStore.updateTask(t.id, {
+        status: 'cancelled',
+        error: '已手动停止任务',
+        completedAt: nowIso,
+        heartbeatAt: nowIso,
+      });
+    }
+  }
+
+  /**
    * Event-driven Fork-Join Barrier (`wait_for_tasks`):
    * Suspends the caller (Lead Agent) without polling while pausing its Watchdog stall timer,
    * emits live `(done/total)` progress bubbles as each worker notifies completion,
    * and resolves immediately once all target worker tasks reach a terminal state.
    */
-  async waitForTasks(
+  waitForTasks(
     room: RoomConfig,
-    params: {
-      taskIds?: string[];
-      waiterTaskId?: string;
-      timeoutMs?: number;
-    },
+    params: WaitForTasksRequest,
   ): Promise<WaitForTasksResult> {
-    const leadAgent = room.agents.find((a) => a.id === room.leadAgentId);
-    const activeLeadTask = this.stateStore
-      .listRoomTasks(room.id, 25)
-      .find(
-        (t) =>
-          t.agentId === room.leadAgentId &&
-          (t.status === 'running' || t.status === 'waiting_approval'),
-      );
-    const resolvedWaiterTaskId =
-      params.waiterTaskId &&
-      this.stateStore.getTask(params.waiterTaskId)?.roomId === room.id
-        ? params.waiterTaskId
-        : activeLeadTask?.id;
-
-    let targetIds: string[] = [];
-    if (params.taskIds && params.taskIds.length > 0) {
-      const deduped = Array.from(
-        new Set(params.taskIds.map((id) => id.trim()).filter(Boolean)),
-      );
-      for (const id of deduped) {
-        const found = this.stateStore.getTask(id);
-        if (!found || found.roomId !== room.id) {
-          throw new NotFoundException(`Task ${id} not found in room ${room.id}`);
-        }
-      }
-      targetIds = deduped;
-    } else if (resolvedWaiterTaskId) {
-      targetIds = this.stateStore
-        .listChildTasks(room.id, resolvedWaiterTaskId)
-        .map((t) => t.id);
-    }
-
-    const formatResult = (
-      records: TaskRecord[],
-      timedOut: boolean,
-    ): WaitForTasksResult => {
-      const tasks = records.map((t) => ({
-        id: t.id,
-        agentId: t.agentId,
-        agentName: t.agentName,
-        status: t.status,
-        summary: t.summary,
-        error: t.error,
-        worktreeBranch: t.worktreeBranch,
-        logPath: t.logPath,
-        completedAt: t.completedAt,
-      }));
-      const completedCount = tasks.filter((t) =>
-        isTerminalTaskStatus(t.status),
-      ).length;
-      return {
-        allCompleted: completedCount === tasks.length,
-        timedOut,
-        total: tasks.length,
-        completedCount,
-        pendingCount: tasks.length - completedCount,
-        tasks,
-      };
-    };
-
-    if (targetIds.length === 0) {
-      return formatResult([], false);
-    }
-
-    const readTargets = () =>
-      targetIds
-        .map((id) => this.stateStore.getTask(id))
-        .filter((t): t is TaskRecord => Boolean(t));
-
-    const initialRecords = readTargets();
-    const seenTerminal = new Set<string>(
-      initialRecords
-        .filter((t) => isTerminalTaskStatus(t.status))
-        .map((t) => t.id),
-    );
-
-    if (seenTerminal.size >= targetIds.length) {
-      this.markDeliveredToWaiter(seenTerminal);
-      if (leadAgent) {
-        this.gateway.broadcast({
-          id: randomUUID(),
-          timestamp: new Date().toISOString(),
-          roomId: room.id,
-          agentId: leadAgent.id,
-          provider: leadAgent.provider,
-          taskId: resolvedWaiterTaskId,
-          status: 'thinking',
-          bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，继续汇总…`,
-        });
-      }
-      return formatResult(initialRecords, false);
-    }
-
-    const safeTimeoutMs = Number.isFinite(params.timeoutMs)
-      ? Math.min(1_800_000, Math.max(1_000, Math.floor(Number(params.timeoutMs))))
-      : 900_000;
-
-    if (resolvedWaiterTaskId) {
-      this.watchdog.setChildrenWaitPause(resolvedWaiterTaskId, true);
-      const waiterTask = this.stateStore.getTask(resolvedWaiterTaskId);
-      if (waiterTask?.logPath) {
-        void this.stateStore
-          .appendTaskSpillLog(
-            waiterTask.logPath,
-            `[Barrier] 主管进入挂起等待状态 (${seenTerminal.size}/${targetIds.length})，等待子任务完成通知: ${targetIds.join(', ')}\n`,
-            'stdout',
-          )
-          .catch(() => {});
-      }
-    }
-
-    if (leadAgent) {
-      this.gateway.broadcast({
-        id: randomUUID(),
-        timestamp: new Date().toISOString(),
-        roomId: room.id,
-        agentId: leadAgent.id,
-        provider: leadAgent.provider,
-        taskId: resolvedWaiterTaskId,
-        status: 'delegating',
-        bubbleText: `等待团队回执 (${seenTerminal.size}/${targetIds.length})…`,
-      });
-    }
-
-    let unsubscribe: (() => void) | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    try {
-      const timedOut = await new Promise<boolean>((resolve) => {
-        let settled = false;
-        const finish = (didTimeout: boolean) => {
-          if (settled) return;
-          settled = true;
-          resolve(didTimeout);
-        };
-
-        const checkProgress = () => {
-          if (settled) return;
-          if (resolvedWaiterTaskId) {
-            const waiter = this.stateStore.getTask(resolvedWaiterTaskId);
-            if (waiter && isTerminalTaskStatus(waiter.status)) {
-              finish(false);
-              return;
-            }
-          }
-
-          const current = readTargets();
-          const newlyDone = current.filter(
-            (t) => isTerminalTaskStatus(t.status) && !seenTerminal.has(t.id),
-          );
-          if (newlyDone.length === 0) return;
-
-          const waiter = resolvedWaiterTaskId
-            ? this.stateStore.getTask(resolvedWaiterTaskId)
-            : undefined;
-          for (const doneTask of newlyDone) {
-            seenTerminal.add(doneTask.id);
-            if (waiter?.logPath) {
-              void this.stateStore
-                .appendTaskSpillLog(
-                  waiter.logPath,
-                  `[Barrier] 收到 ${doneTask.agentName} (${doneTask.id}) 完成通知 (${seenTerminal.size}/${targetIds.length}) -> ${doneTask.status}\n`,
-                  'stdout',
-                )
-                .catch(() => {});
-            }
-          }
-
-          if (seenTerminal.size >= targetIds.length) {
-            finish(false);
-            return;
-          }
-
-          if (leadAgent) {
-            const lastDone = newlyDone[newlyDone.length - 1];
-            const remaining = targetIds.length - seenTerminal.size;
-            this.gateway.broadcast({
-              id: randomUUID(),
-              timestamp: new Date().toISOString(),
-              roomId: room.id,
-              agentId: leadAgent.id,
-              provider: leadAgent.provider,
-              taskId: resolvedWaiterTaskId,
-              status: 'delegating',
-              bubbleText: `已收到${lastDone.agentName}汇报 (${seenTerminal.size}/${targetIds.length})，等待其余 ${remaining} 人…`,
-            });
-          }
-        };
-
-        unsubscribe = this.stateStore.onStateChange(checkProgress);
-        timer = setTimeout(() => finish(true), safeTimeoutMs);
-        // Re-check immediately in case a worker finished right during subscription setup
-        checkProgress();
-      });
-
-      const finalRecords = readTargets();
-      const completedIds = finalRecords
-        .filter((t) => isTerminalTaskStatus(t.status))
-        .map((t) => t.id);
-
-      if (!timedOut && completedIds.length === targetIds.length) {
-        this.markDeliveredToWaiter(completedIds);
-        if (leadAgent) {
-          this.gateway.broadcast({
-            id: randomUUID(),
-            timestamp: new Date().toISOString(),
-            roomId: room.id,
-            agentId: leadAgent.id,
-            provider: leadAgent.provider,
-            taskId: resolvedWaiterTaskId,
-            status: 'thinking',
-            bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，已唤醒，正在汇总…`,
-          });
-        }
-      }
-
-      return formatResult(finalRecords, timedOut);
-    } finally {
-      unsubscribe?.();
-      if (timer) clearTimeout(timer);
-      if (resolvedWaiterTaskId) {
-        this.watchdog.setChildrenWaitPause(resolvedWaiterTaskId, false);
-        this.watchdog.heartbeat(resolvedWaiterTaskId);
-      }
-    }
-  }
-
-  private registerPendingParentBarrier(
-    room: RoomConfig,
-    parentTaskId: string,
-  ): void {
-    const siblings = this.stateStore.listChildTasks(room.id, parentTaskId);
-    if (siblings.length === 0) return;
-    const undelivered = siblings.filter(
-      (s) => !this.deliveredToWaiterTaskIds.has(s.id),
-    );
-    if (undelivered.length === 0) return;
-
-    if (!this.pendingParentBarriers.has(parentTaskId)) {
-      const alreadyTerminal = new Set(
-        siblings
-          .filter((s) => isTerminalTaskStatus(s.status))
-          .map((s) => s.id),
-      );
-      this.pendingParentBarriers.set(parentTaskId, {
-        room,
-        notifiedIds: alreadyTerminal,
-      });
-    }
-
-    const activeCount = siblings.filter(
-      (s) => !isTerminalTaskStatus(s.status),
-    ).length;
-    const doneCount = siblings.length - activeCount;
-    const lead = room.agents.find((a) => a.id === room.leadAgentId);
-    if (activeCount > 0 && lead) {
-      this.gateway.broadcast({
-        id: randomUUID(),
-        timestamp: new Date().toISOString(),
-        roomId: room.id,
-        agentId: lead.id,
-        provider: lead.provider,
-        taskId: parentTaskId,
-        status: 'delegating',
-        bubbleText: `等待团队回执 (${doneCount}/${siblings.length})，集齐后自动唤醒…`,
-      });
-    } else if (activeCount === 0) {
-      this.evaluatePendingParentBarriers();
-    }
-  }
-
-  private evaluatePendingParentBarriers(): void {
-    if (this.pendingParentBarriers.size === 0) return;
-
-    for (const [parentTaskId, entry] of Array.from(
-      this.pendingParentBarriers.entries(),
-    )) {
-      const parentTask = this.stateStore.getTask(parentTaskId);
-      // Only wake via session-resume fallback AFTER the parent router turn itself has exited
-      if (parentTask && !isTerminalTaskStatus(parentTask.status)) {
-        continue;
-      }
-      if (parentTask?.status === 'cancelled') {
-        this.pendingParentBarriers.delete(parentTaskId);
-        continue;
-      }
-
-      const siblings = this.stateStore.listChildTasks(
-        entry.room.id,
-        parentTaskId,
-      );
-      if (siblings.length === 0) {
-        this.pendingParentBarriers.delete(parentTaskId);
-        continue;
-      }
-
-      const newlyDone = siblings.filter(
-        (s) => isTerminalTaskStatus(s.status) && !entry.notifiedIds.has(s.id),
-      );
-      for (const d of newlyDone) {
-        entry.notifiedIds.add(d.id);
-      }
-
-      const remaining = siblings.filter((s) => !isTerminalTaskStatus(s.status));
-      const lead = entry.room.agents.find(
-        (a) => a.id === entry.room.leadAgentId,
-      );
-
-      if (remaining.length > 0) {
-        if (newlyDone.length > 0 && lead) {
-          const lastDone = newlyDone[newlyDone.length - 1];
-          const doneCount = siblings.length - remaining.length;
-          this.gateway.broadcast({
-            id: randomUUID(),
-            timestamp: new Date().toISOString(),
-            roomId: entry.room.id,
-            agentId: lead.id,
-            provider: lead.provider,
-            taskId: parentTaskId,
-            status: 'delegating',
-            bubbleText: `已收到${lastDone.agentName}汇报 (${doneCount}/${siblings.length})，等待其余 ${remaining.length} 人…`,
-          });
-        }
-        continue;
-      }
-
-      // All N/N delegated children under parentTaskId have reached terminal status!
-      this.pendingParentBarriers.delete(parentTaskId);
-      const undeliveredSiblings = siblings.filter(
-        (s) => !this.deliveredToWaiterTaskIds.has(s.id),
-      );
-      if (undeliveredSiblings.length === 0 || !lead) {
-        continue;
-      }
-
-      this.markDeliveredToWaiter(siblings.map((s) => s.id));
-      this.wakeLeadWithConsolidatedResults(
-        entry.room,
-        lead,
-        siblings,
-        parentTask,
-      );
-    }
-  }
-
-  private wakeLeadWithConsolidatedResults(
-    room: RoomConfig,
-    lead: AgentProfile,
-    completedSiblings: TaskRecord[],
-    parentTask?: TaskRecord,
-  ): void {
-    this.gateway.broadcast({
-      id: randomUUID(),
-      timestamp: new Date().toISOString(),
-      roomId: room.id,
-      agentId: lead.id,
-      provider: lead.provider,
-      taskId: parentTask?.id,
-      status: 'thinking',
-      bubbleText: `已收齐全部汇报 (${completedSiblings.length}/${completedSiblings.length})，已唤醒，正在汇总…`,
-    });
-
-    const sections = completedSiblings.map((t, idx) =>
-      [
-        `### [${idx + 1}/${completedSiblings.length}] ${t.agentName} (${t.agentId})`,
-        `- 任务 ID: ${t.id}`,
-        `- 终态: ${t.status}`,
-        ...(t.worktreeBranch ? [`- Git Worktree 分支: ${t.worktreeBranch}`] : []),
-        ...(t.logPath ? [`- 溢写日志句柄 (Spill Log): ${t.logPath}`] : []),
-        ...(t.error ? [`- 错误详情: ${t.error}`] : []),
-        `- Inline 摘要:\n${t.summary ?? '(无摘要输出)'}`,
-      ].join('\n'),
-    );
-
-    const callbackPrompt = [
-      `[团队任务全部回执汇总 (${completedSiblings.length}/${completedSiblings.length})]`,
-      ...(parentTask ? [`原主管任务目标: ${parentTask.prompt}`] : []),
-      '',
-      ...sections,
-      '',
-      `所有委派专员均已执行完毕并通知到位。请结合以上全部专员的回执结果完成验收与最终汇总交付（如需查阅某位专员的完整原始输出，可按需调用 recall_task_log）。`,
-    ].join('\n');
-
-    const resumeSessionId =
-      parentTask?.sessionId ??
-      this.stateStore.getAgentSession(room.id, lead.id)?.sessionId;
-
-    void this.dispatchTask(room, lead, {
-      prompt: callbackPrompt,
-      routeMode: 'router',
-      parentTaskId: parentTask?.id ?? completedSiblings[0]?.id,
-      sessionId: resumeSessionId,
-      async: true,
-    }).catch(() => {});
+    return this.waits.waitForTasks(room, params);
   }
 
   listRoomTasks(roomId: string, limit = 50): TaskRecord[] {
@@ -949,71 +596,20 @@ export class RuntimeService implements OnModuleDestroy {
     return { reset: true };
   }
 
+  /** Merges a terminal task's worktree into the room folder (refused while the task is active). */
   async mergeTaskWorktree(
     room: RoomConfig,
     taskId: string,
   ): Promise<WorktreeMergeResult> {
-    const task = this.getTaskOrThrow(room.id, taskId);
-    const res = await this.worktreeService.applyWorktreeChangesToMain(
-      room.folderPath,
-      task.worktreePath,
-      task.id,
-    );
-    if (res.merged && res.appliedFiles.length > 0) {
-      const mergedAt = new Date().toISOString();
-      const nextSummary = [
-        task.summary,
-        `[已合并至主目录: ${res.appliedFiles.slice(0, 6).join(', ')}]`,
-      ]
-        .filter(Boolean)
-        .join('\n');
-      this.stateStore.updateTask(task.id, {
-        mergedAt,
-        summary: nextSummary,
-      });
-      this.gateway.broadcast({
-        id: randomUUID(),
-        timestamp: mergedAt,
-        roomId: room.id,
-        agentId: task.agentId,
-        provider: task.provider,
-        taskId: task.id,
-        status: 'idle',
-        bubbleText: `已合并 ${res.appliedFiles.length} 个改动文件至主目录`,
-      });
-    }
-    return res;
+    return this.merges.merge(room, this.getTaskOrThrow(room.id, taskId));
   }
 
+  /** Undoes the task's latest merge if no merged file was changed afterwards. */
   async rollbackTaskWorktree(
     room: RoomConfig,
     taskId: string,
   ): Promise<{ rolledBack: boolean; restoredFiles: string[]; message: string }> {
-    const task = this.getTaskOrThrow(room.id, taskId);
-    const res = await this.worktreeService.rollbackWorktreeMerge(
-      room.folderPath,
-      task.id,
-    );
-    if (res.rolledBack) {
-      const cleanedSummary = (task.summary ?? '')
-        .replace(/\n?\[已合并至主目录:[^\]]*\]/g, '')
-        .trim();
-      this.stateStore.updateTask(task.id, {
-        mergedAt: undefined,
-        summary: cleanedSummary || task.summary,
-      });
-      this.gateway.broadcast({
-        id: randomUUID(),
-        timestamp: new Date().toISOString(),
-        roomId: room.id,
-        agentId: task.agentId,
-        provider: task.provider,
-        taskId: task.id,
-        status: 'idle',
-        bubbleText: res.message,
-      });
-    }
-    return res;
+    return this.merges.rollback(room, this.getTaskOrThrow(room.id, taskId));
   }
 
   private async executeAndFinalize(
@@ -1032,6 +628,10 @@ export class RuntimeService implements OnModuleDestroy {
       onStall: () =>
         this.adapters[agent.provider].stopTask(room.id, agent.id, task.id),
     });
+
+    const spill = task.logPath
+      ? this.stateStore.openTaskSpillWriter(task.logPath)
+      : undefined;
 
     try {
       const adapter = this.adapters[agent.provider];
@@ -1077,13 +677,11 @@ export class RuntimeService implements OnModuleDestroy {
         },
         (chunk, stream) => {
           this.watchdog.heartbeat(task.id);
-          if (task.logPath) {
-            void this.stateStore
-              .appendTaskSpillLog(task.logPath, chunk, stream)
-              .catch(() => {});
-          }
+          spill?.write(chunk, stream);
         },
       );
+      // Flush the spill log before any status change can wake a reader (recall, wait_for_tasks).
+      await spill?.close();
 
       // Preserve Watchdog 'stalled' or manual 'cancelled' terminal states
       const latest = this.stateStore.getTask(task.id);
@@ -1164,7 +762,7 @@ export class RuntimeService implements OnModuleDestroy {
           .listChildTasks(room.id, finalTask.id)
           .filter((c) => !isTerminalTaskStatus(c.status));
         if (activeChildren.length > 0) {
-          this.registerPendingParentBarrier(room, finalTask.id);
+          this.barriers.register(room, finalTask.id);
         }
       }
 
@@ -1174,19 +772,20 @@ export class RuntimeService implements OnModuleDestroy {
         if (
           lead &&
           lead.id !== agent.id &&
-          !this.deliveredToWaiterTaskIds.has(finalTask.id)
+          !this.barriers.isDelivered(finalTask.id)
         ) {
           if (finalTask.parentTaskId) {
-            this.registerPendingParentBarrier(room, finalTask.parentTaskId);
+            this.barriers.register(room, finalTask.parentTaskId);
           } else {
-            this.markDeliveredToWaiter([finalTask.id]);
-            this.wakeLeadWithConsolidatedResults(room, lead, [finalTask]);
+            this.barriers.markDelivered([finalTask.id]);
+            this.barriers.wakeLeadWithConsolidatedResults(room, lead, [finalTask]);
           }
         }
       }
 
       return { finalTask, rawOutput: result.output };
     } catch (unexpectedErr) {
+      await spill?.close();
       const latest = this.stateStore.getTask(task.id);
       if (
         latest &&
@@ -1222,6 +821,7 @@ export class RuntimeService implements OnModuleDestroy {
       return { finalTask: failedTask, rawOutput: '' };
     } finally {
       this.watchdog.unregister(task.id);
+      await spill?.close().catch(() => {});
     }
   }
 }

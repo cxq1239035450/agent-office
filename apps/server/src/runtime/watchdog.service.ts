@@ -16,6 +16,20 @@ export interface WatchedTaskEntry {
   onStall: () => Promise<void> | void;
 }
 
+const DEFAULT_CHECK_INTERVAL_MS = 15_000;
+const DEFAULT_STALL_TIMEOUT_MS = 120_000;
+const MIN_WATCHDOG_MS = 1_000;
+
+/**
+ * Parses a millisecond env override. Non-numeric, non-finite, or sub-second values fall back to the
+ * default: `setInterval(fn, NaN)` or `0` would fire continuously and peg the event loop.
+ */
+export function parseWatchdogMs(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= MIN_WATCHDOG_MS ? Math.floor(parsed) : fallback;
+}
+
 /**
  * Supervises active CLI child processes via stream heartbeats:
  * - Throttles SQLite `heartbeat_at` writes to at most once every 3 seconds per task.
@@ -33,11 +47,13 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     private readonly stateStore: StateStoreService,
     private readonly gateway: OfficeGateway,
   ) {
-    this.checkIntervalMs = Number(
-      process.env.AGENT_OFFICE_WATCHDOG_INTERVAL_MS ?? 15_000,
+    this.checkIntervalMs = parseWatchdogMs(
+      process.env.AGENT_OFFICE_WATCHDOG_INTERVAL_MS,
+      DEFAULT_CHECK_INTERVAL_MS,
     );
-    this.stallTimeoutMs = Number(
-      process.env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS ?? 120_000,
+    this.stallTimeoutMs = parseWatchdogMs(
+      process.env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS,
+      DEFAULT_STALL_TIMEOUT_MS,
     );
   }
 
@@ -100,6 +116,13 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
 
   unregister(taskId: string): void {
     this.watched.delete(taskId);
+  }
+
+  /** Stops supervising every task (server shutdown or bulk room teardown). */
+  unregisterAll(predicate?: (entry: WatchedTaskEntry) => boolean): void {
+    for (const [taskId, entry] of Array.from(this.watched.entries())) {
+      if (!predicate || predicate(entry)) this.watched.delete(taskId);
+    }
   }
 
   /**

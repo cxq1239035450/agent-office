@@ -23,7 +23,7 @@
 
 ## 素材
 
-内置 ImageGen 生成（2026-11-24）：office-floor.png 是横向暖木像素办公室，四个桌子、窗户、植物、吊灯，无人物及 UI 文本；team-atlas.png 是透明 5×3 图集，13 位职业人物，最后两格为空，顺序对应 CHARACTER_PRESETS。生产素材独立生成，不是裁切概念图中的 UI。
+内置 ImageGen 生成（2026-11-24）：team-atlas.webp 是透明 5×3 图集（960×576，每格 192px，约为最大显示尺寸的 2 倍），13 位职业人物，最后两格为空，顺序对应 CHARACTER_PRESETS。生产素材独立生成，不是裁切概念图中的 UI。早期的 office-floor.png 暖木办公室底图已随 2.5D 等轴测场景改版移除。
 
 ## 验证与范围
 

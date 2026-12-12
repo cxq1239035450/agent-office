@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   CHARACTER_PRESETS,
   type AgentMemorySnapshot,
+  type AgentProfile,
   type CliProvider,
   type LessonEntry,
   type RoomConfig,
 } from "@agent-office/shared";
-import { api } from "../api/client";
+import { api, isAbortError } from "../api/client";
 import { Character } from "./Character";
 import { Icon } from "./Icon";
 import { ModelSelector } from "./ModelSelector";
@@ -32,6 +33,34 @@ interface Props {
     page: "skills" | "mcp",
     returnAgentId: string,
   ) => void;
+}
+
+interface ProfileFields {
+  name: string;
+  title: string;
+  provider: CliProvider;
+  model: string;
+  sprite: string;
+  instructions: string;
+  skills: string[];
+  mcpServers: string[];
+}
+
+function profileOf(agent: AgentProfile): ProfileFields {
+  return {
+    name: agent.name,
+    title: agent.title,
+    provider: agent.provider,
+    model: agent.model ?? "",
+    sprite: resolveSpriteKey(agent.avatar?.sprite, agent.roleType, agent.provider),
+    instructions: agent.instructions,
+    skills: agent.skills ?? [],
+    mcpServers: agent.mcpServers ?? [],
+  };
+}
+
+function sameProfile(a: ProfileFields, b: ProfileFields): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 const KIND_LABELS: Record<LessonEntry["kind"], string> = {
@@ -121,34 +150,73 @@ export function AgentConfigModal({
     }
   }, []);
 
-  // Sync profile fields when switching selected agent or room updates
+  const applyProfile = (fields: ProfileFields) => {
+    setName(fields.name);
+    setTitle(fields.title);
+    setProvider(fields.provider);
+    setModel(fields.model);
+    setSprite(fields.sprite);
+    setInstructions(fields.instructions);
+    setSkills(fields.skills);
+    setMcpServers(fields.mcpServers);
+  };
+
+  /** Server values the form was last synced to; edits are measured against this, not the live agent. */
+  const profileBaseline = useRef<{ agentId: string; fields: ProfileFields } | null>(
+    null,
+  );
+
+  // Switching agent always resets the form; a background room update must not wipe unsaved edits.
   useEffect(() => {
     if (!agent) return;
-    setName(agent.name);
-    setTitle(agent.title);
-    setProvider(agent.provider);
-    setModel(agent.model ?? "");
-    setSprite(
-      resolveSpriteKey(agent.avatar?.sprite, agent.roleType, agent.provider),
-    );
-    setInstructions(agent.instructions);
-    setSkills(agent.skills ?? []);
-    setMcpServers(agent.mcpServers ?? []);
+    const next = profileOf(agent);
+    const baseline = profileBaseline.current;
+    const current: ProfileFields = {
+      name,
+      title,
+      provider,
+      model,
+      sprite,
+      instructions,
+      skills,
+      mcpServers,
+    };
+    const editedSinceSync =
+      baseline?.agentId === agent.id && !sameProfile(current, baseline.fields);
+    if (editedSinceSync && !sameProfile(current, next)) return;
+    profileBaseline.current = { agentId: agent.id, fields: next };
+    applyProfile(next);
   }, [agent?.id, room.updatedAt]);
 
+  const memoryRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => memoryRequest.current?.abort(), [agent?.id]);
+
   const loadMemory = async (targetAgentId: string) => {
+    memoryRequest.current?.abort();
+    const controller = new AbortController();
+    memoryRequest.current = controller;
     setMemoryLoading(true);
     try {
-      const data = await api.getAgentMemory(room.id, targetAgentId);
+      const data = await api.getAgentMemory(
+        room.id,
+        targetAgentId,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       setSnapshot(data);
       setMemoryDraft(data.memory);
       setPlaybookDraft(data.playbook);
       setSharedDraft(data.sharedMemory);
       setMemoryLoadedFor(targetAgentId);
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setMemoryLoading(false);
+      if (memoryRequest.current === controller) {
+        memoryRequest.current = null;
+        setMemoryLoading(false);
+      }
     }
   };
 
@@ -241,17 +309,20 @@ export function AgentConfigModal({
     setSaving(true);
     setError("");
     setNotice("");
+    const saved: ProfileFields = {
+      name: name.trim(),
+      title: title.trim(),
+      provider,
+      model: model.trim(),
+      sprite,
+      instructions: instructions.trim(),
+      skills,
+      mcpServers,
+    };
     try {
-      await api.updateAgent(room.id, agent.id, {
-        name: name.trim(),
-        title: title.trim(),
-        provider,
-        model: model.trim(),
-        sprite,
-        instructions: instructions.trim(),
-        skills,
-        mcpServers,
-      });
+      await api.updateAgent(room.id, agent.id, saved);
+      profileBaseline.current = { agentId: agent.id, fields: saved };
+      applyProfile(saved);
       await onRefreshRoom();
       setNotice("成员配置已保存并生效");
     } catch (err) {

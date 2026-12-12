@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
@@ -53,7 +53,16 @@ function pointInRoundedRect(x, y, x0, y0, w, h, r) {
   return dx * dx + dy * dy <= r * r;
 }
 
+const pngPath = resolve(resourcesDir, 'icon.png');
+const icoPath = resolve(resourcesDir, 'icon.ico');
+
+/** Icons are tracked in git; regenerating them on every build would dirty the working tree. */
 export function ensureIcons() {
+  if (existsSync(pngPath) && existsSync(icoPath)) return;
+  generateIcons();
+}
+
+export function generateIcons() {
   mkdirSync(resourcesDir, { recursive: true });
   const size = 256;
   const raw = Buffer.alloc(size * (1 + size * 4));
@@ -161,7 +170,6 @@ export function ensureIcons() {
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
 
-  const pngPath = resolve(resourcesDir, 'icon.png');
   writeFileSync(pngPath, pngBuf);
 
   // Wrap 256x256 PNG inside standard Windows .ico container
@@ -180,11 +188,10 @@ export function ensureIcons() {
   icoDir.writeUInt32LE(pngBuf.length, 8);
   icoDir.writeUInt32LE(6 + 16, 12);
 
-  const icoPath = resolve(resourcesDir, 'icon.ico');
   writeFileSync(icoPath, Buffer.concat([icoHeader, icoDir, pngBuf]));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  ensureIcons();
+  generateIcons();
   console.log('Generated desktop icons in apps/desktop/resources/');
 }

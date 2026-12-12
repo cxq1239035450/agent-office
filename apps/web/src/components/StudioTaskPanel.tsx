@@ -1,18 +1,13 @@
 import { useState, type ReactNode } from "react";
-import type {
-  OfficeEvent,
-  RoomConfig,
-  TaskRecord,
-  TaskStatus,
-} from "@agent-office/shared";
+import type { RoomConfig, TaskRecord, TaskStatus } from "@agent-office/shared";
 import { Icon } from "./Icon";
+import { useRoomEvents } from "../store/officeStore";
 import { STATUS_LABELS } from "../game/buildingModel";
 import "../styles/studioTaskPanel.css";
 
 interface Props {
   room: RoomConfig;
   tasks: TaskRecord[];
-  events: OfficeEvent[];
   loading: boolean;
   error: string;
   preview: boolean;
@@ -99,7 +94,6 @@ function eventTime(timestamp: string) {
 export function StudioTaskPanel({
   room,
   tasks,
-  events,
   loading,
   error,
   preview,
@@ -113,6 +107,7 @@ export function StudioTaskPanel({
   children,
 }: Props) {
   const [filter, setFilter] = useState<"active" | "all">("all");
+  const events = useRoomEvents(preview ? null : room.id);
 
   const roomTasks: TaskRow[] = preview
     ? sampleTasks(room)

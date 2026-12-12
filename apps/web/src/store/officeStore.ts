@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
 import type {
   OfficeSnapshot,
   AgentRuntimeState,
@@ -28,12 +29,64 @@ interface OfficeStore {
 }
 
 /**
+ * Keeps the previous object for rooms whose content is unchanged so memoized scene components
+ * (which receive `room` by reference) skip re-rendering when a poll returns identical data.
+ */
+function reuseRooms(prev: RoomConfig[], next: RoomConfig[]): RoomConfig[] {
+  const byId = new Map(prev.map((room) => [room.id, room]));
+  let changed = prev.length !== next.length;
+  const merged = next.map((room, index) => {
+    const old = byId.get(room.id);
+    if (old && JSON.stringify(old) === JSON.stringify(room)) {
+      if (prev[index] !== old) changed = true;
+      return old;
+    }
+    changed = true;
+    return room;
+  });
+  return changed ? merged : prev;
+}
+
+function sameRuntime(a: AgentRuntimeState, b: AgentRuntimeState): boolean {
+  return (
+    a.roomId === b.roomId &&
+    a.agentId === b.agentId &&
+    a.status === b.status &&
+    a.taskId === b.taskId &&
+    a.approvalId === b.approvalId &&
+    a.bubbleText === b.bubbleText &&
+    a.worktreeBranch === b.worktreeBranch &&
+    a.lastUpdated === b.lastUpdated
+  );
+}
+
+/** Per-seat components select `agentStates[key]`, so unchanged entries must keep their identity. */
+function reuseAgentStates(
+  prev: Record<string, AgentRuntimeState>,
+  next: Record<string, AgentRuntimeState>,
+): Record<string, AgentRuntimeState> {
+  const nextKeys = Object.keys(next);
+  let changed = nextKeys.length !== Object.keys(prev).length;
+  const merged: Record<string, AgentRuntimeState> = {};
+  for (const key of nextKeys) {
+    const old = prev[key];
+    if (old && sameRuntime(old, next[key])) merged[key] = old;
+    else {
+      merged[key] = next[key];
+      changed = true;
+    }
+  }
+  return changed ? merged : prev;
+}
+
+/**
  * Global client-side reactive store (Zustand) holding registered workspace rooms,
  * active room/member selection, per-agent live runtime statuses, and recent WebSocket events.
  */
 export const useOfficeStore = create<OfficeStore>((set) => ({
   applySnapshot: (snapshot) => set(state => ({
-    rooms: snapshot.rooms, agentStates: snapshot.agentStates,
+    rooms: reuseRooms(state.rooms, snapshot.rooms),
+    agentStates: reuseAgentStates(state.agentStates, snapshot.agentStates),
     selectedRoomId: snapshot.rooms.some(r => r.id === state.selectedRoomId) ? state.selectedRoomId : snapshot.rooms[0]?.id ?? null,
     selectedAgentId: snapshot.rooms.some(r => r.id === state.selectedRoomId && r.agents.some(a => a.id === state.selectedAgentId)) ? state.selectedAgentId : null,
   })),
@@ -48,7 +101,7 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
     set((state) => {
       const stillExists = rooms.some((r) => r.id === state.selectedRoomId);
       return {
-        rooms,
+        rooms: reuseRooms(state.rooms, rooms),
         selectedRoomId: stillExists ? state.selectedRoomId : (rooms[0]?.id ?? null),
       };
     }),
@@ -113,3 +166,21 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
       };
     }),
 }));
+
+const NO_EVENTS: OfficeEvent[] = [];
+
+/** Subscribes to one room's events only, so frames for other rooms do not re-render the caller. */
+export function useRoomEvents(roomId: string | null): OfficeEvent[] {
+  return useOfficeStore(
+    useShallow((state) =>
+      roomId ? state.recentEvents.filter((e) => e.roomId === roomId) : NO_EVENTS,
+    ),
+  );
+}
+
+/** Live runtime state of one seat; `undefined` key (no seat) never subscribes to a real entry. */
+export function useAgentRuntime(roomId: string | undefined, agentId: string | undefined) {
+  return useOfficeStore((state) =>
+    roomId && agentId ? state.agentStates[`${roomId}:${agentId}`] : undefined,
+  );
+}

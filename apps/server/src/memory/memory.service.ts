@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type {
   AgentMemorySnapshot,
@@ -12,6 +12,10 @@ import { atomicWriteFile, withFileLock } from '../common/fs-safety';
 
 const MAX_MEMORY_FILE_CHARS = 6500;
 const MAX_PLAYBOOK_FILE_CHARS = 4500;
+/** Backwards read step for `lessons.jsonl`; one step usually covers far more than 100 entries. */
+const LESSON_TAIL_CHUNK_BYTES = 64 * 1024;
+/** Upper bound on bytes scanned per agent, so a rare keyword cannot force a full read of a huge log. */
+const MAX_LESSON_SCAN_BYTES = 8 * 1024 * 1024;
 
 export interface RoomMemorySeed {
   sharedMemory?: string;
@@ -28,9 +32,28 @@ export interface RoomMemorySeed {
  * Invariant: Even when a worker executes inside an isolated `.agent-office/worktrees/*` directory,
  * all memory reads and writes target the canonical main `room.folderPath` under `withFileLock` +
  * `atomicWriteFile`, ensuring zero lost updates and zero memory loss upon worktree cleanup.
+ *
+ * Initialization is memoized per (room id, folder): after the first full pass only agents not seen
+ * before are initialized, plus a single `shared.md` existence check. Writes re-run initialization
+ * when their target file has disappeared (e.g. the user deleted `.agent-office/agents/<id>`).
  */
 @Injectable()
 export class MemoryService {
+  private readonly initializedRooms = new Map<
+    string,
+    { previewUrl?: string; agentIds: Set<string> }
+  >();
+
+  private roomCacheKey(room: Pick<RoomConfig, 'id' | 'folderPath'>): string {
+    const abs = resolve(room.folderPath);
+    return `${room.id}|${process.platform === 'win32' ? abs.toLowerCase() : abs}`;
+  }
+
+  /** Forgets memoized initialization so the next call re-checks every memory file of the room. */
+  invalidateRoomMemoryCache(room: Pick<RoomConfig, 'id' | 'folderPath'>): void {
+    this.initializedRooms.delete(this.roomCacheKey(room));
+  }
+
   getSharedMemoryPath(folderPath: string): string {
     return join(resolve(folderPath), '.agent-office', 'memory', 'shared.md');
   }
@@ -112,11 +135,26 @@ export class MemoryService {
     ].join('\n');
   }
 
+  /**
+   * Creates missing shared/agent memory files (or overwrites them from `seed`). Seeded calls always
+   * run in full; unseeded calls are memoized (see class comment).
+   */
   async ensureRoomMemoryInitialized(
     room: RoomConfig,
     seed?: RoomMemorySeed,
   ): Promise<void> {
+    const cacheKey = this.roomCacheKey(room);
     const sharedPath = this.getSharedMemoryPath(room.folderPath);
+    const cached = seed ? undefined : this.initializedRooms.get(cacheKey);
+    if (cached && cached.previewUrl === room.previewUrl && existsSync(sharedPath)) {
+      for (const agent of room.agents) {
+        if (cached.agentIds.has(agent.id)) continue;
+        await this.ensureAgentMemoryInitialized(room, agent);
+        cached.agentIds.add(agent.id);
+      }
+      return;
+    }
+
     await mkdir(dirname(sharedPath), { recursive: true });
 
     await withFileLock(sharedPath, async () => {
@@ -142,6 +180,17 @@ export class MemoryService {
     for (const agent of room.agents) {
       await this.ensureAgentMemoryInitialized(room, agent, seed);
     }
+    this.initializedRooms.set(cacheKey, {
+      previewUrl: room.previewUrl,
+      agentIds: new Set(room.agents.map((a) => a.id)),
+    });
+  }
+
+  /** Re-initializes the room when a file about to be read-modify-written no longer exists. */
+  private async ensureFileBeforeWrite(room: RoomConfig, filePath: string): Promise<void> {
+    if (existsSync(filePath)) return;
+    this.invalidateRoomMemoryCache(room);
+    await this.ensureRoomMemoryInitialized(room);
   }
 
   async ensureAgentMemoryInitialized(
@@ -379,6 +428,10 @@ export class MemoryService {
     const paths = this.getAgentPaths(room.folderPath, agentId);
     const dateTag = new Date().toISOString().slice(0, 10);
     const bullet = `- [${dateTag}] ${clean}`;
+    await this.ensureFileBeforeWrite(
+      room,
+      params.scope === 'shared' ? paths.sharedMemoryPath : paths.memoryPath,
+    );
 
     let targetPath: string;
     if (params.scope === 'shared') {
@@ -443,6 +496,7 @@ export class MemoryService {
     const formatted = params.reason?.trim()
       ? `- ${cleanRule}（原因：${params.reason.trim().replace(/\s+/g, ' ')}）`
       : `- ${cleanRule}`;
+    await this.ensureFileBeforeWrite(room, paths.playbookPath);
 
     await withFileLock(paths.playbookPath, async () => {
       const current = await this.readTextSafe(paths.playbookPath);
@@ -472,8 +526,14 @@ export class MemoryService {
     agentId: string,
     opts?: { keyword?: string; limit?: number; includeAllAgents?: boolean },
   ): Promise<LessonEntry[]> {
-    const limit = Math.min(Math.max(opts?.limit ?? 20, 1), 100);
-    const keyword = opts?.keyword?.trim().toLowerCase();
+    const rawLimit = Number(opts?.limit ?? 20);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.floor(rawLimit), 1), 100)
+      : 20;
+    const keyword =
+      typeof opts?.keyword === 'string'
+        ? opts.keyword.trim().toLowerCase()
+        : undefined;
     const targetIds = opts?.includeAllAgents
       ? room.agents.map((a) => a.id)
       : [agentId];
@@ -481,24 +541,9 @@ export class MemoryService {
     const collected: LessonEntry[] = [];
     for (const id of targetIds) {
       const { lessonsPath } = this.getAgentPaths(room.folderPath, id);
-      const raw = await this.readTextSafe(lessonsPath);
-      if (!raw) continue;
-      for (const line of raw.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          const parsed = JSON.parse(trimmed) as LessonEntry;
-          if (
-            !keyword ||
-            parsed.summary.toLowerCase().includes(keyword) ||
-            parsed.kind.toLowerCase().includes(keyword)
-          ) {
-            collected.push(parsed);
-          }
-        } catch {
-          // Ignore malformed lines
-        }
-      }
+      collected.push(
+        ...(await this.readRecentLessons(lessonsPath, limit, keyword)),
+      );
     }
 
     return collected
@@ -506,6 +551,70 @@ export class MemoryService {
       .slice(0, limit);
   }
 
+  /**
+   * Returns up to `limit` matching entries from the end of an append-only `lessons.jsonl`, newest
+   * line first, reading the file backwards in chunks instead of loading it whole. Splitting on the
+   * `\n` byte is safe for UTF-8, and the partial first line of each chunk is carried into the next
+   * (earlier) chunk so only complete lines are parsed.
+   */
+  private async readRecentLessons(
+    lessonsPath: string,
+    limit: number,
+    keyword?: string,
+  ): Promise<LessonEntry[]> {
+    let fh;
+    try {
+      fh = await open(lessonsPath, 'r');
+    } catch {
+      return [];
+    }
+    const found: LessonEntry[] = [];
+    try {
+      let position = (await fh.stat()).size;
+      let carry = Buffer.alloc(0);
+      let scanned = 0;
+      while (position > 0 && found.length < limit && scanned < MAX_LESSON_SCAN_BYTES) {
+        const length = Math.min(LESSON_TAIL_CHUNK_BYTES, position);
+        position -= length;
+        const chunk = Buffer.alloc(length);
+        const { bytesRead } = await fh.read(chunk, 0, length, position);
+        scanned += bytesRead;
+        const buffer = Buffer.concat([chunk.subarray(0, bytesRead), carry]);
+        let start = 0;
+        if (position > 0) {
+          const firstNewline = buffer.indexOf(0x0a);
+          if (firstNewline === -1) {
+            carry = buffer;
+            continue;
+          }
+          carry = buffer.subarray(0, firstNewline);
+          start = firstNewline + 1;
+        } else {
+          carry = Buffer.alloc(0);
+        }
+        const lines = buffer.subarray(start).toString('utf-8').split('\n');
+        for (let i = lines.length - 1; i >= 0 && found.length < limit; i -= 1) {
+          const trimmed = lines[i].trim();
+          if (!trimmed) continue;
+          try {
+            const parsed = JSON.parse(trimmed) as LessonEntry;
+            if (
+              !keyword ||
+              parsed.summary.toLowerCase().includes(keyword) ||
+              parsed.kind.toLowerCase().includes(keyword)
+            ) {
+              found.push(parsed);
+            }
+          } catch {
+            // Ignore malformed lines
+          }
+        }
+      }
+    } finally {
+      await fh.close();
+    }
+    return found;
+  }
   /**
    * Parses optional structured self-reflection tags from CLI output, persists them
    * to the agent's folder, and records negative lessons on task failure.

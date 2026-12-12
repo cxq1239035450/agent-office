@@ -1,0 +1,157 @@
+import {
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsNumber,
+  IsOptional,
+  IsString,
+} from 'class-validator';
+import type {
+  ApprovalStatus,
+  DispatchTaskRequest,
+  TaskRouteMode,
+} from '@agent-office/shared';
+import { APPROVAL_DECISIONS, TASK_ROUTE_MODES } from './constants';
+
+/** `POST /api/rooms/broadcast` body. */
+export class BroadcastDto {
+  @IsString()
+  prompt: string;
+
+  @IsOptional()
+  @IsString()
+  mandate?: string;
+}
+
+/** `POST /api/rooms/:roomId/agents/:agentId/dispatch` body (also sent by the orchestrator MCP). */
+export class DispatchTaskDto implements DispatchTaskRequest {
+  @IsString()
+  prompt: string;
+
+  @IsOptional()
+  @IsIn(TASK_ROUTE_MODES)
+  routeMode?: TaskRouteMode;
+
+  @IsOptional()
+  @IsString()
+  parentTaskId?: string;
+
+  @IsOptional()
+  @IsString()
+  mandate?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  async?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isolateWorktree?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  autoWakeLead?: boolean;
+
+  @IsOptional()
+  @IsString()
+  sessionId?: string;
+}
+
+/** `POST /api/rooms/:roomId/agents/:agentId/run` body. */
+export class RunAgentDto {
+  @IsString()
+  prompt: string;
+
+  @IsOptional()
+  @IsBoolean()
+  async?: boolean;
+
+  @IsOptional()
+  @IsIn(TASK_ROUTE_MODES)
+  routeMode?: TaskRouteMode;
+
+  @IsOptional()
+  @IsString()
+  mandate?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isolateWorktree?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  autoWakeLead?: boolean;
+
+  @IsOptional()
+  @IsString()
+  parentTaskId?: string;
+}
+
+/** `POST /api/rooms/:roomId/agents/:agentId/pass-through` body. */
+export class PassThroughDto {
+  @IsString()
+  prompt: string;
+
+  @IsOptional()
+  @IsBoolean()
+  async?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isolateWorktree?: boolean;
+}
+
+/** `POST /api/rooms/:roomId/agents/:agentId/stop` body. */
+export class StopAgentDto {
+  @IsOptional()
+  @IsString()
+  taskId?: string;
+}
+
+/** `POST /api/rooms/:roomId/tasks/wait` body (sent by the orchestrator MCP `wait_for_tasks`). */
+export class WaitForTasksDto {
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  taskIds?: string[];
+
+  @IsOptional()
+  @IsString()
+  waiterTaskId?: string;
+
+  @IsOptional()
+  @IsNumber()
+  timeoutMs?: number;
+}
+
+/** `POST /api/rooms/:roomId/approvals` body (sent by the orchestrator MCP `ask_user`). */
+export class RequestApprovalDto {
+  @IsOptional()
+  @IsString()
+  agentId?: string;
+
+  @IsOptional()
+  @IsString()
+  taskId?: string;
+
+  @IsString()
+  question: string;
+
+  @IsOptional()
+  @IsBoolean()
+  wait?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  timeoutMs?: number;
+}
+
+/** `POST /api/rooms/:roomId/approvals/:approvalId/resolve` body. */
+export class ResolveApprovalDto {
+  @IsIn(APPROVAL_DECISIONS)
+  decision: Exclude<ApprovalStatus, 'pending'>;
+
+  @IsOptional()
+  @IsString()
+  responseText?: string;
+}

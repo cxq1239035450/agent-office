@@ -24,34 +24,39 @@ rmSync(bundleDir, { recursive: true, force: true });
 mkdirSync(resolve(bundleDir, 'server'), { recursive: true });
 mkdirSync(resolve(bundleDir, 'orchestrator-mcp'), { recursive: true });
 
+// NestJS derives module tokens and injector diagnostics from class names, so minification must keep them.
+const nodeBundleOptions = {
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'cjs',
+  minify: true,
+  keepNames: true,
+  legalComments: 'none',
+  sourcemap: 'linked',
+};
+
 await Promise.all([
   build({
+    ...nodeBundleOptions,
     entryPoints: [resolve(repoRoot, 'apps', 'server', 'dist', 'main.js')],
     outfile: resolve(bundleDir, 'server', 'main.cjs'),
-    bundle: true,
-    platform: 'node',
-    target: 'node22',
-    format: 'cjs',
-    // Optional NestJS / ws dynamic peer dependencies that are safely try/caught at runtime
+    // Optional NestJS / ws dynamic peer dependencies that are safely try/caught at runtime.
+    // class-validator / class-transformer are real server dependencies and must stay bundled.
     external: [
       '@nestjs/microservices',
       '@nestjs/microservices/*',
       '@nestjs/websockets/socket-module',
-      'class-transformer',
-      'class-validator',
       'bufferutil',
       'utf-8-validate',
     ],
   }),
   build({
+    ...nodeBundleOptions,
     entryPoints: [
       resolve(repoRoot, 'packages', 'orchestrator-mcp', 'dist', 'index.js'),
     ],
     outfile: resolve(bundleDir, 'orchestrator-mcp', 'index.cjs'),
-    bundle: true,
-    platform: 'node',
-    target: 'node22',
-    format: 'cjs',
   }),
 ]);
 

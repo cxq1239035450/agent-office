@@ -43,11 +43,14 @@ export interface FileEntry {
   path: string;
 }
 
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...init,
-  });
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const res = await fetch(url, { ...init, headers });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -130,13 +133,15 @@ export const api = {
     }),
   removeRoom: (roomId: string) =>
     request<{ removed: boolean }>(`/api/rooms/${roomId}`, { method: 'DELETE' }),
-  listFiles: (roomId: string, subPath = '') =>
+  listFiles: (roomId: string, subPath = '', signal?: AbortSignal) =>
     request<FileEntry[]>(
       `/api/rooms/${roomId}/files?path=${encodeURIComponent(subPath)}`,
+      { signal },
     ),
-  readFileContent: (roomId: string, filePath: string) =>
+  readFileContent: (roomId: string, filePath: string, signal?: AbortSignal) =>
     request<FileContentPreview>(
       `/api/rooms/${roomId}/file-content?path=${encodeURIComponent(filePath)}`,
+      { signal },
     ),
   addAgent: (
     roomId: string,
@@ -218,9 +223,10 @@ export const api = {
       `/api/rooms/${roomId}/agents/${agentId}/reset-session`,
       { method: 'POST' },
     ),
-  getAgentMemory: (roomId: string, agentId: string) =>
+  getAgentMemory: (roomId: string, agentId: string, signal?: AbortSignal) =>
     request<AgentMemorySnapshot>(
       `/api/rooms/${roomId}/agents/${agentId}/memory`,
+      { signal },
     ),
   updateAgentMemory: (
     roomId: string,
@@ -267,9 +273,10 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  getTaskWorktreeDiff: (roomId: string, taskId: string) =>
+  getTaskWorktreeDiff: (roomId: string, taskId: string, signal?: AbortSignal) =>
     request<WorktreeDiffResult>(
       `/api/rooms/${roomId}/tasks/${taskId}/diff`,
+      { signal },
     ),
   mergeTaskWorktree: (roomId: string, taskId: string) =>
     request<WorktreeMergeResult>(
@@ -281,16 +288,17 @@ export const api = {
       `/api/rooms/${roomId}/tasks/${taskId}/rollback`,
       { method: 'POST' },
     ),
-  listTasks: (roomId: string, limit = 30) =>
-    request<TaskRecord[]>(`/api/rooms/${roomId}/tasks?limit=${limit}`),
+  listTasks: (roomId: string, limit = 30, signal?: AbortSignal) =>
+    request<TaskRecord[]>(`/api/rooms/${roomId}/tasks?limit=${limit}`, { signal }),
   getTask: (roomId: string, taskId: string) =>
     request<TaskRecord>(`/api/rooms/${roomId}/tasks/${taskId}`),
-  getTaskDetail: (roomId: string, taskId: string) =>
-    request<TaskDetailResponse>(`/api/rooms/${roomId}/tasks/${taskId}/detail`),
+  getTaskDetail: (roomId: string, taskId: string, signal?: AbortSignal) =>
+    request<TaskDetailResponse>(`/api/rooms/${roomId}/tasks/${taskId}/detail`, { signal }),
   recallTaskLog: (
     roomId: string,
     taskId: string,
     opts?: { offset?: number; limit?: number; grep?: string },
+    signal?: AbortSignal,
   ) => {
     const qs = new URLSearchParams();
     if (opts?.offset !== undefined) qs.set('offset', String(opts.offset));
@@ -299,6 +307,7 @@ export const api = {
     const q = qs.toString();
     return request<TaskLogRecallResult>(
       `/api/rooms/${roomId}/tasks/${taskId}/log${q ? `?${q}` : ''}`,
+      { signal },
     );
   },
   cleanupWorktree: (roomId: string, taskId: string) =>

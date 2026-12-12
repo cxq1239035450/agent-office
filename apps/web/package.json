@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@agent-office/shared": "workspace:*",
-    "phaser": "^3.88.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zustand": "^5.0.3"

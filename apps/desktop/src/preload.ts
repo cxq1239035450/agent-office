@@ -1,23 +1,11 @@
+import type { AgentOfficeDesktopBridge } from '@agent-office/shared';
 import { contextBridge, ipcRenderer } from 'electron';
 
 /**
  * Minimal, sandbox-compatible Electron preload bridge (`sandbox: true`, `contextIsolation: true`).
  * Exposes strictly typed OS shell & native folder-picker helpers via `window.agentOfficeDesktop`.
+ * The shared import must stay type-only: sandboxed preloads cannot `require` workspace packages.
  */
-export interface AgentOfficeDesktopBridge {
-  isDesktop: true;
-  platform: string;
-  getMeta: () => Promise<{
-    isDesktop: true;
-    platform: string;
-    version: string;
-    userDataDir: string;
-  }>;
-  pickDirectory: () => Promise<string | null>;
-  openPath: (targetPath: string) => Promise<boolean>;
-  openExternal: (url: string) => Promise<boolean>;
-}
-
 const bridge: AgentOfficeDesktopBridge = {
   isDesktop: true,
   platform: process.platform,

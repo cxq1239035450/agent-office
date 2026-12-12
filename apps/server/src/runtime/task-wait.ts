@@ -1,0 +1,268 @@
+import { NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import type {
+  RoomConfig,
+  TaskRecord,
+  WaitForTasksRequest,
+  WaitForTasksResult,
+} from '@agent-office/shared';
+import type { OfficeGateway } from '../gateway/office.gateway';
+import type { StateStoreService } from '../store/state-store.service';
+import type { FanInBarrierCoordinator } from './fan-in-barrier';
+import { isTerminalTaskStatus } from './task-status';
+import type { WatchdogService } from './watchdog.service';
+
+function formatWaitResult(records: TaskRecord[], timedOut: boolean): WaitForTasksResult {
+  const tasks = records.map((t) => ({
+    id: t.id,
+    agentId: t.agentId,
+    agentName: t.agentName,
+    status: t.status,
+    summary: t.summary,
+    error: t.error,
+    worktreeBranch: t.worktreeBranch,
+    logPath: t.logPath,
+    completedAt: t.completedAt,
+  }));
+  const completedCount = tasks.filter((t) => isTerminalTaskStatus(t.status)).length;
+  return {
+    allCompleted: completedCount === tasks.length,
+    timedOut,
+    total: tasks.length,
+    completedCount,
+    pendingCount: tasks.length - completedCount,
+    tasks,
+  };
+}
+
+/**
+ * Event-driven Fork-Join barrier behind `wait_for_tasks`. Waiters subscribe to store state changes
+ * (no polling) and re-read their targets with one batched query per change. Active waits are
+ * tracked so room teardown and shutdown can release them immediately.
+ */
+export class TaskWaitCoordinator {
+  private readonly activeWaits = new Map<symbol, { roomId: string; release: () => void }>();
+
+  constructor(
+    private readonly gateway: OfficeGateway,
+    private readonly stateStore: StateStoreService,
+    private readonly watchdog: WatchdogService,
+    private readonly barriers: FanInBarrierCoordinator,
+  ) {}
+
+  /** Releases every in-flight wait of a room; callers get the current (partial) result. */
+  releaseRoom(roomId: string): void {
+    for (const wait of Array.from(this.activeWaits.values())) {
+      if (wait.roomId === roomId) wait.release();
+    }
+  }
+
+  releaseAll(): void {
+    for (const wait of Array.from(this.activeWaits.values())) wait.release();
+  }
+
+  async waitForTasks(
+    room: RoomConfig,
+    params: WaitForTasksRequest,
+  ): Promise<WaitForTasksResult> {
+    const leadAgent = room.agents.find((a) => a.id === room.leadAgentId);
+    const activeLeadTask = this.stateStore
+      .listRoomTasks(room.id, 25)
+      .find(
+        (t) =>
+          t.agentId === room.leadAgentId &&
+          (t.status === 'running' || t.status === 'waiting_approval'),
+      );
+    const resolvedWaiterTaskId =
+      params.waiterTaskId &&
+      this.stateStore.getTask(params.waiterTaskId)?.roomId === room.id
+        ? params.waiterTaskId
+        : activeLeadTask?.id;
+
+    let targetIds: string[] = [];
+    if (params.taskIds && params.taskIds.length > 0) {
+      const deduped = Array.from(
+        new Set(params.taskIds.map((id) => id.trim()).filter(Boolean)),
+      );
+      const found = new Map(
+        this.stateStore.getTasksByIds(deduped).map((t) => [t.id, t] as const),
+      );
+      for (const id of deduped) {
+        if (found.get(id)?.roomId !== room.id) {
+          throw new NotFoundException(`Task ${id} not found in room ${room.id}`);
+        }
+      }
+      targetIds = deduped;
+    } else if (resolvedWaiterTaskId) {
+      targetIds = this.stateStore
+        .listChildTasks(room.id, resolvedWaiterTaskId)
+        .map((t) => t.id);
+    }
+
+    if (targetIds.length === 0) return formatWaitResult([], false);
+
+    const readTargets = (): { targets: TaskRecord[]; waiter?: TaskRecord } => {
+      const records = this.stateStore.getTasksByIds(
+        resolvedWaiterTaskId ? [...targetIds, resolvedWaiterTaskId] : targetIds,
+      );
+      const byId = new Map(records.map((t) => [t.id, t] as const));
+      return {
+        targets: targetIds
+          .map((id) => byId.get(id))
+          .filter((t): t is TaskRecord => Boolean(t)),
+        waiter: resolvedWaiterTaskId ? byId.get(resolvedWaiterTaskId) : undefined,
+      };
+    };
+
+    const initial = readTargets();
+    const seenTerminal = new Set<string>(
+      initial.targets.filter((t) => isTerminalTaskStatus(t.status)).map((t) => t.id),
+    );
+
+    if (seenTerminal.size >= targetIds.length) {
+      this.barriers.markDelivered(seenTerminal);
+      if (leadAgent) {
+        this.gateway.broadcast({
+          id: randomUUID(),
+          timestamp: new Date().toISOString(),
+          roomId: room.id,
+          agentId: leadAgent.id,
+          provider: leadAgent.provider,
+          taskId: resolvedWaiterTaskId,
+          status: 'thinking',
+          bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，继续汇总…`,
+        });
+      }
+      return formatWaitResult(initial.targets, false);
+    }
+
+    const safeTimeoutMs = Number.isFinite(params.timeoutMs)
+      ? Math.min(1_800_000, Math.max(1_000, Math.floor(Number(params.timeoutMs))))
+      : 900_000;
+
+    if (resolvedWaiterTaskId) {
+      this.watchdog.setChildrenWaitPause(resolvedWaiterTaskId, true);
+      if (initial.waiter?.logPath) {
+        void this.stateStore
+          .appendTaskSpillLog(
+            initial.waiter.logPath,
+            `[Barrier] 主管进入挂起等待状态 (${seenTerminal.size}/${targetIds.length})，等待子任务完成通知: ${targetIds.join(', ')}\n`,
+            'stdout',
+          )
+          .catch(() => {});
+      }
+    }
+
+    if (leadAgent) {
+      this.gateway.broadcast({
+        id: randomUUID(),
+        timestamp: new Date().toISOString(),
+        roomId: room.id,
+        agentId: leadAgent.id,
+        provider: leadAgent.provider,
+        taskId: resolvedWaiterTaskId,
+        status: 'delegating',
+        bubbleText: `等待团队回执 (${seenTerminal.size}/${targetIds.length})…`,
+      });
+    }
+
+    const waitKey = Symbol('wait');
+    let unsubscribe: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      const timedOut = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (didTimeout: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(didTimeout);
+        };
+        this.activeWaits.set(waitKey, { roomId: room.id, release: () => finish(false) });
+
+        const checkProgress = () => {
+          if (settled) return;
+          const current = readTargets();
+          if (current.waiter && isTerminalTaskStatus(current.waiter.status)) {
+            finish(false);
+            return;
+          }
+
+          const newlyDone = current.targets.filter(
+            (t) => isTerminalTaskStatus(t.status) && !seenTerminal.has(t.id),
+          );
+          if (newlyDone.length === 0) return;
+
+          for (const doneTask of newlyDone) {
+            seenTerminal.add(doneTask.id);
+            if (current.waiter?.logPath) {
+              void this.stateStore
+                .appendTaskSpillLog(
+                  current.waiter.logPath,
+                  `[Barrier] 收到 ${doneTask.agentName} (${doneTask.id}) 完成通知 (${seenTerminal.size}/${targetIds.length}) -> ${doneTask.status}\n`,
+                  'stdout',
+                )
+                .catch(() => {});
+            }
+          }
+
+          if (seenTerminal.size >= targetIds.length) {
+            finish(false);
+            return;
+          }
+
+          if (leadAgent) {
+            const lastDone = newlyDone[newlyDone.length - 1];
+            const remaining = targetIds.length - seenTerminal.size;
+            this.gateway.broadcast({
+              id: randomUUID(),
+              timestamp: new Date().toISOString(),
+              roomId: room.id,
+              agentId: leadAgent.id,
+              provider: leadAgent.provider,
+              taskId: resolvedWaiterTaskId,
+              status: 'delegating',
+              bubbleText: `已收到${lastDone.agentName}汇报 (${seenTerminal.size}/${targetIds.length})，等待其余 ${remaining} 人…`,
+            });
+          }
+        };
+
+        unsubscribe = this.stateStore.onStateChange(checkProgress);
+        timer = setTimeout(() => finish(true), safeTimeoutMs);
+        // Re-check immediately in case a worker finished right during subscription setup
+        checkProgress();
+      });
+
+      const finalRecords = readTargets().targets;
+      const completedIds = finalRecords
+        .filter((t) => isTerminalTaskStatus(t.status))
+        .map((t) => t.id);
+
+      if (!timedOut && completedIds.length === targetIds.length) {
+        this.barriers.markDelivered(completedIds);
+        if (leadAgent) {
+          this.gateway.broadcast({
+            id: randomUUID(),
+            timestamp: new Date().toISOString(),
+            roomId: room.id,
+            agentId: leadAgent.id,
+            provider: leadAgent.provider,
+            taskId: resolvedWaiterTaskId,
+            status: 'thinking',
+            bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，已唤醒，正在汇总…`,
+          });
+        }
+      }
+
+      return formatWaitResult(finalRecords, timedOut);
+    } finally {
+      this.activeWaits.delete(waitKey);
+      unsubscribe?.();
+      if (timer) clearTimeout(timer);
+      if (resolvedWaiterTaskId) {
+        this.watchdog.setChildrenWaitPause(resolvedWaiterTaskId, false);
+        this.watchdog.heartbeat(resolvedWaiterTaskId);
+      }
+    }
+  }
+}

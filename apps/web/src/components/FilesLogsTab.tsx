@@ -1,18 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  OfficeEvent,
   RoomConfig,
   TaskLogRecallResult,
   TaskRecord,
   TaskStatus,
 } from "@agent-office/shared";
-import { api, type FileEntry } from "../api/client";
+import { api, isAbortError, type FileEntry } from "../api/client";
 import { STATUS_LABELS } from "../game/buildingModel";
+import { useRoomEvents } from "../store/officeStore";
 import { Icon } from "./Icon";
 
 interface Props {
   room: RoomConfig;
-  events: OfficeEvent[];
+  /** Bumped by the parent after task-changing actions or a reconnect. */
+  refreshKey: number;
   onRefreshRoom: () => Promise<void>;
   onRemoveRoom: (roomId: string) => Promise<void>;
   onOpenFilePreview: (filePath: string) => void;
@@ -51,7 +52,7 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
 
 export function FilesLogsTab({
   room,
-  events,
+  refreshKey,
   onRefreshRoom,
   onRemoveRoom,
   onOpenFilePreview,
@@ -60,6 +61,7 @@ export function FilesLogsTab({
   onRollbackMerge,
   onOpenTaskDetail,
 }: Props) {
+  const events = useRoomEvents(room.id);
   const [subPath, setSubPath] = useState("");
   const [showClutter, setShowClutter] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
@@ -75,6 +77,16 @@ export function FilesLogsTab({
   );
   const [loadingLog, setLoadingLog] = useState(false);
   const [error, setError] = useState("");
+  const copyTimer = useRef<number | undefined>(undefined);
+  const tasksAbort = useRef<AbortController | null>(null);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(copyTimer.current);
+      tasksAbort.current?.abort();
+    },
+    [],
+  );
 
   useEffect(() => {
     setSubPath("");
@@ -84,27 +96,41 @@ export function FilesLogsTab({
   }, [room.id, room.previewUrl]);
 
   useEffect(() => {
+    const controller = new AbortController();
     setError("");
     api
-      .listFiles(room.id, subPath)
+      .listFiles(room.id, subPath, controller.signal)
       .then(setFiles)
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : String(err)),
-      );
+      .catch((err) => {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => controller.abort();
   }, [room.id, subPath]);
 
   const loadTasks = useCallback(() => {
+    tasksAbort.current?.abort();
+    const controller = new AbortController();
+    tasksAbort.current = controller;
     api
-      .listTasks(room.id, 25)
-      .then(setTasks)
+      .listTasks(room.id, 25, controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setTasks(list);
+      })
       .catch(() => {
         /* Ignore background refresh errors */
       });
   }, [room.id]);
 
+  // Status transitions (not every streamed bubble frame) are what change the task list.
+  const head = events[0];
+  const latestTransition = head
+    ? `${head.agentId}:${head.taskId ?? ""}:${head.status}`
+    : "";
+
   useEffect(() => {
     loadTasks();
-  }, [loadTasks, events.length]);
+  }, [loadTasks, latestTransition, refreshKey]);
 
   const handleRecallLog = async (taskId: string, grep?: string) => {
     setSelectedTaskId(taskId);
@@ -126,8 +152,6 @@ export function FilesLogsTab({
     await api.cleanupWorktree(room.id, taskId);
     loadTasks();
   };
-
-  const roomEvents = events.filter((e) => e.roomId === room.id);
 
   function goUp() {
     const parts = subPath.split("/").filter(Boolean);
@@ -331,18 +355,17 @@ export function FilesLogsTab({
                     : `显示隐藏项 (${files.filter((f) => isClutterEntry(f.name)).length})`}
                 </button>
               )}
-            {typeof window !== "undefined" &&
-              window.agentOfficeDesktop?.isDesktop && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
-                    void window.agentOfficeDesktop?.openPath(room.folderPath)
-                  }
-                >
-                  打开本地目录
-                </button>
-              )}
+            {window.agentOfficeDesktop?.isDesktop && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  void window.agentOfficeDesktop?.openPath(room.folderPath)
+                }
+              >
+                打开本地目录
+              </button>
+            )}
           </div>
         </div>
 
@@ -357,7 +380,11 @@ export function FilesLogsTab({
                 .writeText(room.folderPath)
                 .catch(() => {});
               setCopiedPath(true);
-              setTimeout(() => setCopiedPath(false), 1500);
+              window.clearTimeout(copyTimer.current);
+              copyTimer.current = window.setTimeout(
+                () => setCopiedPath(false),
+                1500,
+              );
             }}
           >
             {copiedPath ? "已复制" : "复制"}
@@ -411,12 +438,12 @@ export function FilesLogsTab({
         <div className="section-header">
           <h3>
             <Icon name="clock" size={16} />
-            动态 ({roomEvents.length})
+            动态 ({events.length})
           </h3>
         </div>
         <div className="task-list" style={{ maxHeight: 130 }}>
-          {roomEvents.length === 0 && <p className="muted">暂无动态</p>}
-          {roomEvents.map((ev) => {
+          {events.length === 0 && <p className="muted">暂无动态</p>}
+          {events.map((ev) => {
             const actor = room.agents.find((a) => a.id === ev.agentId);
             return (
               <div key={ev.id} className="task-item-card">

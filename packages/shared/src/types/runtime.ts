@@ -107,6 +107,34 @@ export interface DispatchTaskRequest {
   sessionId?: string;
 }
 
+/** Body of `POST /api/rooms/:roomId/tasks/wait` (Fork-Join barrier). */
+export interface WaitForTasksRequest {
+  /** Tasks to await; when omitted the server awaits all children of `waiterTaskId` (or the active lead task). */
+  taskIds?: string[];
+  /** Lead task whose Watchdog is paused while waiting. */
+  waiterTaskId?: string;
+  /** Server-side wait budget in milliseconds (clamped to 1 000 – 1 800 000, default 900 000). */
+  timeoutMs?: number;
+}
+
+/** Barrier result; `timedOut` with `allCompleted: false` means the budget elapsed before every task finished. */
+export interface WaitForTasksResult {
+  allCompleted: boolean;
+  timedOut: boolean;
+  total: number;
+  completedCount: number;
+  pendingCount: number;
+  tasks: Array<
+    Pick<TaskRecord, 'id' | 'agentId' | 'agentName' | 'status'> &
+      Partial<
+        Pick<
+          TaskRecord,
+          'summary' | 'error' | 'worktreeBranch' | 'logPath' | 'completedAt'
+        >
+      >
+  >;
+}
+
 export interface DispatchTaskResponse {
   task: TaskRecord;
   /** Populated when async === false */

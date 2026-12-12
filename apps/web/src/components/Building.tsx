@@ -1,9 +1,10 @@
-import { type CSSProperties } from "react";
-import type { AgentRuntimeState, RoomConfig } from "@agent-office/shared";
+import { memo, type CSSProperties } from "react";
+import type { AgentProfile, RoomConfig } from "@agent-office/shared";
 import { Character } from "./Character";
 import { Icon } from "./Icon";
 import { buildingFloors, STATUS_LABELS } from "../game/buildingModel";
 import { resolveSpriteKey } from "../game/pixelSprites";
+import { useAgentRuntime } from "../store/officeStore";
 import {
   isoPt,
   IsoPlant,
@@ -15,7 +16,6 @@ import "../styles/building.css";
 
 interface Props {
   rooms: RoomConfig[];
-  states: Record<string, AgentRuntimeState>;
   selectedRoomId: string | null;
   selectedAgentId: string | null;
   zoom: number;
@@ -98,9 +98,70 @@ function renderStairFlight(o: IsoOrigin, z0: number, floorH: number) {
   return <g>{elements}</g>;
 }
 
-export function Building({
+/** Each desk subscribes to its own runtime entry so one agent's status frame re-renders one desk. */
+const BuildingDesk = memo(function BuildingDesk({
+  roomId,
+  floor,
+  agent,
+  x,
+  y,
+  previewActive,
+  preview,
+  selected,
+  onAgent,
+  onConfigureAgent,
+}: {
+  roomId: string;
+  floor: number;
+  agent: AgentProfile;
+  x: number;
+  y: number;
+  previewActive: boolean;
+  preview: boolean;
+  selected: boolean;
+  onAgent: (room: string, agent: string) => void;
+  onConfigureAgent?: (room: string, agent: string) => void;
+}) {
+  const runtime = useAgentRuntime(roomId, agent.id);
+  const status = preview
+    ? previewActive
+      ? "writing"
+      : "idle"
+    : (runtime?.status ?? "idle");
+  const spriteKey = resolveSpriteKey(
+    agent.avatar?.sprite,
+    agent.roleType,
+    agent.provider,
+  );
+
+  return (
+    <g
+      className="iso-desk-hit"
+      onClick={(e) => {
+        e.stopPropagation();
+        onAgent(roomId, agent.id);
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        if (!preview) onConfigureAgent?.(roomId, agent.id);
+      }}
+    >
+      <title>{`${floor}F · ${agent.name}${agent.model ? ` [${agent.model}]` : ""}（${STATUS_LABELS[status]} · 双击配置成员）`}</title>
+      <IsoWorkDesk
+        x={x}
+        y={y}
+        scale={0.78}
+        occupied
+        spriteId={spriteKey}
+        active={status !== "idle"}
+        selected={selected}
+      />
+    </g>
+  );
+});
+
+export const Building = memo(function Building({
   rooms,
-  states,
   selectedRoomId,
   selectedAgentId,
   zoom,
@@ -434,44 +495,20 @@ export function Building({
 
                 {deskItems.map(({ agent, u, v }, idx) => {
                   const [dx, dy] = isoPt(origin, u, v, z0);
-                  const runtime = states[`${room.id}:${agent.id}`];
-                  const status = preview
-                    ? idx < 2
-                      ? "writing"
-                      : "idle"
-                    : (runtime?.status ?? "idle");
-                  const spriteKey = resolveSpriteKey(
-                    agent.avatar?.sprite,
-                    agent.roleType,
-                    agent.provider,
-                  );
-                  const agentSelected =
-                    selected && selectedAgentId === agent.id;
-
                   return (
-                    <g
+                    <BuildingDesk
                       key={agent.id}
-                      className="iso-desk-hit"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAgent(room.id, agent.id);
-                      }}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        if (!preview) onConfigureAgent?.(room.id, agent.id);
-                      }}
-                    >
-                      <title>{`${floor}F · ${agent.name}${agent.model ? ` [${agent.model}]` : ""}（${STATUS_LABELS[status]} · 双击配置成员）`}</title>
-                      <IsoWorkDesk
-                        x={dx}
-                        y={dy}
-                        scale={0.78}
-                        occupied
-                        spriteId={spriteKey}
-                        active={status !== "idle"}
-                        selected={agentSelected}
-                      />
-                    </g>
+                      roomId={room.id}
+                      floor={floor}
+                      agent={agent}
+                      x={dx}
+                      y={dy}
+                      previewActive={idx < 2}
+                      preview={preview}
+                      selected={selected && selectedAgentId === agent.id}
+                      onAgent={onAgent}
+                      onConfigureAgent={onConfigureAgent}
+                    />
                   );
                 })}
 
@@ -637,4 +674,4 @@ export function Building({
       </div>
     </div>
   );
-}
+});

@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
@@ -15,7 +15,6 @@ import {
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 
 const fileLocks = new Map<string, Promise<void>>();
-const resolvedBinCache = new Map<string, { command: string; useShell: boolean }>();
 
 function canonicalLockKey(filePath: string): string {
   const abs = normalize(resolve(filePath));
@@ -346,22 +345,156 @@ function resolveCodexNativeFromPrefix(prefixDir: string): string | undefined {
   return candidates.find((c) => existsSync(c));
 }
 
-/**
- * Resolves a CLI binary on Windows/POSIX so native `.exe` binaries run with `shell: false`
- * (zero cmd.exe argument parsing / command injection surface).
- */
-export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
+/** Resolved CLI launch target; `useShell` marks a Windows `.cmd`/`.bat` wrapper that needs cmd.exe. */
+export interface ResolvedCliBinary {
   command: string;
   useShell: boolean;
-} {
-  const cached = resolvedBinCache.get(binName);
-  if (cached) return cached;
+}
 
-  const envOverride = (
-    binName === 'agy'
+type CliBinName = 'agy' | 'codex';
+
+/**
+ * Results (including "not found") are cached. The TTL keeps a CLI installed while the server is
+ * running discoverable without a restart; expired entries are served stale while an async
+ * `where.exe` refresh runs, so only a never-resolved binary blocks the event loop.
+ */
+const CLI_BINARY_CACHE_TTL_MS = 60_000;
+const WHERE_TIMEOUT_MS = 3000;
+const resolvedBinCache = new Map<
+  string,
+  { envOverride: string; value: ResolvedCliBinary; expiresAtMs: number }
+>();
+const pendingBinRefreshes = new Map<string, Promise<ResolvedCliBinary>>();
+/** Bumped by `clearCliBinaryCache` so refreshes started before a clear cannot repopulate it. */
+let cliBinaryCacheGeneration = 0;
+let cliBinaryResolutionCount = 0;
+
+/** Number of uncached CLI binary resolutions performed by this process (diagnostics and tests). */
+export function getCliBinaryResolutionCount(): number {
+  return cliBinaryResolutionCount;
+}
+
+/** Drops cached CLI binary lookups so the next spawn re-resolves immediately. */
+export function clearCliBinaryCache(): void {
+  cliBinaryCacheGeneration += 1;
+  resolvedBinCache.clear();
+  pendingBinRefreshes.clear();
+}
+
+function cliEnvOverride(binName: CliBinName): string {
+  return (
+    (binName === 'agy'
       ? process.env.AGENT_OFFICE_AGY_BIN
       : process.env.AGENT_OFFICE_CODEX_BIN
-  )?.trim();
+    )?.trim() ?? ''
+  );
+}
+
+function whereSync(binName: string, timeout: number): string | undefined {
+  try {
+    return execFileSync('where.exe', [binName], {
+      encoding: 'utf-8',
+      timeout,
+      windowsHide: true,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+function whereAsync(binName: string, timeout: number): Promise<string | undefined> {
+  return new Promise((resolveWhere) => {
+    execFile(
+      'where.exe',
+      [binName],
+      { encoding: 'utf-8', timeout, windowsHide: true },
+      (err, stdout) => resolveWhere(err ? undefined : stdout),
+    );
+  });
+}
+
+function needsWhereLookup(envOverride: string): boolean {
+  return process.platform === 'win32' && !(envOverride && existsSync(envOverride));
+}
+
+function storeResolvedBinary(
+  binName: CliBinName,
+  envOverride: string,
+  value: ResolvedCliBinary,
+  nowMs: number,
+): void {
+  resolvedBinCache.set(binName, {
+    envOverride,
+    value,
+    expiresAtMs: nowMs + CLI_BINARY_CACHE_TTL_MS,
+  });
+}
+
+function refreshCliBinary(
+  binName: CliBinName,
+  envOverride: string,
+): Promise<ResolvedCliBinary> {
+  const key = `${binName}\0${envOverride}`;
+  const pending = pendingBinRefreshes.get(key);
+  if (pending) return pending;
+  cliBinaryResolutionCount += 1;
+  const generation = cliBinaryCacheGeneration;
+  const refresh = (async () => {
+    const whereOutput = needsWhereLookup(envOverride)
+      ? await whereAsync(binName, WHERE_TIMEOUT_MS)
+      : undefined;
+    const value = lookupCliBinary(binName, envOverride, whereOutput);
+    if (generation === cliBinaryCacheGeneration) {
+      storeResolvedBinary(binName, envOverride, value, Date.now());
+      pendingBinRefreshes.delete(key);
+    }
+    return value;
+  })();
+  pendingBinRefreshes.set(key, refresh);
+  return refresh;
+}
+
+/**
+ * Resolves a CLI binary on Windows/POSIX so native `.exe` binaries run with `shell: false`
+ * (zero cmd.exe argument parsing / command injection surface). Results are cached per binary
+ * and env override for `CLI_BINARY_CACHE_TTL_MS`.
+ */
+export function resolveSafeCliBinary(
+  binName: CliBinName,
+  nowMs = Date.now(),
+): ResolvedCliBinary {
+  const envOverride = cliEnvOverride(binName);
+  const cached = resolvedBinCache.get(binName);
+  if (cached && cached.envOverride === envOverride) {
+    if (cached.expiresAtMs <= nowMs) void refreshCliBinary(binName, envOverride);
+    return cached.value;
+  }
+  cliBinaryResolutionCount += 1;
+  const whereOutput = needsWhereLookup(envOverride)
+    ? whereSync(binName, WHERE_TIMEOUT_MS)
+    : undefined;
+  const value = lookupCliBinary(binName, envOverride, whereOutput);
+  storeResolvedBinary(binName, envOverride, value, nowMs);
+  return value;
+}
+
+/**
+ * Resolves `agy`, `codex` and `git` with async `where.exe` calls so later spawns hit a warm
+ * cache instead of blocking the event loop. Safe to call more than once.
+ */
+export async function warmCliBinaryCache(): Promise<void> {
+  await Promise.all([
+    refreshCliBinary('agy', cliEnvOverride('agy')),
+    refreshCliBinary('codex', cliEnvOverride('codex')),
+    warmGitBinary(),
+  ]);
+}
+
+function lookupCliBinary(
+  binName: CliBinName,
+  envOverride: string,
+  whereOutput: string | undefined,
+): ResolvedCliBinary {
   if (envOverride && existsSync(envOverride)) {
     const lower = envOverride.toLowerCase();
     if (
@@ -369,43 +502,26 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
       (lower.endsWith('.cmd') || lower.endsWith('.bat'))
     ) {
       const nativeExe = resolveCodexNativeFromPrefix(dirname(envOverride));
-      if (nativeExe) {
-        const res = { command: nativeExe, useShell: false };
-        resolvedBinCache.set(binName, res);
-        return res;
-      }
+      if (nativeExe) return { command: nativeExe, useShell: false };
     }
     const useShell =
       process.platform === 'win32' &&
       (lower.endsWith('.cmd') || lower.endsWith('.bat'));
-    const res = { command: envOverride, useShell };
-    resolvedBinCache.set(binName, res);
-    return res;
+    return { command: envOverride, useShell };
   }
 
   if (process.platform !== 'win32') {
-    const res = { command: binName, useShell: false };
-    resolvedBinCache.set(binName, res);
-    return res;
+    return { command: binName, useShell: false };
   }
 
-  try {
-    const out = execFileSync('where.exe', [binName], {
-      encoding: 'utf-8',
-      timeout: 3000,
-      windowsHide: true,
-    });
-    const candidates = out
+  if (whereOutput !== undefined) {
+    const candidates = whereOutput
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
 
     const exeHit = candidates.find((c) => c.toLowerCase().endsWith('.exe'));
-    if (exeHit) {
-      const res = { command: exeHit, useShell: false };
-      resolvedBinCache.set(binName, res);
-      return res;
-    }
+    if (exeHit) return { command: exeHit, useShell: false };
 
     const cmdHit = candidates.find(
       (c) =>
@@ -414,26 +530,16 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
     if (cmdHit) {
       if (binName === 'codex') {
         const nativeExe = resolveCodexNativeFromPrefix(dirname(cmdHit));
-        if (nativeExe) {
-          const res = { command: nativeExe, useShell: false };
-          resolvedBinCache.set(binName, res);
-          return res;
-        }
+        if (nativeExe) return { command: nativeExe, useShell: false };
       }
       // Only .cmd/.bat wrappers require cmd.exe on Node 22 Windows (CVE-2024-27980)
-      const res = { command: cmdHit, useShell: true };
-      resolvedBinCache.set(binName, res);
-      return res;
+      return { command: cmdHit, useShell: true };
     }
-  } catch {
-    // Fallback to common local CLI directories below
   }
 
+  // Not on PATH: probe the configured CLI root and the standard per-user install directories.
   const cliRoots = [
     process.env.AGENT_OFFICE_CLI_ROOT?.trim(),
-    'E:\\CLI',
-    'D:\\CLI',
-    'C:\\CLI',
     process.env.APPDATA ? join(process.env.APPDATA, 'npm') : undefined,
     process.env.LOCALAPPDATA
       ? join(process.env.LOCALAPPDATA, 'Programs')
@@ -449,27 +555,17 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
         join(root, 'Antigravity', 'bin', 'agy.exe'),
       ];
       const hit = agyCandidates.find((c) => existsSync(c));
-      if (hit) {
-        const res = { command: hit, useShell: false };
-        resolvedBinCache.set(binName, res);
-        return res;
-      }
+      if (hit) return { command: hit, useShell: false };
     }
   } else {
     for (const root of cliRoots) {
       for (const dir of [join(root, 'codex'), root]) {
         const nativeHit = resolveCodexNativeFromPrefix(dir);
-        if (nativeHit) {
-          const res = { command: nativeHit, useShell: false };
-          resolvedBinCache.set(binName, res);
-          return res;
-        }
+        if (nativeHit) return { command: nativeHit, useShell: false };
         for (const ext of ['codex.cmd', 'codex.bat']) {
           const cmdCandidate = join(dir, ext);
           if (existsSync(cmdCandidate)) {
-            const res = { command: cmdCandidate, useShell: true };
-            resolvedBinCache.set(binName, res);
-            return res;
+            return { command: cmdCandidate, useShell: true };
           }
         }
       }
@@ -479,6 +575,73 @@ export function resolveSafeCliBinary(binName: 'agy' | 'codex'): {
   return { command: binName, useShell: false };
 }
 
+/** cmd.exe metacharacters, matching cross-spawn's escaping set. */
+const CMD_META_CHARS = /([()\][%!^"`<>&|;, *?])/g;
+
+/** Caret-escapes a command path for a cmd.exe `/c` line (cross-spawn `escapeCommand`). */
+export function escapeCmdCommand(command: string): string {
+  return command.replace(CMD_META_CHARS, '^$1');
+}
+
+/**
+ * Escapes one argument for a cmd.exe `/d /s /c "..."` line so it reaches the target as a single
+ * literal argv entry (cross-spawn `escapeArgument`):
+ * 1) MSVCRT quoting: backslashes before a quote or the closing quote are doubled, quotes become `\"`.
+ * 2) Every cmd metacharacter, including the quotes themselves, is caret-escaped so cmd never
+ *    toggles its quote state and cannot interpret `&`, `|`, `%VAR%`, parentheses, etc.
+ * 3) `.cmd`/`.bat` shims re-parse forwarded `%*` arguments, so they need a second caret pass.
+ * Line breaks and NUL cannot be represented on a cmd line at all and are rejected.
+ */
+export function escapeCmdArgument(
+  arg: string,
+  doubleEscapeMetaChars = false,
+): string {
+  if (/[\r\n\0]/.test(arg)) {
+    throw new BadRequestException(
+      'CLI argument contains a line break or NUL that cannot pass through cmd.exe',
+    );
+  }
+  let escaped = arg.replace(/(\\*)"/g, '$1$1\\"');
+  escaped = escaped.replace(/(\\*)$/, '$1$1');
+  escaped = `"${escaped}"`;
+  escaped = escaped.replace(CMD_META_CHARS, '^$1');
+  if (doubleEscapeMetaChars) {
+    escaped = escaped.replace(CMD_META_CHARS, '^$1');
+  }
+  return escaped;
+}
+
+/** Concrete `spawn()` target for a resolved CLI; always used with `shell: false`. */
+export interface CliSpawnPlan {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments: boolean;
+}
+
+/**
+ * Builds the spawn target for a resolved CLI. Native binaries are spawned directly. Windows
+ * `.cmd`/`.bat` wrappers are run through `cmd.exe /d /s /c` with every argument escaped by
+ * `escapeCmdArgument`, instead of Node's `shell: true`, which joins arguments unescaped.
+ */
+export function prepareCliSpawn(
+  bin: ResolvedCliBinary,
+  args: readonly string[],
+): CliSpawnPlan {
+  if (!bin.useShell || process.platform !== 'win32') {
+    return { command: bin.command, args: [...args], windowsVerbatimArguments: false };
+  }
+  const isBatchShim = /\.(cmd|bat)$/i.test(bin.command);
+  const line = [
+    escapeCmdCommand(normalize(bin.command)),
+    ...args.map((a) => escapeCmdArgument(a, isBatchShim)),
+  ].join(' ');
+  return {
+    command: process.env.comspec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${line}"`],
+    windowsVerbatimArguments: true,
+  };
+}
+const GIT_WHERE_TIMEOUT_MS = 2500;
 let cachedGitBin: string | null = null;
 
 /**
@@ -492,23 +655,26 @@ export function resolveGitBinary(): string {
     return cachedGitBin;
   }
 
-  try {
-    const out = execFileSync('where.exe', ['git'], {
-      encoding: 'utf-8',
-      timeout: 2500,
-      windowsHide: true,
-    });
-    const first = out
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find((l) => l.toLowerCase().endsWith('.exe'));
-    if (first) {
-      cachedGitBin = first;
-      return cachedGitBin;
-    }
-  } catch {
-    // Probe common Windows Git install paths below
+  cachedGitBin = pickGitBinary(whereSync('git', GIT_WHERE_TIMEOUT_MS));
+  return cachedGitBin;
+}
+
+async function warmGitBinary(): Promise<void> {
+  if (cachedGitBin) return;
+  if (process.platform !== 'win32') {
+    cachedGitBin = 'git';
+    return;
   }
+  const picked = pickGitBinary(await whereAsync('git', GIT_WHERE_TIMEOUT_MS));
+  cachedGitBin ??= picked;
+}
+
+function pickGitBinary(whereOutput: string | undefined): string {
+  const first = whereOutput
+    ?.split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.toLowerCase().endsWith('.exe'));
+  if (first) return first;
 
   const localAppData = process.env.LOCALAPPDATA ?? '';
   const winCandidates = [
@@ -518,15 +684,7 @@ export function resolveGitBinary(): string {
     'D:\\Program Files\\Git\\cmd\\git.exe',
     ...(localAppData ? [join(localAppData, 'Programs', 'Git', 'cmd', 'git.exe')] : []),
   ];
-  for (const candidate of winCandidates) {
-    if (existsSync(candidate)) {
-      cachedGitBin = candidate;
-      return cachedGitBin;
-    }
-  }
-
-  cachedGitBin = 'git';
-  return cachedGitBin;
+  return winCandidates.find((candidate) => existsSync(candidate)) ?? 'git';
 }
 
 /**

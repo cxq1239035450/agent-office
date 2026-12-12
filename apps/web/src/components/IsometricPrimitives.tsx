@@ -375,7 +375,7 @@ function IsoMonitor({
 }
 
 /**
- * Upper-body sprite from /art/team-atlas.png (5×3 grid) anchored at tabletop waist level
+ * Upper-body sprite from /art/team-atlas.webp (5×3 grid) anchored at tabletop waist level
  * so head, face, shoulders, outfit, and hands sit naturally above the desk surface.
  */
 export function IsoSeatedSprite({
@@ -413,7 +413,7 @@ export function IsoSeatedSprite({
       overflow="hidden"
     >
       <image
-        href="/art/team-atlas.png"
+        href="/art/team-atlas.webp"
         x={-col * 100}
         y={-row * 100}
         width={500}

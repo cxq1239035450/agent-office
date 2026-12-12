@@ -506,42 +506,6 @@
   border-bottom: 0;
 }
 
-.workspace-path-banner {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-  padding: 6px 9px;
-  border-radius: 7px;
-  background: #f8fafc;
-  border: 1px solid var(--border-subtle);
-  font-size: 11.5px;
-}
-
-.workspace-path-banner code {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #334155;
-}
-
-.btn-link-mini {
-  border: 0;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: #eef2ff;
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.btn-link-mini:hover {
-  background: #e0e7ff;
-}
-
 /* ---------------- Agent Config Modal (Double-Click Member) ---------------- */
 .agent-config-modal {
   width: min(820px, calc(100vw - 32px));

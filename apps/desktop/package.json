@@ -9,6 +9,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build-electron.mjs",
     "bundle": "node scripts/prepare-bundle.mjs",
+    "icons": "node scripts/generate-icon.mjs",
     "start": "pnpm bundle && electron .",
     "pack": "pnpm bundle && electron-builder --dir -c.win.signAndEditExecutable=true",
     "dist": "pnpm bundle && electron-builder -c.win.signAndEditExecutable=true",
@@ -16,6 +17,7 @@
     "clean": "node -e \"const fs=require('fs');['dist-electron','app-bundle','release'].forEach(d=>fs.rmSync(d,{recursive:true,force:true}))\""
   },
   "devDependencies": {
+    "@agent-office/shared": "workspace:*",
     "@types/node": "^22.15.0",
     "electron": "45.4.1",
     "electron-builder": "^26.0.12",

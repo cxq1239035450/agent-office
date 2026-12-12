@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      # Electron's postinstall binary download is not needed for typecheck / lint / tests.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      # pnpm version comes from the root package.json `packageManager` field.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: pnpm
+
+      # Worktree tests shell out to git; each test repo sets its own local identity.
+      - name: Check git
+        run: git --version
+
+      - name: Install dependencies
+        # .npmrc pins registry.npmmirror.com for contributors in China; CI uses the public registry.
+        run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Test
+        run: pnpm test
+
+      # Most existing files predate Prettier, so only files touched by the PR are checked.
+      - name: Check formatting of changed files
+        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}" HEAD)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No changed files to check."
+            exit 0
+          fi
+          pnpm exec prettier --check --ignore-unknown "${files[@]}"
+
+      # Builds shared, server, orchestrator-mcp, web and the Electron main/preload, then bundles them.
+      - name: Build desktop bundle
+        if: matrix.os == 'ubuntu-latest'
+        run: pnpm --filter @agent-office/desktop bundle

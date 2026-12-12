@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-electron/
+app-bundle/
+release/
+build/
+data/
+coverage/
+apps/web/public/
+apps/server/a/
+apps/desktop/resources/
+pnpm-lock.yaml
+*.sqlite
+*.log

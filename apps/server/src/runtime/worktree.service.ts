@@ -5,9 +5,12 @@ import { existsSync } from 'node:fs';
 import {
   copyFile,
   mkdir,
+  readdir,
   readFile,
   realpath,
+  rename,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -23,6 +26,7 @@ import type {
 import {
   assertPathInsideRoot,
   atomicWriteFile,
+  readBoundedTextFile,
   resolveGitBinary,
   withFileLock,
 } from '../common/fs-safety';
@@ -31,6 +35,9 @@ import { ConfigSyncService } from '../sync/config-sync.service';
 const execFileAsync = promisify(execFile);
 const gitBin = () => resolveGitBinary();
 const WT_META_FILENAME = '.agent-office-wt.json';
+/** Only branches created by `prepareWorkerWorkspace` may be deleted automatically. */
+const MANAGED_BRANCH_PREFIX = 'agent-office/';
+const UNTRACKED_PREVIEW_BYTES = 3000;
 
 interface WorktreeMeta {
   baseCommit: string;
@@ -293,26 +300,91 @@ export class WorktreeService {
       : `变更文件 (${formatted.length}): ${preview}`;
   }
 
+  /**
+   * Explicitly discards a worker worktree: removes the directory and deletes its
+   * `agent-office/*` branch (resolved from the worktree's HEAD when not passed in), so discarded
+   * work does not accumulate as orphan branches. Branches outside that prefix are never deleted.
+   */
   async removeWorktree(
     roomFolderPath: string,
     worktreePath: string,
-  ): Promise<{ removed: boolean }> {
-    const worktreesRoot = join(resolve(roomFolderPath), '.agent-office', 'worktrees');
+    opts: { deleteBranch?: boolean; branch?: string } = {},
+  ): Promise<{ removed: boolean; branchDeleted?: boolean }> {
+    const absRoom = resolve(roomFolderPath);
+    const worktreesRoot = join(absRoom, '.agent-office', 'worktrees');
     let absWt: string;
     try {
       absWt = await assertPathInsideRoot(worktreesRoot, worktreePath);
     } catch {
       return { removed: false };
     }
+    const deleteBranch = opts.deleteBranch !== false;
+    const branch = deleteBranch
+      ? (opts.branch ?? (await this.readWorktreeBranch(absWt)))
+      : undefined;
     try {
       await execFileAsync(gitBin(), ['worktree', 'remove', '--force', absWt], {
-        cwd: resolve(roomFolderPath),
+        cwd: absRoom,
         timeout: 10_000,
         windowsHide: true,
       });
-      return { removed: true };
     } catch {
       return { removed: false };
+    }
+    if (!branch || !branch.startsWith(MANAGED_BRANCH_PREFIX)) {
+      return { removed: true, branchDeleted: false };
+    }
+    try {
+      await execFileAsync(gitBin(), ['branch', '-D', '--', branch], {
+        cwd: absRoom,
+        timeout: 10_000,
+        windowsHide: true,
+      });
+      return { removed: true, branchDeleted: true };
+    } catch {
+      return { removed: true, branchDeleted: false };
+    }
+  }
+
+  private async readWorktreeBranch(worktreePath: string): Promise<string | undefined> {
+    if (!existsSync(worktreePath)) return undefined;
+    try {
+      const { stdout } = await execFileAsync(
+        gitBin(),
+        ['symbolic-ref', '--quiet', '--short', 'HEAD'],
+        { cwd: worktreePath, timeout: 5000, windowsHide: true },
+      );
+      return stdout.trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Drops git's administrative records for worktree directories that no longer exist. */
+  async pruneWorktrees(roomFolderPath: string): Promise<void> {
+    if (!(await this.isGitRepoWithCommit(roomFolderPath))) return;
+    await execFileAsync(gitBin(), ['worktree', 'prune'], {
+      cwd: resolve(roomFolderPath),
+      timeout: 10_000,
+      windowsHide: true,
+    }).catch(() => undefined);
+  }
+
+  /**
+   * True when no changed file in the worktree was modified after `sinceMs` (e.g. the merge time),
+   * i.e. the worktree holds nothing beyond what was already merged. Unknown state returns false.
+   */
+  async isWorktreeUnchangedSince(worktreePath: string, sinceMs: number): Promise<boolean> {
+    if (!existsSync(worktreePath) || !Number.isFinite(sinceMs)) return false;
+    try {
+      for (const file of await this.listChangedFiles(worktreePath)) {
+        const abs = await assertPathInsideRoot(worktreePath, file.path);
+        if (!existsSync(abs)) continue;
+        if ((await stat(abs)).mtimeMs > sinceMs + 1000) return false;
+      }
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -345,7 +417,7 @@ export class WorktreeService {
     const meta = await this.readWorktreeMeta(worktreePath);
     const baseRef = meta?.baseCommit || 'HEAD';
 
-    let diffChunks = '';
+    let diffChunks: string;
     try {
       const { stdout } = await execFileAsync(
         gitBin(),
@@ -380,10 +452,12 @@ export class WorktreeService {
       }
       try {
         const abs = await assertPathInsideRoot(worktreePath, item.path);
-        const raw = await readFile(abs, 'utf-8');
-        const snippet =
-          raw.length > 3000 ? `${raw.slice(0, 3000)}\n...(截断)` : raw;
-        untrackedSnippets.push(`+++ 新建文件: ${item.path}\n${snippet}`);
+        const preview = await readBoundedTextFile(abs, UNTRACKED_PREVIEW_BYTES);
+        if (preview.content.includes('\u0000')) {
+          untrackedSnippets.push(`+++ 新建二进制或不可读文件: ${item.path}`);
+          continue;
+        }
+        untrackedSnippets.push(`+++ 新建文件: ${item.path}\n${preview.content}`);
       } catch {
         untrackedSnippets.push(`+++ 新建二进制或不可读文件: ${item.path}`);
       }
@@ -477,7 +551,9 @@ export class WorktreeService {
    * 2) Automatically performs 3-way `git merge-file` if both main and worker edited different regions;
    *    aborts cleanly BEFORE writing anything if overlapping conflicts exist.
    * 3) Snapshots every touched main file into `.agent-office/backups/merges/<taskId>/` so partial
-   *    I/O errors auto-rollback and users can manually undo a merge at any time.
+   *    I/O errors auto-rollback and users can manually undo a merge at any time. A repeated merge of
+   *    the same task first archives the previous snapshot under `history/<timestamp>/` instead of
+   *    deleting it; the top-level snapshot is always the latest merge.
    */
   async applyWorktreeChangesToMain(
     roomFolderPath: string,
@@ -620,14 +696,8 @@ export class WorktreeService {
 
       // Create rollback snapshot before applying any file operations
       const safeTask = taskId.replace(/[^a-zA-Z0-9_-]/g, '') || 'manual';
-      const backupDir = join(
-        absRoom,
-        '.agent-office',
-        'backups',
-        'merges',
-        safeTask,
-      );
-      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      const backupDir = this.mergeBackupDir(absRoom, safeTask);
+      await this.archiveLatestMergeBackup(backupDir);
       await mkdir(join(backupDir, 'files'), { recursive: true });
 
       const manifest: MergeBackupManifest = {
@@ -670,6 +740,7 @@ export class WorktreeService {
         await this.restoreFromManifest(absRoom, backupDir, manifest).catch(
           () => {},
         );
+        await this.dropLatestMergeBackup(backupDir).catch(() => {});
         throw new BadRequestException(
           `合并写入中断，已自动回滚全部文件：${err instanceof Error ? err.message : String(err)}`,
         );
@@ -683,6 +754,65 @@ export class WorktreeService {
         message: `已安全合并 ${appliedFiles.length} 个变更文件到主目录（已自动备份原文件，支持一键回滚）`,
       };
     });
+  }
+
+  private mergeBackupDir(absRoom: string, safeTask: string): string {
+    return join(absRoom, '.agent-office', 'backups', 'merges', safeTask);
+  }
+
+  /** Moves the current top-level snapshot (if any) into `history/<mergedAt>-<rand>/`. */
+  private async archiveLatestMergeBackup(backupDir: string): Promise<void> {
+    const manifestPath = join(backupDir, 'manifest.json');
+    if (!existsSync(manifestPath)) {
+      // A stray files/ directory without manifest cannot be rolled back; discard it.
+      await rm(join(backupDir, 'files'), { recursive: true, force: true }).catch(() => {});
+      return;
+    }
+    let mergedAt = new Date().toISOString();
+    try {
+      const parsed = JSON.parse(await readFile(manifestPath, 'utf-8')) as Partial<MergeBackupManifest>;
+      if (typeof parsed.mergedAt === 'string') mergedAt = parsed.mergedAt;
+    } catch {
+      // Keep the archive even if the manifest is unreadable
+    }
+    const stamp = `${mergedAt.replace(/[^0-9TZ]/g, '')}-${randomUUID().slice(0, 8)}`;
+    const archiveDir = join(backupDir, 'history', stamp);
+    await mkdir(archiveDir, { recursive: true });
+    if (existsSync(join(backupDir, 'files'))) {
+      await rename(join(backupDir, 'files'), join(archiveDir, 'files'));
+    }
+    await rename(manifestPath, join(archiveDir, 'manifest.json'));
+  }
+
+  /**
+   * Removes the top-level snapshot and promotes the newest archived one, so after undoing merge N
+   * the snapshot of merge N-1 becomes rollback-able again. Removes the task dir once empty.
+   */
+  private async dropLatestMergeBackup(backupDir: string): Promise<void> {
+    await rm(join(backupDir, 'manifest.json'), { force: true });
+    await rm(join(backupDir, 'files'), { recursive: true, force: true });
+    const historyDir = join(backupDir, 'history');
+    const archived = existsSync(historyDir)
+      ? (await readdir(historyDir, { withFileTypes: true }))
+          .filter((d) => d.isDirectory())
+          .map((d) => d.name)
+          .sort()
+      : [];
+    const newest = archived.pop();
+    if (newest) {
+      const src = join(historyDir, newest);
+      if (existsSync(join(src, 'files'))) {
+        await rename(join(src, 'files'), join(backupDir, 'files'));
+      }
+      if (existsSync(join(src, 'manifest.json'))) {
+        await rename(join(src, 'manifest.json'), join(backupDir, 'manifest.json'));
+      }
+      await rm(src, { recursive: true, force: true });
+    }
+    if (archived.length === 0) {
+      await rm(historyDir, { recursive: true, force: true });
+      if (!newest) await rm(backupDir, { recursive: true, force: true });
+    }
   }
 
   private async restoreFromManifest(
@@ -711,13 +841,7 @@ export class WorktreeService {
   ): Promise<{ rolledBack: boolean; restoredFiles: string[]; message: string }> {
     const absRoom = resolve(roomFolderPath);
     const safeTask = taskId.replace(/[^a-zA-Z0-9_-]/g, '') || 'manual';
-    const backupDir = join(
-      absRoom,
-      '.agent-office',
-      'backups',
-      'merges',
-      safeTask,
-    );
+    const backupDir = this.mergeBackupDir(absRoom, safeTask);
     const manifestPath = join(backupDir, 'manifest.json');
     if (!existsSync(manifestPath)) {
       return {
@@ -745,7 +869,7 @@ export class WorktreeService {
         backupDir,
         manifest,
       );
-      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      await this.dropLatestMergeBackup(backupDir).catch(() => {});
       return {
         rolledBack: true,
         restoredFiles,
