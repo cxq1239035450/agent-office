@@ -79,6 +79,11 @@ export class FanInBarrierCoordinator {
     return this.delivered.has(id);
   }
 
+  /** Whether a Lead turn is still waiting on this parent task's delegated children. */
+  isPending(parentTaskId: string): boolean {
+    return this.pending.has(parentTaskId);
+  }
+
   /**
    * Drops barriers so a stopped Lead is not woken later. Without `parentTaskId` every barrier
    * owned by that Lead in the room is dropped.
@@ -245,7 +250,10 @@ export class FanInBarrierCoordinator {
         `- 任务 ID: ${t.id}`,
         `- 终态: ${t.status}`,
         ...(t.review
-          ? ['- 独立验收：' + t.review.status + '；' + t.review.issues.join('；').slice(0, 1200)]
+          ? ['- 独立验收：' + t.review.status + '；' + t.review.issues.join('；').slice(0, 1200),
+            ...(t.review.decisionBy === 'lead'
+              ? ['- 需要主管判断，自动处理已停止。请说明阻塞原因与下一步，不重复派单。']
+              : [])]
           : []),
         ...(t.worktreeBranch ? [`- Git Worktree 分支: ${t.worktreeBranch}`] : []),
         ...(t.logPath ? [`- 溢写日志句柄 (Spill Log): ${t.logPath}`] : []),

@@ -66,6 +66,7 @@ test('the Git check isolates candidate paths and does not echo offending source 
   assert.equal((await runQualityChecks(cwd, ['site.txt']))[0].status, 'passed');
   const [bad] = await runQualityChecks(cwd, ['unrelated.txt']);
   assert.equal(bad.status, 'failed');
+  assert.ok(!bad.inconclusive);
   assert.match(bad.evidence, /unrelated\.txt:1/);
   assert.doesNotMatch(bad.evidence, /sensitive value/);
   await write('new.ts', 'first line\r\nsensitive value   \r\n');
@@ -74,7 +75,9 @@ test('the Git check isolates candidate paths and does not echo offending source 
   assert.match(fresh.evidence, /new\.ts:2/);
   assert.doesNotMatch(fresh.evidence, /sensitive value/);
   await write('.agent-office-wt.json', { baseCommit: '--help' });
-  assert.equal((await runQualityChecks(cwd, ['site.txt']))[0].status, 'failed');
+  const [invalidBaseline] = await runQualityChecks(cwd, ['site.txt']);
+  assert.equal(invalidBaseline.status, 'failed');
+  assert.equal(invalidBaseline.inconclusive, true);
 });
 
 test('untracked dictionaries still receive content checks; invalid paths and malformed input cannot pass', async t => {

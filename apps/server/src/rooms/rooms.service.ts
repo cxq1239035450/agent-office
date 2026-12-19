@@ -9,16 +9,19 @@ import {
 } from '@nestjs/common';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, join, resolve } from 'node:path';
 import type {
   AgentProfile,
   FileContentPreview,
   McpServerConfig,
+  CliProvider,
+  ProviderAvailability,
   RoomConfig,
   SkillAssignment,
 } from '@agent-office/shared';
 import { MemoryService } from '../memory/memory.service';
+import { modelSettings } from '../common/cli-effort';
 import {
   assertPathInsideRoot,
   atomicWriteFile,
@@ -154,7 +157,7 @@ export class RoomsService implements OnModuleInit {
     return room;
   }
 
-  async createRoom(dto: CreateRoomDto): Promise<RoomConfig> {
+  async createRoom(dto: CreateRoomDto, catalog?: ProviderAvailability): Promise<RoomConfig> {
     const name = trimmedString(dto?.name);
     const folderInput = trimmedString(dto?.folderPath);
     if (!name || !folderInput) {
@@ -195,7 +198,7 @@ export class RoomsService implements OnModuleInit {
           title: `${name}主管`,
           roleType: 'lead',
           provider: dto.leadProvider ?? 'antigravity',
-          model: leadModel,
+          ...modelSettings(dto.leadProvider ?? 'antigravity', leadModel, dto.leadReasoningEffort, catalog),
           instructions:
             '你是当前工作目录的常驻轻量主管（Thin Router）。理解需求后将独立子任务并行派给专员。' +
             LEAD_REVIEW_PROTOCOL +
@@ -214,8 +217,24 @@ export class RoomsService implements OnModuleInit {
     return this.createConfig(room);
   }
 
+  // A checked-out room.json cannot grant permission to run install hooks on a new machine.
+  private environmentGrant(room: RoomConfig) {
+    const key = createHash('sha256').update(JSON.stringify([room.id, folderKey(room.folderPath)])).digest('hex');
+    return join(this.stateStore.dataDir, 'project-environments', key);
+  }
+
   async updateRoom(roomId: string, dto: UpdateRoomDto): Promise<RoomConfig> {
-    return this.editRoom(roomId, room => {
+    return this.editRoom(roomId, async room => {
+      if (dto.projectEnvironment !== undefined) {
+        if (typeof dto.projectEnvironment !== 'boolean') throw new BadRequestException('开发环境设置必须为布尔值');
+        this.assertIdle(room.id);
+        const grant = this.environmentGrant(room);
+        if (dto.projectEnvironment) {
+          await mkdir(join(this.stateStore.dataDir, 'project-environments'), { recursive: true });
+          await atomicWriteFile(grant, 'enabled');
+        } else await rm(grant, { force: true });
+        room.projectEnvironment = dto.projectEnvironment;
+      }
       if (typeof dto.name === 'string') room.name = dto.name.trim() || room.name;
       if (typeof dto.description === 'string') room.description = dto.description;
       if (typeof dto.previewUrl === 'string') {
@@ -304,7 +323,7 @@ export class RoomsService implements OnModuleInit {
     };
   }
 
-  async addAgent(roomId: string, dto: AddAgentDto): Promise<AgentProfile> {
+  async addAgent(roomId: string, dto: AddAgentDto, catalog?: ProviderAvailability): Promise<AgentProfile> {
     const name = trimmedString(dto?.name);
     if (!name) {
       throw new BadRequestException('Agent name is required');
@@ -323,7 +342,7 @@ export class RoomsService implements OnModuleInit {
         title: trimmedString(dto.title) || 'Worker',
         roleType: 'worker',
         provider: dto.provider,
-        model,
+        ...modelSettings(dto.provider, model, dto.reasoningEffort, catalog),
         instructions: trimmedString(dto.instructions),
         skills,
         mcpServers: dto.mcpServers ?? [],
@@ -344,6 +363,7 @@ export class RoomsService implements OnModuleInit {
     roomId: string,
     agentId: string,
     dto: UpdateAgentDto,
+    catalogs?: Partial<Record<CliProvider, ProviderAvailability>>,
   ): Promise<AgentProfile> {
     if (dto.provider !== undefined && !isCliProvider(dto.provider)) {
       throw new BadRequestException(
@@ -363,12 +383,13 @@ export class RoomsService implements OnModuleInit {
       }
       if (typeof dto.name === 'string') agent.name = dto.name.trim() || agent.name;
       if (typeof dto.title === 'string') agent.title = dto.title.trim() || agent.title;
-      if (dto.provider !== undefined) {
-        if (dto.provider !== agent.provider && dto.model === undefined) agent.model = undefined;
-        agent.provider = dto.provider;
-      }
-      if (dto.model !== undefined) {
-        agent.model = nextModel;
+      if (dto.provider !== undefined || dto.model !== undefined || dto.reasoningEffort !== undefined) {
+        const provider = dto.provider ?? agent.provider;
+        const changed = provider !== agent.provider;
+        const model = dto.model !== undefined ? nextModel : changed ? undefined : agent.model;
+        const reset = changed || (dto.model !== undefined && (nextModel ?? '') !== (agent.model ?? ''));
+        const effort = dto.reasoningEffort !== undefined ? dto.reasoningEffort : reset ? undefined : agent.reasoningEffort;
+        Object.assign(agent, { provider }, modelSettings(provider, model, effort, catalogs?.[provider]));
       }
       if (typeof dto.instructions === 'string') agent.instructions = dto.instructions;
       if (typeof dto.sprite === 'string') agent.avatar.sprite = dto.sprite;
@@ -571,6 +592,7 @@ export class RoomsService implements OnModuleInit {
           for (const agent of migrated) {
             agent.provider = 'factory';
             delete agent.model;
+            delete agent.reasoningEffort;
             this.stateStore.clearAgentSession(room.id, agent.id);
           }
           room.updatedAt = new Date().toISOString();
@@ -830,6 +852,10 @@ export class RoomsService implements OnModuleInit {
   private async activate(room: RoomConfig, raw: string, sync: boolean, sharedMemory?: string): Promise<void> {
     const key = folderKey(room.folderPath);
     this.assertIdentity(room);
+    if (room.projectEnvironment !== undefined) {
+      room.projectEnvironment = room.projectEnvironment === true &&
+        (await readOptional(this.environmentGrant(room))) === 'enabled';
+    }
     const previous = this.rooms.get(room.id);
     if (!previous) this.stateStore.upsertRegisteredRoom(room.id, room.folderPath);
     for (const agent of previous?.agents ?? []) {

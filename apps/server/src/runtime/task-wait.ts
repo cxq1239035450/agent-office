@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type {
   RoomConfig,
@@ -98,8 +98,12 @@ export class TaskWaitCoordinator {
         this.stateStore.getTasksByIds(deduped).map((t) => [t.id, t] as const),
       );
       for (const id of deduped) {
-        if (found.get(id)?.roomId !== room.id) {
+        const task = found.get(id);
+        if (task?.roomId !== room.id) {
           throw new NotFoundException(`Task ${id} not found in room ${room.id}`);
+        }
+        if (id === resolvedWaiterTaskId && !isTerminalTaskStatus(task.status)) {
+          throw new BadRequestException('不能等待当前任务自身，请使用派单返回的专员任务 ID。');
         }
       }
       targetIds = deduped;

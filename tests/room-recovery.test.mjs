@@ -24,6 +24,33 @@ async function fixture(t) {
   return { root, folderPath, file, data, store, sync, service, rooms, room };
 }
 
+test('model and reasoning selections survive restart, validate against the catalog, and clear independently', async t => {
+  const { rooms, room, root, service } = await fixture(t);
+  const created = await rooms.createRoom({ name: 'Other', folderPath: join(root, 'other'),
+    leadProvider: 'codex', leadModel: 'gpt', leadReasoningEffort: 'ultra' });
+  assert.equal(created.agents[0].reasoningEffort, 'ultra');
+  const worker = await rooms.addAgent(room.id, { name: 'QA', title: 'Review', provider: 'factory',
+    instructions: 'Inspect', model: 'custom:dev', reasoningEffort: 'off' });
+  const restarted = service();
+  await restarted.onModuleInit();
+  assert.equal(restarted.getRoom(room.id).agents.find(a => a.id === worker.id).reasoningEffort, 'off');
+  const update = (dto, catalogs) => restarted.updateAgent(room.id, worker.id, dto, catalogs);
+  await assert.rejects(update({ reasoningEffort: 'ultra' }), /思考程度/);
+  await assert.rejects(update({ reasoningEffort: 'max' }, {
+    factory: { models: [{ id: 'custom:dev', reasoningEfforts: ['low'] }] },
+  }), /思考程度/);
+  await assert.rejects(update({ model: '--bad' }), /Invalid model/);
+  assert.equal((await update({ reasoningEffort: '' })).reasoningEffort, undefined);
+  const agy = await update({ provider: 'antigravity', model: 'neon-high', reasoningEffort: 'low' },
+    { antigravity: { models: [{ id: 'neon-high', reasoningEfforts: ['low', 'high'] }] } });
+  assert.equal(agy.model, 'neon-low');
+  assert.equal((await update({ model: 'carbon-low' })).reasoningEffort, undefined);
+  await update({ reasoningEffort: 'low' });
+  const switched = await update({ provider: 'codex' });
+  assert.equal(switched.model, undefined);
+  assert.equal(switched.reasoningEffort, undefined);
+});
+
 test('a broken workspace stays recoverable across restart and unrelated registry writes', async t => {
   const { root, folderPath, file, data, service, rooms, room } = await fixture(t);
   const broken = '{"id":"truncated"';
@@ -141,4 +168,18 @@ test('serialized edits keep both changes; restore protects live tasks and retain
   });
   await assert.rejects(rooms.restoreRoom(entry.key, entry.backups[0].id), /进行中/);
   assert.equal(rooms.getRoom(room.id).name, 'Updated');
+});
+
+test('project scripts require a local opt-in and an imported room cannot grant it', async t => {
+  const {file,service,room} = await fixture(t);
+  await writeFile(file, JSON.stringify({...room,projectEnvironment:true}));
+  const imported = service();
+  await imported.onModuleInit();
+  assert.equal(imported.getRoom(room.id).projectEnvironment,false);
+  await imported.updateRoom(room.id,{projectEnvironment:true});
+  const restarted = service();
+  await restarted.onModuleInit();
+  assert.equal(restarted.getRoom(room.id).projectEnvironment,true);
+  await restarted.updateRoom(room.id,{projectEnvironment:false});
+  assert.equal(restarted.getRoom(room.id).projectEnvironment,false);
 });

@@ -1,6 +1,16 @@
 /** Local CLI used to execute a task; the built-in workflow service handles orchestration. */
 export type CliProvider = 'antigravity' | 'codex' | 'factory';
 
+/** CLI-level allowlists. A specific model can support a smaller selection. */
+export const CLI_EFFORTS = {
+  codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+  antigravity: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+  factory: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+} as const satisfies Record<CliProvider, readonly string[]>;
+
+/** Native CLI reasoning level. An absent override leaves the CLI configuration intact. */
+export type ReasoningEffort = typeof CLI_EFFORTS[CliProvider][number];
+
 /**
  * Agent topological role within a workspace room:
  * - `lead`: Thin Router coordinating task decomposition, delegation, and synthesis.
@@ -44,6 +54,8 @@ export interface AgentProfile {
   provider: CliProvider;
   /** Model ID understood by the selected local CLI. */
   model?: string;
+  /** Optional, per member and independent of tool permissions. */
+  reasoningEffort?: ReasoningEffort;
   /** Responsibility / system instructions */
   instructions: string;
   skills: string[];
@@ -65,6 +77,8 @@ export interface QuickPromptPreset {
  * Traveling with the project folder allows zero-loss workspace recovery across machines.
  */
 export interface RoomConfig {
+  /** Local opt-in for running dependency installation and project checks in isolated worktrees. */
+  projectEnvironment?: boolean;
   id: string;
   name: string;
   /** Absolute path to the local workspace folder managed by this room */

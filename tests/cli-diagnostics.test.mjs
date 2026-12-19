@@ -19,6 +19,33 @@ function child() {
   return c;
 }
 
+test('agy accepts a slow model list and falls back after 15 seconds without a response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const safety = require('../apps/server/dist/common/fs-safety.js');
+  t.mock.method(safety, 'resolveSafeCliBinary', () => ({ command: 'fake-agy', useShell: false }));
+  let catalog;
+  t.mock.method(require('node:child_process'), 'spawn', (_bin, args) => {
+    const c = child();
+    if (args[0] === '--version') queueMicrotask(() => c.emit('close', 0));
+    else catalog = c;
+    return c;
+  });
+  const agy = new AntigravityAdapter();
+  const slow = agy.checkAvailable();
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(7500);
+  catalog.stdout.write('live-model\tLive Model');
+  catalog.emit('close', 0);
+  assert.deepEqual((await slow).models, [{ id: 'live-model', label: 'Live Model' }]);
+
+  const stalled = agy.checkAvailable();
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(15_000);
+  const fallback = await stalled;
+  assert.match(fallback.reason, /超时/);
+  assert.ok(fallback.models.length > 0);
+});
+
 test('agy can lose and recover login after a successful catalog check without restarting', async t => {
   const { safeProbe } = require('../apps/server/dist/runtime/provider-diagnostics.js');
   const safety = require('../apps/server/dist/common/fs-safety.js');

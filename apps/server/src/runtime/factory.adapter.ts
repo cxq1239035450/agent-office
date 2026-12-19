@@ -8,7 +8,9 @@ import type {
   ProviderAvailability, ProviderModelOption, RunTaskRequest, RunTaskResult,
 } from '@agent-office/shared';
 import { buildEnvWithGit, resolveSafeCliBinary, sanitizeCliIdentifier } from '../common/fs-safety';
+import { scratchEnv, scratchNotice } from './task-scratch';
 import { getServerSessionToken } from '../common/local-auth';
+import { cliEffort, supportedEfforts } from '../common/cli-effort';
 
 const MAX_CAPTURE = 256_000;
 const MAX_LINE = 1_048_576;
@@ -39,12 +41,22 @@ export function discoverFactoryModels(help: string, settings: unknown = {}): {
   };
   let inModels = false;
   // eslint-disable-next-line no-control-regex -- strips ANSI color escapes from CLI help output
-  for (const line of help.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/)) {
+  const lines = help.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/);
+  for (const line of lines) {
     if (/^Available Models:\s*$/.test(line.trim())) { inModels = true; continue; }
     if (!inModels) continue;
     if (/^\S/.test(line) && line.trim()) break;
     const match = line.match(/^\s+([a-zA-Z0-9][a-zA-Z0-9._:/@-]*)\s{2,}(.+)$/);
     if (match && !/\[Deprecated\]/i.test(match[2])) add(match[1], match[2]);
+  }
+  // Droid lists supported levels by display name in a separate section of exec --help.
+  const byLabel = new Map([...models.values()].map(model => [model.label, model]));
+  for (const line of lines) {
+    const match = line.match(/^\s*-\s+(.+?): supports reasoning:\s*(Yes|No);\s*supported:\s*\[([^\]]*)\]/i);
+    if (!match) continue;
+    const model = byLabel.get(match[1]);
+    if (model) model.reasoningEfforts = match[2].toLowerCase() === 'no' ? []
+      : supportedEfforts('factory', match[3].split(',').map(value => value.trim()));
   }
   let defaultModel = help.match(/--model\s+<id>[^\r\n]*\(default:\s*["']?([^\s"')]+)["']?\)/)?.[1];
   if (record(settings)) {
@@ -140,10 +152,11 @@ export class FactoryAdapter implements CliRuntimeAdapter {
   async runTask(request: RunTaskRequest, onEvent: OfficeEventListener, onOutput?: HeartbeatListener): Promise<RunTaskResult> {
     const review = request.readOnlyReview === true;
     const taskId = request.taskId ?? randomUUID();
-    let command: string, model: string | undefined, sessionId: string | undefined;
+    let command: string, model: string | undefined, sessionId: string | undefined, effort: string | undefined;
     try {
       command = this.binary();
       model = sanitizeCliIdentifier(request.agent.model, 'model');
+      effort = cliEffort(this.provider, request.agent.reasoningEffort);
       sessionId = review ? undefined : sanitizeCliIdentifier(request.sessionId, 'sessionId');
     } catch (error) { return { success: false, output: '', error: error instanceof Error ? error.message : 'Factory 参数无效。' }; }
     const emit = (status: AgentWorkStatus, bubbleText: string, detail?: string) => onEvent({
@@ -155,6 +168,7 @@ export class FactoryAdapter implements CliRuntimeAdapter {
       request.skillContext, !review && request.memoryContext,
       request.mandate && `[Mandate]\n${request.mandate}`,
       !review && !sessionId && request.priorSummary && `[Previous task summary]\n${request.priorSummary}`,
+      request.scratchDir && scratchNotice(request.scratchDir),
       `[Task]\n${request.prompt}`,
     ].filter(Boolean).join('\n\n');
     const cwd = request.workingDir ?? request.room.folderPath;
@@ -169,7 +183,8 @@ export class FactoryAdapter implements CliRuntimeAdapter {
       ? ['--only-tools', 'Read,Grep,Glob,LS']
       : ['--auto', isLead ? 'high' : 'medium', ...(isLead ? ['--only-tools', routerTools] : [])];
     const args = ['exec', '--output-format', 'stream-json', ...permissions,
-      ...(model ? ['--model', model] : []), ...(sessionId ? ['--session-id', sessionId] : [])];
+      ...(model ? ['--model', model] : []), ...(effort ? ['--reasoning-effort', effort] : []),
+      ...(sessionId ? ['--session-id', sessionId] : [])];
     emit('thinking', `Factory${model ? ` · ${model}` : ''}`);
     return new Promise(resolve => {
       let child: ChildProcessWithoutNullStreams;
@@ -182,6 +197,7 @@ export class FactoryAdapter implements CliRuntimeAdapter {
             AGENT_OFFICE_AGENT_ID: request.agent.id,
             AGENT_OFFICE_ROLE: isLead ? 'lead' : 'worker',
             AGENT_OFFICE_TASK_ID: taskId,
+            ...scratchEnv(request.scratchDir),
             ...(process.versions.electron || process.env.AGENT_OFFICE_ELECTRON_HOST === '1' ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
           }),
         });

@@ -11,8 +11,10 @@ import {
   resolveSafeCliBinary,
   sanitizeCliIdentifier,
 } from '../common/fs-safety';
+import { scratchEnv, scratchNotice } from './task-scratch';
 import { getServerSessionToken } from '../common/local-auth';
 import { BaseCliAdapter, type CoalescingEmitter } from './base-cli.adapter';
+import { modelSettings } from '../common/cli-effort';
 
 const AGY_AUTH_MESSAGE = 'agy 登录已失效或尚未登录。请在本机终端运行 agy 完成登录，再重试任务。';
 const needsLogin = (text: string) => /Authentication required|Please (?:visit .* to )?log in|not (?:logged|signed) in|unauthenticated/i.test(text);
@@ -99,7 +101,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
     const res = await this.captureCliOutput(
       resolveSafeCliBinary('agy'),
       ['models'],
-      6000,
+      15_000,
       (out, err) => needsLogin(out) || needsLogin(err),
     );
     if (res.aborted || needsLogin(res.stdout + res.stderr)) {
@@ -168,12 +170,13 @@ export class AntigravityAdapter extends BaseCliAdapter {
       ...(!review && request.priorSummary && !request.sessionId
         ? [`[近期线程上下文]\n${request.priorSummary}`]
         : []),
+      ...(request.scratchDir ? [scratchNotice(request.scratchDir)] : []),
       `[Task]\n${request.prompt}`,
     ];
     const composedPrompt = sections.join('\n\n');
 
     const emitter = this.createEmitter(request, onEvent);
-    const selectedModel = sanitizeCliIdentifier(request.agent.model, 'model');
+    const { model: selectedModel, reasoningEffort } = modelSettings(this.provider, request.agent.model, request.agent.reasoningEffort);
     const safeSessionId = review ? undefined : sanitizeCliIdentifier(request.sessionId, 'sessionId');
     const modelTag = selectedModel ? ` (${selectedModel})` : '';
 
@@ -197,6 +200,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
     const commonArgs = [
       ...workspaceFlags,
       ...(selectedModel ? ['--model', selectedModel] : []),
+      ...(reasoningEffort ? ['--effort', reasoningEffort] : []),
       ...(safeSessionId ? ['--conversation', safeSessionId] : []),
     ];
     const args = useStdinJson
@@ -223,6 +227,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
         AGENT_OFFICE_AGENT_ID: request.agent.id,
         AGENT_OFFICE_ROLE: !review && request.agent.roleType === 'lead' ? 'lead' : 'worker',
         ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
+        ...scratchEnv(request.scratchDir),
       }),
       stdinPayload: useStdinJson
         ? `${JSON.stringify({ type: 'user', content: composedPrompt })}\n`

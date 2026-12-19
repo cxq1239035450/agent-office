@@ -72,6 +72,7 @@ export class WorktreeMergeFacade {
         review: task.review && {
           ...task.review,
           status: 'stale',
+          decisionBy: 'user',
           updatedAt: new Date().toISOString(),
           issues: ['该合并已回滚，如需重新合并请先复查。'],
         },

@@ -14,12 +14,14 @@ import {
   resolveSafeCliBinary,
   sanitizeCliIdentifier,
 } from '../common/fs-safety';
+import { scratchEnv, scratchNotice } from './task-scratch';
 import { getServerSessionToken } from '../common/local-auth';
 import {
   ORCHESTRATOR_SERVER_NAME,
   resolveOrchestratorEntryScript,
   resolveOrchestratorServerUrl,
 } from '../common/orchestrator-constants';
+import { cliEffort, supportedEfforts } from '../common/cli-effort';
 import { LEAD_REVIEW_PROTOCOL, ORCHESTRATOR_AUTO_APPROVED_TOOLS } from '../common/orchestrator-tools';
 import { BaseCliAdapter, type CoalescingEmitter } from './base-cli.adapter';
 
@@ -103,6 +105,7 @@ function discoverLocalCodexModels(): {
           slug?: string;
           display_name?: string;
           visibility?: string;
+          supported_reasoning_levels?: Array<{ effort?: string }>;
         }>;
       };
       for (const item of parsed.models ?? []) {
@@ -110,6 +113,9 @@ function discoverLocalCodexModels(): {
         seen.set(item.slug, {
           id: item.slug,
           label: item.display_name || item.slug,
+          reasoningEfforts: Array.isArray(item.supported_reasoning_levels)
+            ? supportedEfforts('codex', item.supported_reasoning_levels.map(level => level?.effort))
+            : undefined,
         });
       }
     } catch {
@@ -300,12 +306,14 @@ export class CodexAdapter extends BaseCliAdapter {
       ...(!review && request.priorSummary && !request.sessionId
         ? [`[近期线程上下文]\n${request.priorSummary}`]
         : []),
+      ...(request.scratchDir ? [scratchNotice(request.scratchDir)] : []),
       `[Task]\n${request.prompt}`,
     ];
     const composedPrompt = sections.join('\n\n');
 
     const emitter = this.createEmitter(request, onEvent);
     const selectedModel = sanitizeCliIdentifier(request.agent.model, 'model');
+    const effort = cliEffort(this.provider, request.agent.reasoningEffort);
     const safeSessionId = review ? undefined : sanitizeCliIdentifier(request.sessionId, 'sessionId');
     const modelTag = selectedModel ? ` (${selectedModel})` : '';
 
@@ -316,7 +324,10 @@ export class CodexAdapter extends BaseCliAdapter {
         : `正在分析任务${modelTag}...`,
     );
 
-    const modelFlags = selectedModel ? ['-m', selectedModel] : [];
+    const modelFlags = [
+      ...(selectedModel ? ['-m', selectedModel] : []),
+      ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+    ];
     // Reviews never inherit Office write tools, persisted project trust or a prior session.
     const mcpOverrides = review
       ? ['-c', 'mcp_servers={}']
@@ -363,6 +374,7 @@ export class CodexAdapter extends BaseCliAdapter {
         AGENT_OFFICE_ROOM_ID: request.room.id,
         AGENT_OFFICE_AGENT_ID: request.agent.id,
         ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
+        ...scratchEnv(request.scratchDir),
       }),
       stdinPayload: composedPrompt,
       emitter,

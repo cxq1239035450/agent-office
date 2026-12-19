@@ -95,7 +95,7 @@ export class RoomsController {
 
   @Post('rooms')
   createRoom(@Body() dto: CreateRoomDto) {
-    return this.roomsService.createRoom(dto);
+    return this.roomsService.createRoom(dto, this.runtimeService.getCachedProviders(true)?.[dto.leadProvider ?? 'antigravity']);
   }
 
   /**
@@ -204,7 +204,7 @@ export class RoomsController {
 
   @Post('rooms/:roomId/agents')
   addAgent(@Param('roomId') roomId: string, @Body() dto: AddAgentDto) {
-    return this.roomsService.addAgent(roomId, dto);
+    return this.roomsService.addAgent(roomId, dto, this.runtimeService.getCachedProviders(true)?.[dto.provider]);
   }
 
   @Patch('rooms/:roomId/agents/:agentId')
@@ -213,7 +213,7 @@ export class RoomsController {
     @Param('agentId') agentId: string,
     @Body() dto: UpdateAgentDto,
   ) {
-    return this.roomsService.updateAgent(roomId, agentId, dto);
+    return this.roomsService.updateAgent(roomId, agentId, dto, this.runtimeService.getCachedProviders(true) ?? undefined);
   }
 
   @Delete('rooms/:roomId/agents/:agentId')

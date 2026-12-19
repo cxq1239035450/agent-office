@@ -344,6 +344,19 @@ export class WorktreeService {
   }
 
   /** Unlike the preview, only a successful complete scan can yield "no changes". */
+  async describeBaseline(roomFolderPath: string, worktreePath: string) {
+    const { room, baseCommit } = await this.reviewSource(roomFolderPath, worktreePath);
+    const { stdout } = await execFileAsync(gitBin(), [
+      '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--', '.',
+      ':(exclude).agent-office', ':(exclude).agents', ':(exclude).codex', ':(exclude).factory',
+    ], { cwd: room, timeout: 15000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+    const head = await this.getHeadCommit(room);
+    return '工作树基线 ' + baseCommit.slice(0, 12) +
+      (head !== baseCommit ? '，主目录 HEAD 已变化' : '') +
+      (stdout.trim() ? '，主目录有未提交内容，工作树未自动包含这些修改' : '') +
+      '。仅验证当前工作树。';
+  }
+
   async verifiedChanges(roomFolderPath: string, worktreePath: string): Promise<WorktreeDiffFile[]> {
     return (await this.reviewSource(roomFolderPath, worktreePath)).files;
   }
@@ -384,6 +397,12 @@ export class WorktreeService {
   /** Stable SHA-256 of the candidate change set, Git baseline and affected main files. */
   async reviewFingerprint(roomFolderPath: string, worktreePath: string): Promise<string> {
     return (await this.reviewSnapshot(roomFolderPath, worktreePath, false)).fingerprint;
+  }
+
+  /** Use the same validated file list for hashing and inspection, without retaining file contents. */
+  async reviewCandidate(roomFolderPath: string, worktreePath: string) {
+    const { fingerprint, files } = await this.reviewSnapshot(roomFolderPath, worktreePath, false);
+    return { fingerprint, paths: files.map(file => file.path) };
   }
 
   async summarizeWorktreeChanges(worktreePath?: string): Promise<string | undefined> {

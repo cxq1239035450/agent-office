@@ -1,4 +1,5 @@
-import type { CliRuntimeAdapter, ProviderAvailability } from '@agent-office/shared';
+import { CLI_EFFORTS, type CliRuntimeAdapter, type ProviderAvailability } from '@agent-office/shared';
+import { supportedEfforts } from '../common/cli-effort';
 import { sanitizeCliIdentifier } from '../common/fs-safety';
 
 type Diagnostic = 'detected' | 'unavailable' | 'login_required' | 'timeout'
@@ -56,8 +57,21 @@ export async function safeProbe(adapter: CliRuntimeAdapter): Promise<ProviderAva
       const id = publicModelId(model.id);
       if (!id) return [];
       const label = model.label?.trim();
-      return [{ id, label: !label || /:\/\/|[\r\n]|(?:api[_-]?key|token|authorization)\s*[:=]/i.test(label) ? id : label }];
+      const reasoningEfforts = Array.isArray(model.reasoningEfforts)
+        ? supportedEfforts(adapter.provider, model.reasoningEfforts) : undefined;
+      return [{ id, label: !label || /:\/\/|[\r\n]|(?:api[_-]?key|token|authorization)\s*[:=]/i.test(label) ? id : label,
+        reasoningEfforts }];
     });
+    if (adapter.provider === 'antigravity' && diagnostic === 'detected' && models) {
+      // Only a live model list proves which variants this account can use.
+      const ids = new Set(models.map(model => model.id));
+      for (const model of models) {
+        const base = model.id.replace(/-(none|low|medium|high|xhigh|max)$/, '');
+        if (base !== model.id) {
+          model.reasoningEfforts = CLI_EFFORTS.antigravity.filter(level => ids.has(`${base}-${level}`));
+        }
+      }
+    }
     return {
       available: probe.available && diagnostic !== 'login_required',
       diagnostic, checkedAt: new Date().toISOString(),

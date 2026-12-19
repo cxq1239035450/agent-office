@@ -58,6 +58,11 @@ export class CreateRoomDto {
   @IsString()
   leadModel?: string;
 
+  /** Validated against the lead provider's allowlist by the service. */
+  @IsOptional()
+  @IsString()
+  leadReasoningEffort?: string;
+
   @IsOptional()
   @IsIn(ROOM_THEMES)
   theme?: RoomConfig['theme'];
@@ -65,6 +70,11 @@ export class CreateRoomDto {
 
 /** `PATCH /api/rooms/:roomId` body. */
 export class UpdateRoomDto {
+  /** Local opt-in; the grant is stored outside the project so a checked-out room.json cannot enable it. */
+  @IsOptional()
+  @IsBoolean()
+  projectEnvironment?: boolean;
+
   @IsOptional()
   @IsString()
   name?: string;

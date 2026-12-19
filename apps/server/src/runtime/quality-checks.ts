@@ -94,7 +94,7 @@ async function checkPatch(cwd: string, base: string, files: string[]): Promise<C
     } catch (error) {
       const output = (error as { stdout?: string }).stdout || '';
       const positions = [...output.matchAll(/^([^+\r\n][^\r\n]*?:\d+): /gm)].slice(0, 4).map(match => match[1].slice(0, 160));
-      return { name: gitCheck, status: 'failed', evidence: positions.length
+      return { name: gitCheck, status: 'failed', inconclusive: !positions.length, evidence: positions.length
         ? 'git diff --check 检出空白或冲突标记：' + positions.join('；')
         : 'git diff --check 未能完成，请检查版本基线和 Git 工作区。' };
     }
@@ -153,6 +153,7 @@ const comparisons = [
 
 async function checkTranslations(cwd: string, base: string | undefined, files: string[]): Promise<Check[]> {
   let checked = 0, deleted = 0, unchangedEnglish = 0, count = 0;
+  let inconclusive = false;
   const samples: string[] = [];
   const noteFailure = (message: string) => {
     count++;
@@ -165,10 +166,19 @@ async function checkTranslations(cwd: string, base: string | undefined, files: s
       const hadBase = base && (await git(cwd, 'ls-tree', '-z', '--name-only', base, '--', file)).length > 0;
       if (candidate === undefined) {
         if (hadBase) noteFailure(label + '：翻译文件已删除');
-        else noteFailure(label + '：缺少待检文件');
+        else {
+          inconclusive = true;
+          noteFailure(label + '：缺少待检文件');
+        }
         continue;
       }
-      const current = entries(candidate);
+      let current: Map<string, Entry>;
+      try {
+        current = entries(candidate);
+      } catch {
+        noteFailure(label + '：候选 JSON 词典格式无效');
+        continue;
+      }
       const previous = hadBase ? entries(await git(cwd, 'cat-file', 'blob', base + ':' + file)) : new Map<string, Entry>();
       const english = /(?:^|\/)en(?:[-_][a-z]{2})?(?:\/|\.json$)/i.test(file);
       let number = 0;
@@ -195,10 +205,12 @@ async function checkTranslations(cwd: string, base: string | undefined, files: s
       // A removed source string or an unchanged brand name is not necessarily a defect.
       for (const path of previous.keys()) if (!current.has(path)) deleted++;
     } catch {
+      inconclusive = true;
       noteFailure(label + '：无法读取完整的候选或基线词典，请检查 JSON、路径及 4 MB 上限');
     }
   }
   const checks: Check[] = [{ name: localeCheck, status: count ? 'failed' : checked ? 'passed' : 'skipped',
+    ...(inconclusive ? { inconclusive } : {}),
     evidence: '本次新增或修改 ' + checked + ' 项，新发现 ' + count + ' 处异常。' + samples.join('；') }];
   if (deleted || unchangedEnglish) checks.push({
     name: '翻译人工复核', status: 'skipped',
@@ -221,7 +233,7 @@ export async function runQualityChecks(workingDir: string, files: string[]): Pro
     }
     if (existsSync(join(workingDir, '.git'))) base = await baseline(workingDir);
   } catch {
-    return [{ name: gitCheck, status: 'failed', evidence: '待检路径或版本基线无效，无法核验变更。' }];
+    return [{ name: gitCheck, status: 'failed', inconclusive: true, evidence: '待检路径或版本基线无效，无法核验变更。' }];
   }
   const checks: Check[] = [base ? await checkPatch(workingDir, base, paths)
     : { name: gitCheck, status: 'skipped', evidence: '没有 Git 基线，无法检查补丁；翻译检查覆盖所选词典全文。' }];

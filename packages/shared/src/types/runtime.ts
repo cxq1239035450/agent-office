@@ -1,4 +1,4 @@
-import type { AgentProfile, CliProvider, RoomConfig } from './workspace.js';
+import type { AgentProfile, CliProvider, ReasoningEffort, RoomConfig } from './workspace.js';
 import type { OfficeEvent } from './events.js';
 
 export type TaskStatus =
@@ -16,18 +16,29 @@ export type TaskRouteMode = 'router' | 'pass_through' | 'delegated';
 export interface QualityCheck {
   name: string;
   status: 'passed' | 'failed' | 'skipped';
+  /** A failed check could not run reliably and must not authorize a repair. */
+  inconclusive?: boolean;
   evidence: string;
 }
 
 /** A verdict applies only to the recorded version, never to an entire CLI session. */
 export interface TaskReview {
+  /** Verification ran on this exact review candidate before independent review. */
+  projectVerified?: boolean;
+  projectChecking?: boolean;
   status: 'pending' | 'reviewing' | 'passed' | 'changes_requested' | 'blocked' | 'stale' | 'reworking' | 'superseded';
   round: number;
   reviewerId?: string;
   reviewerName?: string;
   reviewerModel?: string;
+  /** Override used by the independent reviewer. */
+  reviewerReasoningEffort?: ReasoningEffort;
   reviewTaskId?: string;
   reworkTaskId?: string;
+  /** Who must decide what happens next when automatic processing stops. */
+  decisionBy?: 'lead' | 'user';
+  /** The original model cannot be inferred retroactively. A missing reviewer can be configured and retried. */
+  modelSetup?: { role: 'worker' | 'reviewer'; agentId?: string };
   fingerprint?: string;
   issues: string[];
   evidence: string[];
@@ -43,6 +54,8 @@ export interface TaskRecord {
   provider: CliProvider;
   /** Model selected at dispatch, not the member's editable current profile. */
   model?: string;
+  /** Explicit reasoning override at dispatch, absent for CLI defaults and older tasks. */
+  reasoningEffort?: ReasoningEffort;
   reviewOf?: string;
   reworkOf?: string;
   review?: TaskReview;
@@ -190,6 +203,8 @@ export interface RunTaskRequest {
   memoryContext?: string;
   /** Pre-assembled bound SKILL.md paths & instructions for this agent */
   skillContext?: string;
+  /** Per-run TEMP/TMP root inside the isolated checkout; never reviewed and removed after the run. */
+  scratchDir?: string;
 }
 
 export interface RunTaskResult {
@@ -211,6 +226,8 @@ export type HeartbeatListener = (chunk: string, stream: 'stdout' | 'stderr') => 
 export interface ProviderModelOption {
   id: string;
   label: string;
+  /** Native levels advertised by this model. Empty means unsupported, absent means unknown. */
+  reasoningEfforts?: ReasoningEffort[];
 }
 
 export interface ProviderAvailability {

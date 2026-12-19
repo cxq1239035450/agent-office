@@ -274,6 +274,41 @@ test('snapshot notifications observe committed state and retain old active tasks
   assert.equal(observed.revision, f.store.revision);
 });
 
+test('a busy studio preserves quiet members, review provenance, and the actual slot owner', t => {
+  const f = waitingFixture(t);
+  const base = f.store.getTask('task');
+  f.room.agents.push({ ...f.agent, id:'lead', roleType:'lead' }, { ...f.agent, id:'qa' });
+  const snapshots = new SnapshotService({ listRooms: () => [f.room] }, f.store, f.gateway);
+  const add = (id, order, patch = {}) => f.store.createTask({
+    ...base, status:'completed', createdAt:new Date(Date.now() + order).toISOString(), ...patch, id,
+  });
+  add('parent',1,{ agentId:'lead', routeMode:'router', status:'running' });
+  add('original',2,{ parentTaskId:'parent', routeMode:'delegated', review:{status:'superseded', reworkTaskId:'fix'} });
+  add('fix',3,{ reworkOf:'original', review:{status:'reviewing',reviewTaskId:'report'} });
+  add('report',4,{ agentId:'qa', reviewOf:'fix', parentTaskId:'fix', routeMode:'delegated' });
+  for (let i=0; i<55; i++) add('new-'+i,i+5);
+  add('first-in-queue',60,{ status:'queued' });
+  add('second-in-queue',61,{ status:'queued' });
+  const snapshot = snapshots.getSnapshot();
+  assert.equal(snapshot.agentStates['room:lead'].status,'delegating');
+  assert.equal(snapshot.agentStates['room:worker'].taskId,'task');
+  assert.equal(snapshot.agentStates['room:qa'].taskId,'report');
+  for (const id of ['original','fix','report','task']) assert.ok(snapshot.tasks.some(task => task.id === id));
+  assert.ok(!snapshot.tasks.some(task => task.id === 'new-0'));
+  f.store.updateTask('task',{status:'completed'});
+  assert.equal(snapshots.getSnapshot().agentStates['room:worker'].taskId,'first-in-queue');
+});
+
+test('a supervisor cannot delegate to its own queue or wait on itself', async t => {
+  const f = waitingFixture(t);
+  const lead = { ...f.agent, id:'lead', roleType:'lead' };
+  f.room.agents.push(lead);
+  f.store.createTask({ ...f.store.getTask('task'), id:'router', agentId:lead.id, routeMode:'router' });
+  await assert.rejects(f.runtime.dispatchTask(f.room,lead,{prompt:'loop',routeMode:'delegated'}),/只能派单给专员/);
+  await assert.rejects(f.runtime.waitForTasks(f.room,{taskIds:['router'],waiterTaskId:'router'}),/不能等待当前任务自身/);
+  assert.equal(f.store.listActiveTasks().length,2);
+});
+
 test('zero-change delegated worker task auto-reclaims ephemeral git worktree and branch', async t => {
   const f = fixture(t);
   const removed = [];

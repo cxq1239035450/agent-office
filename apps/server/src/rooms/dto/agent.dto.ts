@@ -26,6 +26,11 @@ export class AddAgentDto {
   @IsString()
   model?: string;
 
+  /** An empty string clears the override; levels are validated per provider and model by the service. */
+  @IsOptional()
+  @IsString()
+  reasoningEffort?: string;
+
   @IsOptional()
   @IsString()
   instructions?: string;
@@ -62,6 +67,11 @@ export class UpdateAgentDto {
   @IsOptional()
   @IsString()
   model?: string;
+
+  /** An empty string clears the override; levels are validated per provider and model by the service. */
+  @IsOptional()
+  @IsString()
+  reasoningEffort?: string;
 
   @IsOptional()
   @IsString()
