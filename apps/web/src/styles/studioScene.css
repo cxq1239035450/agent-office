@@ -28,8 +28,11 @@
 
 .iso-ws-station.is-occupied,
 .iso-ws-station.is-clickable-empty {
-  cursor: pointer;
   outline: none;
+}
+
+.iso-ws-station.is-clickable-empty {
+  cursor: pointer;
 }
 
 .iso-ws-station.is-occupied:hover {
@@ -216,4 +219,334 @@
   pointer-events: auto;
   transform: translate(-50%, -100%);
   background: var(--accent-soft);
+}
+
+/* Whip cursor and strike effect: clicking a seated member cracks the whip on them. */
+.iso-workspace-stage,
+.iso-ws-station.is-occupied {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M19 20 C9 22 4 13 12 10 C18 8 15 2 3 3' fill='none' stroke='%23fff' stroke-width='3.6' stroke-linecap='round'/%3E%3Cpath d='M19 20 C9 22 4 13 12 10 C18 8 15 2 3 3' fill='none' stroke='%235b3416' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M28 30 L19 20' stroke='%23fff' stroke-width='6.5' stroke-linecap='round'/%3E%3Cpath d='M28 30 L19 20' stroke='%237c3f12' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M26.4 28.2 L23.6 25' stroke='%23d6a46a' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E")
+      3 3,
+    crosshair;
+}
+
+.iso-ws-station.is-occupied:active {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M20 21 C16 14 10 10 3 3' fill='none' stroke='%23fff' stroke-width='3.6' stroke-linecap='round'/%3E%3Cpath d='M20 21 C16 14 10 10 3 3' fill='none' stroke='%235b3416' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M7 2 L11 1 M7 6 L10 9 M2 7 L1 11' stroke='%23ea580c' stroke-width='1.4' stroke-linecap='round'/%3E%3Cpath d='M28 30 L19 20' stroke='%23fff' stroke-width='6.5' stroke-linecap='round'/%3E%3Cpath d='M28 30 L19 20' stroke='%237c3f12' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E")
+      3 3,
+    crosshair;
+}
+
+.iso-whip-fx {
+  pointer-events: none;
+}
+
+.iso-whip-lash {
+  fill: none;
+  stroke: #5b3416;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: isoWhipLash 720ms ease-out forwards;
+}
+
+.iso-whip-burst {
+  fill: #fde047;
+  stroke: #ea580c;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: isoWhipBurst 720ms ease-out forwards;
+}
+
+.iso-whip-text {
+  font-size: 15px;
+  font-weight: 800;
+  fill: #dc2626;
+  stroke: #ffffff;
+  stroke-width: 3;
+  paint-order: stroke;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: isoWhipText 720ms ease-out forwards;
+}
+
+.iso-seated-sprite {
+  transform-box: view-box;
+  transform-origin: 0 0;
+}
+
+/* Two identical keyframe sets: alternating the class restarts the flinch on every strike. */
+.iso-ws-station.is-whipped-a .iso-seated-sprite {
+  animation: isoWhipFlinchA 520ms ease-out 120ms;
+}
+
+.iso-ws-station.is-whipped-b .iso-seated-sprite {
+  animation: isoWhipFlinchB 520ms ease-out 120ms;
+}
+
+@keyframes isoWhipLash {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 1;
+  }
+  20% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  60% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: -1;
+    opacity: 0;
+  }
+}
+
+@keyframes isoWhipBurst {
+  0%,
+  16% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+  60% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+
+@keyframes isoWhipText {
+  0%,
+  18% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.6);
+  }
+  32% {
+    opacity: 1;
+    transform: translateY(0) scale(1.18);
+  }
+  75% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-12px) scale(1);
+  }
+}
+
+@keyframes isoWhipFlinchA {
+  0% {
+    transform: none;
+    filter: none;
+  }
+  15% {
+    transform: translate(-3px, 1px) rotate(-8deg);
+    filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.85));
+  }
+  32% {
+    transform: translate(3px, 0) rotate(6deg);
+    filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.6));
+  }
+  50% {
+    transform: rotate(-4deg);
+  }
+  68% {
+    transform: rotate(2.5deg);
+    filter: none;
+  }
+  85% {
+    transform: rotate(-1deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes isoWhipFlinchB {
+  0% {
+    transform: none;
+    filter: none;
+  }
+  15% {
+    transform: translate(-3px, 1px) rotate(-8deg);
+    filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.85));
+  }
+  32% {
+    transform: translate(3px, 0) rotate(6deg);
+    filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.6));
+  }
+  50% {
+    transform: rotate(-4deg);
+  }
+  68% {
+    transform: rotate(2.5deg);
+    filter: none;
+  }
+  85% {
+    transform: rotate(-1deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iso-ws-station.is-whipped-a .iso-seated-sprite,
+  .iso-ws-station.is-whipped-b .iso-seated-sprite {
+    animation: none;
+  }
+
+  .iso-whip-lash {
+    stroke-dashoffset: 0;
+    animation: isoWhipFade 720ms ease-out forwards;
+  }
+
+  .iso-whip-burst,
+  .iso-whip-text {
+    animation: isoWhipFade 720ms ease-out forwards;
+  }
+}
+
+@keyframes isoWhipFade {
+  0%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Member action menu (right click / long press / Shift+F10) and the hover usage hint. */
+.iso-workspace-stage {
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+.iso-seat-menu {
+  position: absolute;
+  z-index: 20;
+  width: 176px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(203, 213, 225, 0.95);
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(8px);
+  box-shadow:
+    0 12px 28px rgba(15, 23, 42, 0.16),
+    0 2px 6px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: default;
+  animation: isoSeatMenuIn 120ms ease-out;
+}
+
+.iso-seat-menu-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.9);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.iso-seat-menu-title span {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.iso-seat-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.iso-seat-menu-item:hover:not(:disabled),
+.iso-seat-menu-item:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+  outline: none;
+}
+
+.iso-seat-menu-item:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.iso-seat-menu-item.is-whip:hover,
+.iso-seat-menu-item.is-whip:focus-visible {
+  background: #fef2f2;
+  color: #dc2626;
+}
+
+.iso-seat-hint {
+  position: absolute;
+  z-index: 3;
+  transform: translate(-50%, 4px);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: isoSeatHintIn 160ms ease-out 350ms both;
+}
+
+@keyframes isoSeatMenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes isoSeatHintIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iso-seat-menu {
+    animation: none;
+  }
 }

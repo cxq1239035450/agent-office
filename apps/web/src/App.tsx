@@ -421,6 +421,11 @@ export function App() {
   const handleSceneConfigure = useEventCallback((id: string) => {
     if (selectedRoom) openProfile(selectedRoom.id, id);
   });
+  const handleSceneFeedback = useEventCallback((id: string) => {
+    if (selectedRoom && chooseAgent(selectedRoom.id, id)) {
+      openInspectorTab("feedback");
+    }
+  });
   const handleEmptySeat = useEventCallback((seatNo: number) =>
     setWorkbenchModal({ agentId: null, seatNumber: seatNo }),
   );
@@ -593,6 +598,7 @@ export function App() {
               preview={preview}
               onAgent={handleSceneAgent}
               onConfigureAgent={preview ? undefined : handleSceneConfigure}
+              onOpenFeedback={preview ? undefined : handleSceneFeedback}
               onEmptySeat={preview ? undefined : handleEmptySeat}
             />
           ) : (

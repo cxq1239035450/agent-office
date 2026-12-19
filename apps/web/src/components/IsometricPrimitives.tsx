@@ -138,6 +138,7 @@ export function IsoWorkDesk({
   const strokeColor = selected ? "#4644ce" : "#334155";
 
   const chairPos = isoPt(o, -halfWid - 3, -4, 0);
+  const spritePivot = isoPt(o, -halfWid - 1, -4, deskH);
 
   return (
     <g
@@ -209,15 +210,20 @@ export function IsoWorkDesk({
       </g>
 
       {/* 2. Seated character positioned cleanly at waist-level with the tabletop */}
+      {/* The wrapper's local origin sits at the seat so CSS flinch animations pivot there. */}
       {occupied && spriteId && (
-        <IsoSeatedSprite
-          o={o}
-          u={-halfWid - 1}
-          v={-4}
-          deskH={deskH}
-          spriteId={spriteId}
-          size={executive ? 64 : 58}
-        />
+        <g transform={`translate(${spritePivot[0]}, ${spritePivot[1]})`}>
+          <g className="iso-seated-sprite">
+            <IsoSeatedSprite
+              o={{ cx: -spritePivot[0], cy: -spritePivot[1] }}
+              u={-halfWid - 1}
+              v={-4}
+              deskH={deskH}
+              spriteId={spriteId}
+              size={executive ? 64 : 58}
+            />
+          </g>
+        </g>
       )}
 
       {/* 3. Executive front modesty panel */}
