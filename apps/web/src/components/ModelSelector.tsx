@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { CliProvider, ProviderModelOption } from "@agent-office/shared";
 import { useOfficeStore } from "../store/officeStore";
 import { engineTargetLabel } from "../engines";
@@ -60,23 +60,28 @@ export function ModelSelector({
   const [customMode, setCustomMode] = useState(!isKnownPreset);
   const [customDraft, setCustomDraft] = useState(trimmed);
 
-  useEffect(() => {
-    const known = trimmed === "" || options.some((opt) => opt.id === trimmed);
-    if (!known) {
+  // Sync the draft during render when the value, options, provider or mode change.
+  const [synced, setSynced] = useState({ trimmed, options, provider, customMode });
+  if (
+    synced.trimmed !== trimmed ||
+    synced.options !== options ||
+    synced.provider !== provider ||
+    synced.customMode !== customMode
+  ) {
+    setSynced({ trimmed, options, provider, customMode });
+    const valueOrProviderChanged =
+      synced.trimmed !== trimmed || synced.provider !== provider;
+    if (trimmed === "" && valueOrProviderChanged) {
+      // A value cleared back to the CLI default leaves custom mode.
+      setCustomMode(false);
+      setCustomDraft("");
+    } else if (!isKnownPreset) {
       setCustomMode(true);
       setCustomDraft(trimmed);
     } else if (!customMode) {
       setCustomDraft(trimmed);
     }
-  }, [trimmed, options, customMode]);
-
-  // Reset custom mode if provider changes and value was cleared to default
-  useEffect(() => {
-    if (trimmed === "") {
-      setCustomMode(false);
-      setCustomDraft("");
-    }
-  }, [provider, trimmed]);
+  }
 
   const selectValue = customMode ? CUSTOM_SENTINEL : trimmed;
 

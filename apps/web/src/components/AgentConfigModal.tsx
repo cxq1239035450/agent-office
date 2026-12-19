@@ -117,6 +117,7 @@ export function AgentConfigModal({
     if (editedSinceSync && !sameDraft(profile, next)) return;
     profileBaseline.current = { agentId: agent.id, draft: next };
     setProfile(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on agent identity and room revision; `profile` is read only to protect unsaved edits
   }, [agent?.id, room.updatedAt]);
   useEffect(() => {
     if (isCreateMode || !agent) return;
@@ -126,6 +127,7 @@ export function AgentConfigModal({
     ) {
       void memory.loadMemory(agent.id);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadMemory is recreated every render; depending on it would restart the request on each render
   }, [isCreateMode, agent?.id, tab, memory.memoryLoadedFor]);
 
   const isProfileDirty =

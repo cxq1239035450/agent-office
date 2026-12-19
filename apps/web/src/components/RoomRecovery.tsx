@@ -47,8 +47,11 @@ export function RoomRecovery({ collapsed, selectedId, revision }: {
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reload the list whenever the room revision changes
     void refresh();
-    return () => { requestId.current++; };
+    const requests = requestId;
+    // Bumping the counter drops responses that arrive after unmount or a newer revision.
+    return () => { requests.current++; };
   }, [revision]);
 
   async function recover(entry: RoomRecoveryEntry, backupId?: string) {

@@ -34,12 +34,17 @@ export function CreateRoomDialog({
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open) {
-      setError("");
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
     }
   }, [open]);
+
+  // Clear a stale error on close so the next open starts clean.
+  function close() {
+    setError("");
+    onClose();
+  }
 
   function resetFields() {
     setRoomName("");
@@ -100,10 +105,10 @@ export function CreateRoomDialog({
       aria-labelledby="create-workspace-title"
       onCancel={(e) => {
         if (creating) e.preventDefault();
-        else onClose();
+        else close();
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !creating) onClose();
+        if (e.target === e.currentTarget && !creating) close();
       }}
     >
       <form onSubmit={handleSubmit}>
@@ -116,7 +121,7 @@ export function CreateRoomDialog({
             className="btn-icon"
             aria-label="关闭新建工作区"
             disabled={creating}
-            onClick={onClose}
+            onClick={close}
           >
             <Icon name="close" size={16} />
           </button>

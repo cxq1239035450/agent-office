@@ -118,6 +118,7 @@ export function TaskDetailModal({
   );
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loading the task is the effect's purpose
     void fetchDetail();
     return () => detailAbort.current?.abort();
   }, [fetchDetail]);
@@ -202,11 +203,10 @@ export function TaskDetailModal({
     }
   };
 
-  useEffect(() => {
-    if (tab === "rawlog" && !rawLog) {
-      void loadRawLog();
-    }
-  }, [tab]);
+  const openRawLogTab = () => {
+    setTab("rawlog");
+    if (!rawLog && !loadingLog) void loadRawLog();
+  };
 
   const task = detail?.task;
   const internal = task && (task.reviewOf || task.reworkOf || isLeadCallback(task));
@@ -356,7 +356,7 @@ export function TaskDetailModal({
             type="button"
             role="tab"
             aria-selected={tab === "rawlog"}
-            onClick={() => setTab("rawlog")}
+            onClick={openRawLogTab}
           >
             原始运行日志
           </button>

@@ -20,6 +20,9 @@ export interface WatchedTaskEntry {
   onStall: () => Promise<void> | void;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
 const DEFAULT_CHECK_INTERVAL_MS = 15_000;
 const MAX_CHECK_INTERVAL_MS = 60_000;
 const DEFAULT_STALL_TIMEOUT_MS = 600_000;
@@ -145,24 +148,28 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     const lines = item.outputBuffer.split('\n');
     item.outputBuffer = (lines.pop() ?? '').slice(-1_048_576);
     for (const line of lines) {
-      let event: Record<string, any>;
+      let event: unknown;
       try { event = JSON.parse(line); } catch { continue; }
-      if (!event || typeof event !== 'object') continue;
-      const type = event.type ?? event.event;
+      if (!isRecord(event)) continue;
+      const rawType = event.type ?? event.event;
+      const type = typeof rawType === 'string' ? rawType : '';
       // agy 1.5+ streams indexed steps instead of type/item envelopes.
       const step = event.step_update;
-      if (type === 'step_update' && step && typeof step === 'object') {
+      if (type === 'step_update' && isRecord(step)) {
         item.phase = 'thinking';
         if (step.step_type === 'tool' && typeof step.step_index === 'number') {
           const id = `agy-step-${step.step_index}`;
           if (step.state === 'ACTIVE' && !item.activeTools.has(id)) item.activeTools.set(id, nowMs);
-          if (['DONE', 'ERROR', 'CANCELLED'].includes(step.state)) item.activeTools.delete(id);
+          if (typeof step.state === 'string' && ['DONE', 'ERROR', 'CANCELLED'].includes(step.state)) {
+            item.activeTools.delete(id);
+          }
         }
       }
-      const tool = event.item && typeof event.item === 'object' ? event.item : event;
+      const tool = isRecord(event.item) ? event.item : event;
       const id = String(tool.id ?? event.tool_call_id ?? event.toolCallId ?? 'current-tool');
       // Codex, Droid, and agy stream different event names but all pair tool IDs.
-      const codexTool = ['command_execution', 'mcp_tool_call', 'collab_tool_call'].includes(tool.type);
+      const codexTool = typeof tool.type === 'string' &&
+        ['command_execution', 'mcp_tool_call', 'collab_tool_call'].includes(tool.type);
       const starts = (type === 'item.started' && codexTool) || type === 'tool_call' || type === 'tool_use';
       const ends = (type === 'item.completed' && codexTool) || type === 'tool_result';
       if (starts && !item.activeTools.has(id)) item.activeTools.set(id, nowMs);

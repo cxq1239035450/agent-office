@@ -63,9 +63,11 @@ function ProjectEnvironmentSetting({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [enabled, setEnabled] = useState(room.projectEnvironment === true);
-  useEffect(() => {
+  const [syncedEnvironment, setSyncedEnvironment] = useState(room.projectEnvironment);
+  if (syncedEnvironment !== room.projectEnvironment) {
+    setSyncedEnvironment(room.projectEnvironment);
     setEnabled(room.projectEnvironment === true);
-  }, [room.projectEnvironment]);
+  }
 
   async function save(next: boolean) {
     setSaving(true);
@@ -149,16 +151,25 @@ export function FilesLogsTab({
 
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
-  useEffect(() => {
+  const roomKey = room.id + "\n" + (room.previewUrl ?? "");
+  const [syncedRoomKey, setSyncedRoomKey] = useState(roomKey);
+  if (syncedRoomKey !== roomKey) {
+    setSyncedRoomKey(roomKey);
     setSubPath("");
     setSelectedTaskId(null);
     setRecalledLog(null);
     setPreviewUrlDraft(room.previewUrl ?? "");
-  }, [room.id, room.previewUrl]);
+  }
+
+  const listingKey = room.id + "\n" + subPath;
+  const [syncedListingKey, setSyncedListingKey] = useState(listingKey);
+  if (syncedListingKey !== listingKey) {
+    setSyncedListingKey(listingKey);
+    setError("");
+  }
 
   useEffect(() => {
     const controller = new AbortController();
-    setError("");
     api
       .listFiles(room.id, subPath, controller.signal)
       .then(setFiles)

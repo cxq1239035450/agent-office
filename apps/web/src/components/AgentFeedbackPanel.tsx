@@ -152,6 +152,7 @@ function AgentFeedbackBody({
       loadHistory();
     }
     previous.current = liveTasks;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- liveTasks already changes with room and agent; loadHistory is a per-render closure
   }, [liveTasks]);
 
   const roomTasks = useMemo(
