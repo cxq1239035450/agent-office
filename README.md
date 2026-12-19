@@ -14,13 +14,31 @@
 
 工作流使用内置执行器，审批和执行记录存储在 agent-office.sqlite，无需额外安装运行时。旧版等待审批的任务需重新发起。
 
+### 为专员准备开发环境
+
+在「文件与日志 → 工作区设置」打开「自动准备开发环境并检查代码」。仅为信任的仓库开启，安装钩子和工作树内的项目脚本会在本机执行。开关默认关闭，复制工作室配置到另一台机器不会自动授权。切换前请等待当前任务和复查结束。
+
+- 专员使用隔离 Git 工作树。准备阶段显示基线提交，主目录未提交的修改不会自动带入。按唯一的锁文件选择 pnpm、npm 或 Yarn 冻结安装，优先使用包管理器缓存。KnowFrame 还会预构建共享包。环境准备失败时保留工作树，不启动模型。
+- 有业务改动且具备独立复查条件时，系统在同一工作树依次运行已定义的 lint、typecheck、test 和 build。未定义的脚本标为跳过，全部缺失时阻止验收。Windows 上遇到 KnowFrame 旧版 Jest 匹配规则时，分别运行共享包、服务端和前端测试，服务端改用相对匹配模式。
+- 在任务详情查看进度、耗时、退出码和检查结果，可以停止验证并重新复查。每条初始化命令限时 5 分钟，验证命令限时 15 分钟。环境错误不会触发代码返工。首轮明确失败可退回原专员一次，验证通过后仍需不同模型独立复查。
+- 脚本改变候选文件时停止验收。新启用检查的工作室需要对旧版通过记录重新复查后才能合并。无改动的咨询任务不自动触发全套检查。
+
 ### 独立站维护、翻译与复查
 
 1. 项目需要有 Git 提交。为维护、翻译人员分别选择明确的模型，另设一名名称或职位含「独立复查」「验收」或「QA」的专员。复查员必须与执行者是不同员工、不同模型。换 CLI、切换推理档位或使用不明确的模型别名不算独立。
 2. 从「工作流」选择「独立站维护」或「多语种翻译」，填写目标，核对执行人和验收要求。勾选的人工确认发生在派单前。直接派给专员的 Git 工作树改动也会进入相同复查流程。
 3. 在任务详情查看执行状态、复查结论、版本、问题和依据。系统自动检查补丁及常见语言目录中的 JSON 词典。页面、术语和询价流程等由复查员按清单核查；未实测的项目不能当成测试通过。
-4. 首轮明确要求返工时，原专员在同一工作树修复一次，再独立复查。仍未通过时转人工处理。配置缺失、返回格式不符、服务重启中断时不自动重放写操作，请按提示重试或重新派单。任务列表可筛选「需处理」。
+4. 首轮自动复查发现授权范围内的明确缺陷时，系统把问题和验证依据直接交给原专员，在同一工作树修复一次。版本变化后由独立复查员逐项复测。任务列表可筛选「需处理」。
 5. 通过后由用户查看 Diff 并合并。服务端检查复查员工、模型、版本和主目录受影响文件；内容变化或回滚后须重新复查。旧任务未记录执行模型时，需要重新派单。
+
+| 复查情况 | 后续处理 |
+| --- | --- |
+| 首轮明确缺陷 | 原执行人直接修复，主管等待最终结果，无需重复派单。 |
+| 需求不明确、跨岗位或超出授权、缺少验证条件 | 复查员报告 `blocked` 并列出待决定的问题。检查环境或基线异常也会停止自动处理。 |
+| 返工没有产生新版本、撤销了全部改动、再次复查未通过 | 停止自动重试。仍在等回执的主管协调处理，直派任务或主管已结束后的手动复查由发起人处理。 |
+| 服务重启中断、用户撤销合并 | 核对工作树后再手动复查，不自动重放写操作。 |
+
+「复查受阻」提示模型问题时，可从任务详情进入成员设置。缺少复查模型时，配置后对当前改动重新复查即可。缺少原执行模型时，须指定模型并重新执行，避免把新配置当作旧版本的执行记录。
 
 侧栏「工作室恢复」可重试加载、找回移除的工作室或恢复配置。每个目录保留最近 20 个配置快照，范围是工作室配置，不包含项目源文件。点击顶部 CLI 状态可查看检测结果、最近任务和重新检测；检测到可执行文件不等同于已确认登录。
 
@@ -44,13 +62,20 @@ Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配�
 ### 办公区与任务执行
 
 - **2.5D 等轴测大楼与工位直觉交互**
-  - **办公区视图**：9 工位开放式玻璃办公区，**单击工位人物/铭牌**切换对话对象（主管统筹拆单 / 专员 `Pass-Through` 直通续聊），**双击人物/铭牌**打开四合一「成员工作台」（基础与模型、Skills & MCP、长期记忆、进化 SOP），**悬停点击空办公桌**直接入座新专员；专员执行任务时自动亮起**主管→专员动态派单连线、绿色工位光圈与实时步骤铭牌**。
+  - **办公区视图**中单击工位人物或铭牌切换对话对象，双击打开成员工作台，点击空桌添加专员。连线显示实际派单、送审和退回修复的方向。直通对话不显示主管派单连线。
+  - **任务动态 → 成员进度**按角色显示目标、当前步骤、后续排队数和最近结果。单击成员行或任务标题打开详情，核对复查问题、验证依据和处理人。完整调度指令和复查原文可展开查看。
+  - **员工反馈**优先展示正在执行或待审批的任务。展开「后续排队」查看执行顺序，「全文与过程」可查看历史回复和操作记录。
   - **大楼总览视图**：多层立体剖面办公楼，实时展示各楼层成员状态；在总览视图发送目标将自动**向所有楼层主管并行广播**。
 - **三 CLI 引擎与员工级模型精准指定**
   - 动态探测本机 `codex`（读取 `~/.codex/models_cache.json` 与 `config.toml`，支持 `CODEX_HOME`）与 `agy`（解析 `agy models`）可用模型列表，支持为每位员工单独指定引擎（Codex CLI / Antigravity CLI / Factory CLI）及具体模型（如 `gpt-6.2-astra`、`gpt-6.1-terra`、`gemini-4-carbon-high` 等），并以 `shell: false` 无 Shell 方式安全调用。
   - **CLI 可执行文件自动发现**：优先使用环境变量 `AGENT_OFFICE_CODEX_BIN` / `AGENT_OFFICE_AGY_BIN`，其次查找 PATH，再回退到 `AGENT_OFFICE_CLI_ROOT`、`%APPDATA%\npm`、`%LOCALAPPDATA%\Programs` 等目录（CLI 装在其他位置时请设置 `AGENT_OFFICE_CLI_ROOT`）；Windows 下遇到 npm 安装的 `codex.cmd` 会自动定位其内置原生 `codex.exe`，避免经由 Shell 调用。服务启动时会异步预解析 `agy`、`codex`、`git`，缓存过期后先返回旧结果并在后台刷新，避免同步 `where.exe` 阻塞请求。
   - **Codex MCP 启动注入**：每次启动 Codex 时通过 `-c mcp_servers.agent-office-orchestrator.*` 参数直接注入 MCP 的 `command`、`args`、`env`（房间、员工、角色、任务 ID）与免审工具列表，不依赖项目内 `.codex/config.toml` 是否已被 Codex 加载。
-- **Super-Agent 主从异步编排（内置 Orchestrator MCP，10 个基础工具 + 2 个工作流工具）**  - 自动注入 `@agent-office/orchestrator-mcp`，主管通过 `delegate_task` 携带授权边界（`Mandate`）非阻塞并行派单；通过 `check_task_status` 与 `recall_task_log`（**Inline & Spill** 流式日志溢写与按行召回）轻量验收；遇到高风险操作调用 `ask_user` 弹出人工审批卡片（自动暂停 Watchdog 超时计时）。
+- **按成员设置模型和思考程度**
+  - 双击成员，打开「基础与模型」，选择执行引擎、模型和思考程度后保存。创建工作区和添加专员时也能设置。切换引擎或模型会重置思考程度，未指定时沿用 CLI 或模型的默认设置。
+  - Codex 读取本地模型缓存并用 `-c model_reasoning_effort` 指定档位。Antigravity 根据 `agy models` 联动选择可用模型 ID，并传入 `--effort`。Factory 根据 `droid exec --help` 显示支持的档位，并传入 `--reasoning-effort`。自定义模型的可用档位由 CLI 确认。
+  - 保存后对后续派单、续接和复查生效，不会改写本机全局配置。独立复查仍要求不同模型，仅调整思考程度不满足要求。
+- **Super-Agent 主从异步编排（内置 Orchestrator MCP，10 个基础工具 + 2 个工作流工具）**
+  - 自动注入 `@agent-office/orchestrator-mcp`，主管通过 `delegate_task` 携带授权边界（`Mandate`）非阻塞并行派单；通过 `check_task_status` 与 `recall_task_log`（**Inline & Spill** 流式日志溢写与按行召回）轻量验收；遇到高风险操作调用 `ask_user` 弹出人工审批卡片（自动暂停 Watchdog 超时计时）。
   - **Fork-Join 汇聚屏障**：主管连续派单后调用一次 `wait_for_tasks(taskIds)` 挂起等待（零轮询、暂停自身 Watchdog，默认最长 900 秒、上限 1800 秒），每位专员完成时推送 `done/total` 进度，全部到达终态后一次性返回所有专员的 Inline 摘要。若主管未等待就提前结束本轮，服务端会登记 Fan-In 计数闩，待全部专员完成后自动携带汇总回执唤醒主管。
 - **文件夹级长期记忆与执行流程自优化**
   - 长期记忆以纯 UTF-8 Markdown 直接存储在被管理项目的 `.agent-office/` 目录下（公共记忆 `memory/shared.md` + 每位员工专属目录 `agents/<agentId>/{memory.md,playbook.md,lessons.jsonl}`）。
@@ -74,7 +99,7 @@ flowchart TB
     ClickAgent["单击在座人物：切换对话对象 (主管统筹 / 专员直通)"]
     DblClickAgent["双击在座人物：四合一成员工作台 (模型 / Skills / 长期记忆 / SOP)"]
     ClickEmpty["点击空办公桌：入座新专员"]
-    LiveCanvas["实时反馈：动态派单虚线 + 绿圈工位 + 底部并行胶囊 + 双击任务详情"]
+    LiveCanvas["成员进度、协作连线与任务详情"]
   end
 
   subgraph Core["后端核心调度层 (NestJS + SQLite)"]
@@ -124,6 +149,7 @@ sequenceDiagram
   participant Lead as 主管 Agent (Thin Router)
   participant MCP as Orchestrator MCP
   participant Worker as 专员 Agent (独立 Worktree)
+  participant QA as 独立复查员
 
   User->>Web: 向主管发送目标指令
   Web->>Server: POST /dispatch (routeMode="router", async=true)
@@ -131,10 +157,10 @@ sequenceDiagram
   Server->>Lead: 启动 CLI 子进程 (免审挂载内置 MCP)
   Server-->>Web: WS 推送主管状态 (思考分析中)
 
-  Lead->>MCP: 并行调用 delegate_task(agentId, mandate, wait=false, autoWakeLead=true)
+  Lead->>MCP: 并行调用 delegate_task(agentId, mandate, wait=false)
   MCP->>Server: 为各专员创建 delegated 任务 + 分配独立 Git Worktree
   Server-->>Web: 即时广播专员接单 → 画布亮起「主管→专员」流动虚线与绿色工位光圈
-  Lead->>MCP: wait_for_tasks(taskIds) 挂起等待 (零轮询，暂停主管 Watchdog)
+  Lead->>MCP: wait_for_tasks(taskIds) 等待执行与复查结果 (零轮询，暂停主管 Watchdog)
 
   par 多位专员在不同 Worktree 并行执行
     Server->>Worker: 启动专员 CLI 进程 (注入专属模型、Skills 与个人记忆)
@@ -153,8 +179,20 @@ sequenceDiagram
     Worker-->>Server: 执行完毕，生成 Inline 摘要 + baseCommit 变更清单
   end
 
+  opt 工作树有业务改动且具备复查条件
+    Server->>QA: 只读核对需求、授权和改动
+    QA-->>Server: 结论、问题和验证依据
+    opt 首轮明确要求返工
+      Server->>Worker: 直接退回原执行人修复一次
+      Worker-->>Server: 修复结果
+      opt 产生了新版本
+        Server->>QA: 复测上一轮问题并检查回归
+        QA-->>Server: 新版结论和依据
+      end
+    end
+  end
   alt 主管仍在 wait_for_tasks 中挂起
-    MCP-->>Lead: 全部专员到达终态，一次性返回所有 Inline 摘要
+    MCP-->>Lead: 全部专员到达终态，返回最新版本摘要及待主管处理的问题
   else 主管已提前结束本轮
     Server->>Lead: Fan-In 计数闩收齐 N/N 回执后自动续接会话唤醒主管
   end
@@ -162,9 +200,9 @@ sequenceDiagram
     Lead->>MCP: recall_task_log(taskId, grep/offset) 按行召回溢写日志
   end
   Lead-->>Server: 输出汇总验收报告并更新公共记忆 shared.md
-  Server-->>Web: 广播 revision 变更，同步最终报告 (双击任务可看 Markdown 详情)
+  Server-->>Web: 广播 revision 变更，单击成员或任务标题查看详情
 
-  opt 专员分支产生代码改动
+  opt 最新版本通过独立复查
     User->>Web: 点击「查看 Diff」→「合并到主目录」
     Web->>Server: WorktreeService 执行 git merge-file 三方合并并保存快照与 SHA-256
     Note over Web,Server: 若后续需回退，点击「撤销合并」将校验目标文件 SHA-256 后安全还原
