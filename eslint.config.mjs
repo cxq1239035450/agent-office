@@ -12,6 +12,7 @@ export default tseslint.config(
       '**/app-bundle/**',
       '**/release/**',
       'data/**',
+      '.agent-office/**',
       'apps/web/public/**',
       'apps/server/a/**',
     ],

@@ -139,8 +139,13 @@ test('Folder Long-Term Memory, In-Flow Self-Optimization, Approval Feedback & Wo
       wait: false,
     });
     runtime.resolveApproval(studio, approval.id, 'rejected', '严禁删除任何历史媒体文件');
-    await new Promise((r) => setTimeout(r, 30));
-    const snapAfterReject = await memoryService.getAgentMemorySnapshot(studio, 'perf-eng');
+    // The feedback write is fire-and-forget, so poll instead of assuming a fixed delay.
+    let snapAfterReject;
+    for (const deadline = Date.now() + 5000; ; ) {
+      snapAfterReject = await memoryService.getAgentMemorySnapshot(studio, 'perf-eng');
+      if (/严禁删除任何历史媒体文件/.test(snapAfterReject.memory) || Date.now() > deadline) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
     assert.match(snapAfterReject.memory, /严禁删除任何历史媒体文件/);
 
     // 4. Verify Worktree Diff & 1-Click Merge back to main workspace folder
