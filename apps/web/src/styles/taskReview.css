@@ -66,6 +66,9 @@ button.review-badge:hover { border-color: currentColor; }
   overflow-wrap: anywhere;
 }
 .task-review p { margin: 0; }
+.task-detail-original { margin-top: 10px; }
+.task-detail-original summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); }
+.task-detail-original[open] summary { margin-bottom: 8px; }
 .task-review-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .task-review-row:empty { display: none; }
 .task-review ul { margin: 4px 0 0; padding-left: 20px; }
@@ -87,4 +90,10 @@ button.review-badge:hover { border-color: currentColor; }
 .task-detail-modal .memory-modal-footer .task-review-row { flex-shrink: 0; max-width: 100%; }
 @media (max-width: 620px) {
   .task-detail-modal .memory-modal-footer { flex-wrap: wrap; }
+  .task-detail-modal .memory-subtabs { display: grid; grid-template-columns: 1fr 1fr; padding-inline: 10px; }
+  .task-detail-modal .memory-subtabs button { padding-inline: 2px; }
+  .task-detail-modal .memory-modal-header { padding: 12px; flex-wrap: wrap; }
+  .task-detail-modal .memory-modal-head-actions { margin-left: auto; }
+  .task-detail-modal .memory-modal-title-wrap { overflow-wrap: anywhere; }
+  .task-detail-modal .memory-modal-body { padding: 12px; }
 }

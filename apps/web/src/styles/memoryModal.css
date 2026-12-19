@@ -568,6 +568,16 @@
   gap: 14px;
 }
 
+.agent-cfg-grid .form-columns {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 560px) {
+  .agent-cfg-grid .form-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .agent-cfg-sprites {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));

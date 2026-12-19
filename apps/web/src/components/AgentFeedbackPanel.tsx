@@ -1,39 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentProfile,
   AgentRuntimeState,
   RoomConfig,
   TaskDetailResponse,
   TaskRecord,
-  TaskStatus,
 } from "@agent-office/shared";
 import { api } from "../api/client";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import { STATUS_LABELS } from "../game/buildingModel";
 import { Character } from "./Character";
 import { FormattedMarkdown } from "./FormattedMarkdown";
-import { Icon } from "./Icon";
+import { liveStep, TASK_LABELS } from "./roleOverview";
+import { getSourceReview, reviewHandoff, reviewSummary, reviewVerdict, taskGoal } from "./taskPresentation";
 import {
   groupAgentConversations,
   intermediateMessages,
   isActiveTask,
   mergeTasks,
   pickLatestFeedback,
-  type AgentConversation,
 } from "./agentFeedbackModel";
 import "../styles/agentFeedback.css";
+import "../styles/taskReview.css";
 
 const HISTORY_LIMIT = 100;
-
-const TASK_STATUS_TEXT: Record<TaskStatus, string> = {
-  queued: "排队中",
-  running: "执行中",
-  waiting_approval: "待确认",
-  completed: "已完成",
-  failed: "失败",
-  stalled: "已中止",
-  cancelled: "已取消",
-};
+const ReplyMarkdown = memo(FormattedMarkdown);
 
 interface Props {
   room: RoomConfig;
@@ -44,15 +35,6 @@ interface Props {
   onSelectAgent: (agentId: string) => void;
   onOpenTaskDetail: (taskId: string) => void;
 }
-
-interface DetailEntry {
-  signature: string;
-  detail?: TaskDetailResponse;
-  error?: string;
-}
-
-const detailSignature = (task: TaskRecord) =>
-  `${task.status}:${task.completedAt ?? ""}`;
 
 function formatTime(timestamp?: string) {
   if (!timestamp) return "";
@@ -67,6 +49,8 @@ function formatTime(timestamp?: string) {
 }
 
 function askerLabel(task: TaskRecord, room: RoomConfig) {
+  if (task.reviewOf) return "独立复查";
+  if (task.reworkOf) return "返工修复";
   if (task.routeMode === "delegated") return "主管派发";
   if (task.parentTaskId && task.agentId === room.leadAgentId) return "团队回执";
   return "你";
@@ -108,7 +92,7 @@ export function AgentFeedbackPanel({
       </div>
       {agent ? (
         <AgentFeedbackBody
-          key={agent.id}
+          key={`${room.id}:${agent.id}`}
           room={room}
           agent={agent}
           tasks={tasks}
@@ -139,110 +123,57 @@ function AgentFeedbackBody({
     () => tasks.filter((t) => t.roomId === room.id && t.agentId === agent.id),
     [tasks, room.id, agent.id],
   );
-  const liveSignature = liveTasks
-    .map((t) => `${t.id}:${t.status}:${t.sessionId ?? ""}`)
-    .join("|");
-
   const [history, setHistory] = useState<TaskRecord[] | null>(null);
   const [historyError, setHistoryError] = useState("");
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .listTasks(room.id, HISTORY_LIMIT, { agentId: agent.id })
-      .then((list) => {
-        if (cancelled) return;
-        setHistory(list);
-        setHistoryError("");
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setHistoryError(err instanceof Error ? err.message : String(err));
+  const previous = useRef<TaskRecord[] | null>(null);
+  const request = useRef<Promise<TaskRecord[]> | null>(null);
+
+  function loadHistory() {
+    setHistoryError("");
+    const pending = api.listTasks(room.id, HISTORY_LIMIT, { agentId: agent.id });
+    request.current = pending;
+    pending.then(
+      (list) => {
+        if (pending === request.current) setHistory(list);
+      },
+      (error) => {
+        if (pending === request.current) {
+          setHistoryError(error instanceof Error ? error.message : String(error));
         }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [room.id, agent.id, liveSignature]);
+      },
+    );
+  }
 
-  const agentTasks = useMemo(
-    () => mergeTasks(liveTasks, history ?? []),
-    [liveTasks, history],
-  );
-  const conversations = useMemo(
-    () => groupAgentConversations(agentTasks),
-    [agentTasks],
-  );
-  const { latest, lastFinished } = pickLatestFeedback(agentTasks);
-
-  const [openConversations, setOpenConversations] = useState<Set<string> | null>(
-    null,
-  );
-  const effectiveOpen =
-    openConversations ?? new Set(conversations[0] ? [conversations[0].key] : []);
-  const [expandedTurns, setExpandedTurns] = useState<Set<string>>(
-    () => new Set(),
-  );
-
-  const [details, setDetails] = useState<Record<string, DetailEntry>>({});
-  const requested = useRef(new Map<string, string>());
-  const wanted = agentTasks.filter(
-    (t) =>
-      !isActiveTask(t) && (t.id === lastFinished?.id || expandedTurns.has(t.id)),
-  );
-  const wantedKey = wanted.map((t) => `${t.id}:${detailSignature(t)}`).join("|");
   useEffect(() => {
-    for (const task of wanted) {
-      const signature = detailSignature(task);
-      if (requested.current.get(task.id) === signature) continue;
-      requested.current.set(task.id, signature);
-      api
-        .getTaskDetail(room.id, task.id)
-        .then((detail) =>
-          setDetails((prev) => ({ ...prev, [task.id]: { signature, detail } })),
-        )
-        .catch((err) => {
-          requested.current.delete(task.id);
-          setDetails((prev) => ({
-            ...prev,
-            [task.id]: {
-              signature,
-              error: err instanceof Error ? err.message : String(err),
-            },
-          }));
-        });
+    // Every active task is in the snapshot. Only refill when a task falls out
+    // of its bounded window, not on each status, session or heartbeat change.
+    const ids = new Set(liveTasks.map((task) => task.id));
+    if (!previous.current || previous.current.some((task) => !ids.has(task.id))) {
+      loadHistory();
     }
-    // `wantedKey` encodes every field of `wanted` that should trigger a refetch.
-  }, [room.id, wantedKey]);
+    previous.current = liveTasks;
+  }, [liveTasks]);
 
-  const toggleConversation = (key: string, open: boolean) =>
-    setOpenConversations(() => {
-      const next = new Set(effectiveOpen);
-      if (open) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-  const toggleTurn = (taskId: string) =>
-    setExpandedTurns((prev) => {
-      const next = new Set(prev);
-      if (next.has(taskId)) next.delete(taskId);
-      else next.add(taskId);
-      return next;
-    });
-
+  const roomTasks = useMemo(
+    () => mergeTasks(tasks.filter((t) => t.roomId === room.id), history ?? []),
+    [room.id, tasks, history],
+  );
+  const byId = useMemo(() => new Map(roomTasks.map((task) => [task.id, task])), [roomTasks]);
+  const { latest, lastFinished, queued, history: older } = useMemo(
+    () => pickLatestFeedback(roomTasks.filter((t) => t.agentId === agent.id)),
+    [roomTasks, agent.id],
+  );
+  const conversations = useMemo(() => groupAgentConversations(older), [older]);
+  const active = latest && isActiveTask(latest) ? latest : undefined;
+  const activity = active && runtime?.taskId === active.id &&
+    runtime.roomId === room.id && runtime.agentId === agent.id
+    ? liveStep(active, runtime)
+    : undefined;
   const spriteKey = resolveSpriteKey(
     agent.avatar?.sprite,
     agent.roleType,
     agent.provider,
   );
-  const latestEntry = lastFinished ? details[lastFinished.id] : undefined;
-  const [copied, setCopied] = useState(false);
-  const copyLatest = async () => {
-    const text = latestEntry?.detail?.fullResponse ?? lastFinished?.summary;
-    if (!text) return;
-    await navigator.clipboard.writeText(text).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
 
   return (
     <>
@@ -252,246 +183,242 @@ function AgentFeedbackBody({
           <div className="fb-latest-title">
             <strong>
               {agent.name}
-              {agent.title ? <span> · {agent.title}</span> : null}
+              {agent.title && agent.title !== agent.name && <span> · {agent.title}</span>}
             </strong>
-            <span className="fb-muted">
-              {lastFinished
-                ? `最新反馈 · ${formatTime(lastFinished.completedAt ?? lastFinished.createdAt)}`
-                : "暂无反馈"}
-            </span>
           </div>
-          {lastFinished && (
-            <div className="fb-latest-actions">
-              <span className={`task-status-pill is-${lastFinished.status}`}>
-                {TASK_STATUS_TEXT[lastFinished.status]}
-              </span>
-              <button type="button" className="fb-mini-btn" onClick={copyLatest}>
-                {copied ? "已复制" : "复制"}
-              </button>
-              <button
-                type="button"
-                className="fb-mini-btn"
-                onClick={() => onOpenTaskDetail(lastFinished.id)}
-              >
-                详情
-              </button>
-            </div>
+          {active && (
+            <span className={`task-status-pill is-${active.status}`}>
+              {TASK_LABELS[active.status]}
+            </span>
           )}
         </header>
-
-        {latest && isActiveTask(latest) && (
+        {active && (
           <button
             type="button"
             className="fb-live"
-            onClick={() => onOpenTaskDetail(latest.id)}
+            onClick={() => onOpenTaskDetail(active.id)}
             title="查看实时任务详情"
           >
-            <i className="fb-live-dot" aria-hidden="true" />
             <span className="fb-live-text">
-              {TASK_STATUS_TEXT[latest.status]}：{latest.prompt}
-              {runtime?.bubbleText ? ` · ${runtime.bubbleText}` : ""}
+              {askerLabel(active, room)} · {taskGoal(active, byId)}
             </span>
+            {activity && <span className="fb-activity">{activity}</span>}
           </button>
+        )}
+        {queued.length > 0 && (
+          <details className="fb-queue">
+            <summary>后续排队 · {queued.length} 项</summary>
+            {queued.map((task) => (
+              <button
+                key={task.id}
+                type="button"
+                onClick={() => onOpenTaskDetail(task.id)}
+              >
+                {askerLabel(task, room)} · {taskGoal(task, byId)}
+              </button>
+            ))}
+          </details>
         )}
 
         {lastFinished ? (
-          <>
-            <p className="fb-ask" title={lastFinished.prompt}>
-              <span>{askerLabel(lastFinished, room)}：</span>
-              {lastFinished.prompt}
-            </p>
-            {lastFinished.error && (
-              <p className="fb-error" role="alert">
-                {lastFinished.error}
-              </p>
-            )}
-            <div className="fb-reply">
-              {latestEntry?.detail ? (
-                <FormattedMarkdown content={latestEntry.detail.fullResponse} />
-              ) : latestEntry?.error ? (
-                <p className="fb-error">读取完整回复失败：{latestEntry.error}</p>
-              ) : (
-                <p className="fb-summary">
-                  {lastFinished.summary || "正在读取完整回复…"}
-                </p>
-              )}
-            </div>
-            {latestEntry?.detail && (
-              <ProcessRecord detail={latestEntry.detail} />
-            )}
-          </>
+          <LatestReply
+            key={`${lastFinished.id}:${lastFinished.status}:${lastFinished.completedAt}`}
+            task={lastFinished}
+            room={room}
+            tasks={byId}
+            onOpen={onOpenTaskDetail}
+          />
         ) : (
-          !latest && <p className="fb-empty">{agent.name} 还没有执行过任务</p>
+          !active && history && <p className="fb-empty">{agent.name} 还没有执行过任务</p>
         )}
       </article>
 
-      <div className="fb-history-head">
-        <h3>历史对话</h3>
-        <span className="fb-muted">
-          {conversations.length} 段 · {agentTasks.length} 轮
-        </span>
-      </div>
-      {historyError && (
-        <p className="fb-error" role="alert">
-          历史记录加载失败：{historyError}
-        </p>
+      {(conversations.length > 0 || !history || historyError) && (
+        <div className="fb-history-head">
+          <h3>历史对话</h3>
+          {conversations.length > 0 && (
+            <span className="fb-muted">{conversations.length} 段 · {older.length} 轮</span>
+          )}
+        </div>
       )}
-      {!history && !historyError && agentTasks.length === 0 ? (
-        <p className="fb-empty" role="status">
-          正在加载历史对话…
+      {historyError ? (
+        <p className="fb-error" role="alert">
+          历史记录加载失败：{historyError}{" "}
+          <button type="button" className="fb-mini-btn" onClick={loadHistory}>重试</button>
         </p>
-      ) : conversations.length === 0 ? (
-        <p className="fb-empty">暂无历史对话</p>
-      ) : (
+      ) : !history && (
+        <p className="fb-muted" role="status">正在加载历史对话…</p>
+      )}
+      {conversations.length > 0 && (
         <div className="fb-conversations">
           {conversations.map((conversation, index) => (
-            <ConversationBlock
-              key={conversation.key}
-              room={room}
-              conversation={conversation}
-              number={conversations.length - index}
-              isLatest={index === 0}
-              open={effectiveOpen.has(conversation.key)}
-              onToggle={(open) => toggleConversation(conversation.key, open)}
-              expandedTurns={expandedTurns}
-              onToggleTurn={toggleTurn}
-              details={details}
-              onOpenTaskDetail={onOpenTaskDetail}
-            />
+            <details key={conversation.key} className="fb-conversation" open={index === 0}>
+              <summary>
+                <span className="fb-conv-title">对话 {conversations.length - index}</span>
+                <span className="fb-muted">
+                  {conversation.turns.length} 轮 · {formatTime(conversation.startedAt)}
+                  {conversation.turns.length > 1 && ` – ${formatTime(conversation.lastTurnAt)}`}
+                </span>
+              </summary>
+              <ol className="fb-turns">
+                {conversation.turns.map((turn) => (
+                  <li key={turn.id} className={`fb-turn status-${turn.status}`}>
+                    <TaskSubject task={turn} room={room} tasks={byId} />
+                    <div className="fb-turn-meta">
+                      <TaskOutcome task={turn} tasks={byId} />
+                      <span className="fb-muted">
+                        {formatTime(turn.completedAt ?? turn.createdAt)}
+                      </span>
+                      <span className="fb-spacer" />
+                      <button
+                        type="button"
+                        className="fb-mini-btn"
+                        onClick={() => onOpenTaskDetail(turn.id)}
+                      >
+                        全文与过程
+                      </button>
+                    </div>
+                    {turn.error && <p className="fb-error">{turn.error}</p>}
+                    <p className="fb-summary is-clamped">{replyText(turn, byId)}</p>
+                  </li>
+                ))}
+              </ol>
+            </details>
           ))}
         </div>
       )}
       {history && history.length >= HISTORY_LIMIT && (
         <p className="fb-muted fb-limit-note">
-          仅显示最近 {HISTORY_LIMIT} 轮，更早的记录可在“文件与日志”中查看
+          历史记录加载了最近 {HISTORY_LIMIT} 轮
         </p>
       )}
     </>
   );
 }
 
-function ConversationBlock({
-  room,
-  conversation,
-  number,
-  isLatest,
-  open,
-  onToggle,
-  expandedTurns,
-  onToggleTurn,
-  details,
-  onOpenTaskDetail,
-}: {
+interface ReplyProps {
+  task: TaskRecord;
   room: RoomConfig;
-  conversation: AgentConversation;
-  number: number;
-  isLatest: boolean;
-  open: boolean;
-  onToggle: (open: boolean) => void;
-  expandedTurns: Set<string>;
-  onToggleTurn: (taskId: string) => void;
-  details: Record<string, DetailEntry>;
-  onOpenTaskDetail: (taskId: string) => void;
-}) {
+  tasks: ReadonlyMap<string, TaskRecord>;
+}
+
+function TaskSubject({ task, room, tasks }: ReplyProps) {
+  const goal = taskGoal(task, tasks);
   return (
-    <details
-      className="fb-conversation"
-      open={open}
-      onToggle={(e) => {
-        const nowOpen = e.currentTarget.open;
-        if (nowOpen !== open) onToggle(nowOpen);
-      }}
-    >
-      <summary>
-        <span className="fb-conv-title">
-          对话 {number}
-          {isLatest && <em className="fb-conv-badge">最近</em>}
+    <p className="fb-ask" title={goal}>
+      <span>{askerLabel(task, room)} · </span>{goal}
+    </p>
+  );
+}
+
+function TaskOutcome({ task, tasks }: Pick<ReplyProps, "task" | "tasks">) {
+  const source = task.reviewOf && getSourceReview(task, tasks) ? tasks.get(task.reviewOf) : task;
+  if (task.status === "completed" && source) {
+    const handoff = reviewHandoff(source);
+    const verdict = source.review && reviewVerdict(source.review);
+    if (handoff && !(task.reviewOf && verdict === "passed" && !source.mergedAt)) {
+      return (
+        <span className="review-badge" data-review={verdict}>
+          {handoff}
         </span>
+      );
+    }
+    if (task.reviewOf) return null;
+  }
+  return <span className={`task-status-pill is-${task.status}`}>{TASK_LABELS[task.status]}</span>;
+}
+
+function replyText(task: TaskRecord, tasks: ReplyProps["tasks"], detail?: TaskDetailResponse) {
+  if (task.reviewOf) {
+    return reviewSummary(task, tasks) || "请查看本轮任务详情核对复查记录。";
+  }
+  const reply = detail?.fullResponse || task.summary;
+  return reply && reply !== task.error ? reply : "";
+}
+
+function LatestReply({
+  task, room, tasks, onOpen,
+}: ReplyProps & { onOpen: (id: string) => void }) {
+  const [detail, setDetail] = useState<TaskDetailResponse>();
+  const [error, setError] = useState("");
+  const [copyLabel, setCopyLabel] = useState("复制");
+  const pending = useRef<Promise<TaskDetailResponse> | null>(null);
+  useEffect(() => {
+    // A review's authoritative verdict lives on the source task, not the raw CLI output.
+    if (task.reviewOf) return;
+    let cancelled = false;
+    pending.current ??= api.getTaskDetail(room.id, task.id);
+    pending.current.then(
+      (value) => { if (!cancelled) setDetail(value); },
+      (err) => { if (!cancelled) setError(err instanceof Error ? err.message : String(err)); },
+    );
+    return () => { cancelled = true; };
+  }, [room.id, task.id, task.reviewOf]);
+
+  const text = replyText(task, tasks, detail);
+  const copyLatest = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyLabel("已复制");
+    } catch {
+      setCopyLabel("复制失败");
+    }
+    setTimeout(() => setCopyLabel("复制"), 1500);
+  };
+
+  return (
+    <>
+      <div className="fb-turn-meta">
         <span className="fb-muted">
-          {conversation.turns.length} 轮 · {formatTime(conversation.startedAt)}
-          {conversation.turns.length > 1
-            ? ` – ${formatTime(conversation.lastTurnAt)}`
-            : ""}
+          最新反馈 · {formatTime(task.completedAt ?? task.createdAt)}
         </span>
-      </summary>
-      <ol className="fb-turns">
-        {conversation.turns.map((turn) => {
-          const expanded = expandedTurns.has(turn.id);
-          const entry = details[turn.id];
-          const active = isActiveTask(turn);
-          return (
-            <li key={turn.id} className={`fb-turn status-${turn.status}`}>
-              <p className="fb-turn-ask" title={turn.prompt}>
-                <span>{askerLabel(turn, room)}：</span>
-                {turn.prompt}
-              </p>
-              <div className="fb-turn-reply">
-                <div className="fb-turn-meta">
-                  <span className={`task-status-pill is-${turn.status}`}>
-                    {TASK_STATUS_TEXT[turn.status]}
-                  </span>
-                  <span className="fb-muted">
-                    {formatTime(turn.completedAt ?? turn.createdAt)}
-                  </span>
-                  <span className="fb-spacer" />
-                  {!active && (
-                    <button
-                      type="button"
-                      className="fb-mini-btn"
-                      aria-expanded={expanded}
-                      onClick={() => onToggleTurn(turn.id)}
-                    >
-                      {expanded ? "收起" : "展开全文与过程"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="fb-mini-btn"
-                    onClick={() => onOpenTaskDetail(turn.id)}
-                  >
-                    {active ? "实时详情" : "详情"}
-                  </button>
-                </div>
-                {turn.error && <p className="fb-error">{turn.error}</p>}
-                {expanded && !active ? (
-                  entry?.detail ? (
-                    <>
-                      <FormattedMarkdown content={entry.detail.fullResponse} />
-                      <ProcessRecord detail={entry.detail} />
-                    </>
-                  ) : entry?.error ? (
-                    <p className="fb-error">读取失败：{entry.error}</p>
-                  ) : (
-                    <p className="fb-muted">正在读取完整回复…</p>
-                  )
-                ) : (
-                  <p className="fb-summary is-clamped">
-                    {active
-                      ? "正在执行，完成后在此显示最终回复"
-                      : turn.summary || "(暂无回复文本)"}
-                  </p>
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-    </details>
+        <TaskOutcome task={task} tasks={tasks} />
+        <span className="fb-spacer" />
+        {text && (
+          <button type="button" className="fb-mini-btn" onClick={copyLatest}>
+            {copyLabel}
+          </button>
+        )}
+        {task.reviewOf && (
+          <button type="button" className="fb-mini-btn" onClick={() => onOpen(task.reviewOf!)}>
+            原任务
+          </button>
+        )}
+        <button type="button" className="fb-mini-btn" onClick={() => onOpen(task.id)}>
+          详情
+        </button>
+      </div>
+      <TaskSubject task={task} room={room} tasks={tasks} />
+      {task.review?.issues[0] && (
+        <p className="fb-summary is-clamped">复查意见 · {task.review.issues[0]}</p>
+      )}
+      {task.error && <p className="fb-error" role="alert">{task.error}</p>}
+      {error && <p className="fb-error" role="alert">读取完整回复失败：{error}</p>}
+      {text ? (
+        <div className="fb-reply">
+          <ReplyMarkdown content={text} />
+        </div>
+      ) : !task.error && !error && (
+        <span className="fb-muted">{detail ? "没有回复文本" : "正在读取完整回复…"}</span>
+      )}
+      {detail && <ProcessRecord detail={detail} />}
+    </>
   );
 }
 
 /** Intermediate assistant messages and tool steps, folded away from the final reply. */
-function ProcessRecord({ detail }: { detail: TaskDetailResponse }) {
+const ProcessRecord = memo(function ProcessRecord({ detail }: { detail: TaskDetailResponse }) {
+  const [open, setOpen] = useState(false);
   const messages = intermediateMessages(detail.messages, detail.fullResponse);
   if (messages.length === 0 && detail.steps.length === 0) {
-    return <p className="fb-muted fb-process-empty">无中间过程记录</p>;
+    return null;
   }
   return (
-    <details className="fb-process">
+    <details className="fb-process" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>
         过程记录 · {messages.length} 条中间消息 · {detail.steps.length} 个步骤
       </summary>
-      {messages.length > 0 && (
+      {open && messages.length > 0 && (
         <ol className="fb-process-messages">
           {messages.map((message, idx) => (
             <li key={idx}>
@@ -500,7 +427,7 @@ function ProcessRecord({ detail }: { detail: TaskDetailResponse }) {
           ))}
         </ol>
       )}
-      {detail.steps.length > 0 && (
+      {open && detail.steps.length > 0 && (
         <ul className="fb-process-steps">
           {detail.steps.map((step) => (
             <li key={step.id}>
@@ -514,4 +441,4 @@ function ProcessRecord({ detail }: { detail: TaskDetailResponse }) {
       )}
     </details>
   );
-}
+});

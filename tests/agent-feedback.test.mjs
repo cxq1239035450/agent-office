@@ -60,22 +60,48 @@ test('latest feedback skips in-flight tasks and process messages drop the final 
   assert.deepEqual(model.mergeTasks([task('a', '1', { status: 'running' })], [task('a', '1'), task('b', '2')]).map((t) => [t.id, t.status]), [['a', 'running'], ['b', 'completed']]);
 });
 
-test('feedback panel puts the latest reply first and folds older conversations', () => {
+test('the active task wins over newer queued turns and the latest reply is picked by finish time', () => {
+  const tasks = [
+    task('later', '6', { status: 'queued' }),
+    task('next', '5', { status: 'queued' }),
+    task('doing', '4', { status: 'waiting_approval' }),
+    task('cancel', '3', { status: 'cancelled', completedAt: '3' }),
+    task('last', '1', { completedAt: '4' }),
+  ];
+  const current = model.pickLatestFeedback(tasks);
+  assert.equal(current.latest.id, 'doing');
+  assert.equal(current.lastFinished.id, 'last');
+  assert.deepEqual(current.queued.map((t) => t.id), ['next', 'later']);
+  assert.deepEqual(current.history.map((t) => t.id), ['cancel']);
+  const queueOnly = model.pickLatestFeedback(tasks.slice(0, 2));
+  assert.equal(queueOnly.latest.id, 'next');
+  assert.deepEqual(queueOnly.queued.map((t) => t.id), ['later']);
+  assert.deepEqual(model.mergeTasks([], tasks).map((t) => t.id), ['cancel', 'last'], 'stale active history is ignored');
+});
+
+function feedback(tasks, state = { status: 'thinking' }) {
   const room = {
     id: 'room', leadAgentId: 'lead', agents: [
       { id: 'lead', name: '主管', title: '主管', roleType: 'lead', provider: 'codex', avatar: {} },
       { id: 'dev', name: '小开', title: '开发', roleType: 'worker', provider: 'codex', avatar: {} },
     ],
   };
+  return renderToStaticMarkup(createElement(AgentFeedbackPanel, {
+    room, tasks, agentStates: { 'room:dev': { roomId: 'room', agentId: 'dev', ...state } },
+    selectedAgentId: 'dev', onSelectAgent() {}, onOpenTaskDetail() {},
+  }));
+}
+
+test('feedback panel puts the latest reply first, shows it only once and folds older conversations', () => {
   const tasks = [
     task('new', '2026-12-01T10:03:00Z', { sessionId: 'S2', summary: '已修复登录页', completedAt: '2026-12-01T10:04:00Z' }),
     task('old2', '2026-12-01T10:01:00Z', { sessionId: 'S1', summary: '第二轮回复' }),
     task('old1', '2026-12-01T10:00:00Z', { sessionId: 'S1', summary: '第一轮回复' }),
+    task('prior', '2026-11-30T10:00:00Z', { sessionId: 'S0', summary: '上周的回复' }),
     task('other', '2026-12-01T10:05:00Z', { agentId: 'lead', agentName: '主管', summary: '主管的回复' }),
+    task('elsewhere', '2026-12-01T10:05:00Z', { roomId: 'another-room', summary: '另一个房间' }),
   ];
-  const html = renderToStaticMarkup(createElement(AgentFeedbackPanel, {
-    room, tasks, agentStates: { 'room:dev': { status: 'thinking' } }, selectedAgentId: 'dev', onSelectAgent() {}, onOpenTaskDetail() {},
-  }));
+  const html = feedback(tasks);
   assert.match(html, /aria-pressed="true"[^>]*title="小开 · 处理中"/);
   assert.match(html, /小开 的最新反馈/);
   const latest = html.slice(0, html.indexOf('历史对话'));
@@ -83,10 +109,51 @@ test('feedback panel puts the latest reply first and folds older conversations',
   assert.match(latest, /已修复登录页/);
   assert.doesNotMatch(latest, /第一轮回复|主管的回复/);
   assert.match(html, /2 段 · 3 轮/);
-  assert.match(html, /<details class="fb-conversation" open=""><summary><span class="fb-conv-title">对话 2<em class="fb-conv-badge">最近<\/em>/);
-  assert.match(html, /<details class="fb-conversation"><summary><span class="fb-conv-title">对话 1<\/span><span class="fb-muted">2 轮/);
+  assert.match(html, /<details class="fb-conversation" open=""><summary><span class="fb-conv-title">对话 2<\/span><span class="fb-muted">2 轮/);
+  assert.match(html, /<details class="fb-conversation"><summary><span class="fb-conv-title">对话 1<\/span><span class="fb-muted">1 轮/);
   assert.ok(html.indexOf('第一轮回复') < html.indexOf('第二轮回复'), 'turns read top-down in chat order');
-  assert.doesNotMatch(html, /主管的回复/);
+  assert.equal(html.match(/已修复登录页/g)?.length, 1);
+  assert.doesNotMatch(html, /主管的回复|另一个房间/);
+});
+
+test('feedback shows only the current live step and separates the FIFO queue', () => {
+  const tasks = [
+    task('pending', '3', { status: 'queued', prompt: '修正导出' }),
+    task('running', '1', { status: 'running', prompt: '检查登录' }),
+    task('previous', '0', { summary: '上次完成的任务' }),
+  ];
+  const html = feedback(tasks, { taskId: 'running', status: 'reading', bubbleText: '读取组件' });
+  assert.match(html, /检查登录.*读取组件.*后续排队 · 1 项.*修正导出.*上次完成的任务/s);
+  assert.doesNotMatch(feedback(tasks, { taskId: 'previous', status: 'writing', bubbleText: '旧消息' }), /旧消息/);
+  assert.doesNotMatch(feedback(tasks, { taskId: 'running', agentId: 'other', status: 'writing', bubbleText: '别人的消息' }), /别人的消息/);
+});
+
+test('feedback uses version-matched review issues and goals, never internal prompts or raw verdicts', () => {
+  const original = task('original', '1', {
+    agentId: 'author', agentName: '小林', prompt: '校验邮箱格式',
+    review: { status: 'reworking', reviewTaskId: 'check', issues: ['未处理空值'] },
+  });
+  const check = task('check', '2', {
+    routeMode: 'delegated', reviewOf: 'original',
+    prompt: '独立复查当前工作树', summary: '<office-review>{"verdict":"changes_requested"}</office-review>',
+  });
+  const html = feedback([original, check]);
+  assert.match(html, /校验邮箱格式/);
+  assert.match(html, /需要返工 · 未处理空值/);
+  assert.match(html, /已退回小林修复/);
+  assert.doesNotMatch(html, /独立复查当前工作树|office-review|changes_requested|主管派发/);
+  const reviewing = feedback([original, { ...check, status: 'running' }], {
+    taskId: 'check', status: 'thinking', bubbleText: '<office-review>{"verdict":"passed"}',
+  });
+  assert.match(reviewing, /整理复查结论/);
+  assert.doesNotMatch(reviewing, /office-review|verdict/);
+  const newer = { ...original, review: { ...original.review, reviewTaskId: 'different' } };
+  assert.doesNotMatch(feedback([newer, check]), /未处理空值|已退回小林修复|office-review/);
+  const rework = task('new', '3', {
+    status: 'running', reworkOf: original.id, routeMode: 'delegated', prompt: '在当前隔离工作树按原始需求修复',
+  });
+  assert.match(feedback([original, rework]), /返工修复 · 校验邮箱格式/);
+  assert.doesNotMatch(feedback([rework]), /当前隔离工作树/);
 });
 
 async function storeFixture(t) {

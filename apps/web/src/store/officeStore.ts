@@ -96,15 +96,15 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
           Boolean(prev) &&
           prev.status !== 'idle' &&
           prev.status !== 'error' &&
-          (!nextState.taskId || !prev.taskId || prev.taskId === nextState.taskId);
+          prev.taskId === nextState.taskId &&
+          prev.status !== 'waiting_approval' &&
+          prev.status !== 'delegating' &&
+          nextState.status === 'thinking';
 
         if (nextIsActive && prevSameActiveTask && prev) {
           mergedAgentStates[key] = {
             ...nextState,
-            status:
-              nextState.status === 'waiting_approval'
-                ? 'waiting_approval'
-                : prev.status,
+            status: prev.status,
             bubbleText: nextState.bubbleText ?? prev.bubbleText,
           };
         } else {

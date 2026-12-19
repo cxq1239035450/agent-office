@@ -1,4 +1,5 @@
 import type { TaskRecord, TaskReview } from "@agent-office/shared";
+import { reviewHandoff, reviewVerdict } from "./taskPresentation";
 import "../styles/taskReview.css";
 
 type ReviewTask = Pick<TaskRecord, "status" | "worktreePath" | "mergedAt" | "reviewOf" | "review">;
@@ -17,14 +18,7 @@ const reviewLabels: Record<ReviewStatus, string> = {
 
 const checkLabels = { passed: "通过", failed: "失败", skipped: "跳过" };
 
-export function reviewVerdict(review: TaskReview): ReviewStatus {
-  // The server verifies task ownership, models and live content again when merging.
-  if (review.status === "passed" && (!review.fingerprint || !review.reviewTaskId ||
-      !review.evidence.length || review.issues.length || review.checks.some((check) => check.status === "failed"))) {
-    return "blocked";
-  }
-  return review.status;
-}
+export { reviewVerdict };
 
 export function reviewStatus(task: ReviewTask) {
   if (task.reviewOf) return;
@@ -73,17 +67,22 @@ interface Props {
   busy: boolean;
   onReview: () => void;
   onRework: () => void;
+  onStopVerification?: () => void;
+  requireVerification?: boolean;
   onOpen: (id: string) => void;
+  onConfigure?: (agentId: string | null) => void;
 }
 
-export function TaskReviewPanel({ task, busy, onReview, onRework, onOpen }: Props) {
+export function TaskReviewPanel({ task, busy, onReview, onRework, onOpen, onConfigure, onStopVerification, requireVerification }: Props) {
   const review = task.review;
   const status = reviewStatus(task);
   const sourceId = task.reviewOf ?? task.reworkOf;
   if (!status && !sourceId) return null;
   const canRequest = task.status === "completed" && task.worktreePath && !task.mergedAt;
   const needsRework = status === "changes_requested" && Boolean(review?.fingerprint);
-  const retry = status === "blocked" || status === "stale" || status === "changes_requested";
+  const setup = status === "blocked" ? review?.modelSetup : undefined;
+  const missing = status === "passed" && requireVerification && !review?.projectVerified && canRequest;
+  const retry = missing || (status === "blocked" && setup?.role !== "worker") || status === "stale" || status === "changes_requested";
   return (
     <section className="task-detail-box task-review" aria-label="独立复查">
       <div className="task-review-row">
@@ -96,11 +95,24 @@ export function TaskReviewPanel({ task, busy, onReview, onRework, onOpen }: Prop
       {status && (
         <>
           <div className="task-review-row muted">
-            <span>执行：{task.agentName} · {task.model || "模型未记录"}</span>
-            {review?.reviewerName && <span>复查：{review.reviewerName} · {review.reviewerModel || "模型未记录"}</span>}
+            <span>执行：{task.agentName} · {task.model || "模型未记录"}{task.reasoningEffort && ` · ${task.reasoningEffort}`}</span>
+            {review?.reviewerName && <span>复查：{review.reviewerName} · {review.reviewerModel || "模型未记录"}{review.reviewerReasoningEffort && ` · ${review.reviewerReasoningEffort}`}</span>}
             {review?.fingerprint && <code title={review.fingerprint}>版本 {review.fingerprint.slice(0, 10)}</code>}
           </div>
+          {missing && <p>此版本缺少项目验证，合并前需重新复查。</p>}
+          {status === "reviewing" && review?.projectChecking && (
+            <div className="task-review-row">
+              <strong>正在执行项目检查</strong>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={onStopVerification}>停止验证</button>
+            </div>
+          )}
           {status === "pending" && <p>由另一位员工使用不同模型检查这次改动，通过后才能合并。</p>}
+          {status === "reworking" && <p>{reviewHandoff(task)}，修复后由独立复查员复测。</p>}
+          {review?.decisionBy && (
+            <p><strong>{reviewHandoff(task)}</strong> · {status === "changes_requested"
+              ? "自动返工已停止。请先核对问题，再决定是否退回原执行人。"
+              : "自动处理已停止，请先核对下方原因。"}</p>
+          )}
           {status === "blocked" && review?.status === "passed" && <p>复查依据不完整或仍有未通过项，请重新复查。</p>}
           {status === "stale" && <p>当前改动与已复查的版本不一致，请重新复查。</p>}
           {status === "superseded" && <p>此版本已被替换，请在返工任务中查看最新结论。</p>}
@@ -128,6 +140,11 @@ export function TaskReviewPanel({ task, busy, onReview, onRework, onOpen }: Prop
             </div>
           )}
           <div className="task-review-row">
+            {setup && onConfigure && (
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onConfigure(setup.agentId ?? null)}>
+                {setup.role === "worker" ? "设置执行模型" : setup.agentId ? "设置复查模型" : "添加独立复查员"}
+              </button>
+            )}
             {canRequest && needsRework && (
               <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={onRework}>
                 退回原员工返工

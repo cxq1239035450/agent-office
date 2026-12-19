@@ -55,16 +55,33 @@ export function groupAgentConversations(
   );
 }
 
-/** Newest task overall, plus the newest one that already produced a final reply. */
+/** A new queued turn must not cover a running task or a pending approval. */
 export function pickLatestFeedback(tasks: readonly TaskRecord[]): {
   latest?: TaskRecord;
   lastFinished?: TaskRecord;
+  queued: TaskRecord[];
+  history: TaskRecord[];
 } {
-  const sorted = [...tasks].sort(byCreatedAsc).reverse();
-  return {
-    latest: sorted[0],
-    lastFinished: sorted.find((task) => !isActiveTask(task)),
-  };
+  let executing: TaskRecord | undefined;
+  let lastFinished: TaskRecord | undefined;
+  const queued: TaskRecord[] = [];
+  const history: TaskRecord[] = [];
+  for (const task of tasks) {
+    if (task.status === "queued") queued.push(task);
+    else if (isActiveTask(task)) executing = task;
+    else if (!lastFinished || byFinishedAsc(task, lastFinished) > 0) {
+      if (lastFinished) history.push(lastFinished);
+      lastFinished = task;
+    } else history.push(task);
+  }
+  queued.sort(byCreatedAsc);
+  const latest = executing ?? queued.shift() ?? lastFinished;
+  return { latest, lastFinished, queued, history };
+}
+
+function byFinishedAsc(a: TaskRecord, b: TaskRecord) {
+  return (a.completedAt ?? a.createdAt).localeCompare(b.completedAt ?? b.createdAt) ||
+    byCreatedAsc(a, b);
 }
 
 /**
@@ -85,13 +102,15 @@ export function intermediateMessages(
   return out;
 }
 
-/** Merges two task lists by id, preferring entries from `fresh`. */
+/** The room snapshot contains all active tasks. A cached history must never revive them. */
 export function mergeTasks(
   fresh: readonly TaskRecord[],
   older: readonly TaskRecord[],
 ): TaskRecord[] {
   const merged = new Map<string, TaskRecord>();
-  for (const task of older) merged.set(task.id, task);
+  for (const task of older) {
+    if (!isActiveTask(task)) merged.set(task.id, task);
+  }
   for (const task of fresh) merged.set(task.id, task);
   return [...merged.values()];
 }

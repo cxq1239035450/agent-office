@@ -208,6 +208,7 @@ export function AgentConfigModal({
       title: profile.title.trim(),
       provider: profile.provider,
       model: profile.model.trim(),
+      reasoningEffort: profile.reasoningEffort,
       sprite: profile.sprite,
       instructions: profile.instructions.trim(),
       skills: profile.skills,
@@ -216,7 +217,8 @@ export function AgentConfigModal({
     try {
       await api.updateAgent(room.id, agent.id, saved);
       profileBaseline.current = { agentId: agent.id, draft: saved };
-      setProfile(saved);      await onRefreshRoom();
+      setProfile(saved);
+      await onRefreshRoom();
       setNotice("成员配置已保存并生效");
     } catch (err) {
       setError(errorText(err));
@@ -320,6 +322,7 @@ export function AgentConfigModal({
         title: finalTitle,
         provider: specialist.provider,
         model: specialist.model.trim() || undefined,
+        reasoningEffort: specialist.reasoningEffort || undefined,
         sprite: specialist.sprite,
         instructions:
           specialist.instructions.trim() ||

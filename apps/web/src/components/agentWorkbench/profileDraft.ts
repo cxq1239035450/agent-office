@@ -2,6 +2,7 @@ import {
   CHARACTER_PRESETS,
   type AgentProfile,
   type CliProvider,
+  type ReasoningEffort,
 } from "@agent-office/shared";
 import { resolveSpriteKey } from "../../game/pixelSprites";
 
@@ -11,6 +12,7 @@ export interface ProfileDraft {
   title: string;
   provider: CliProvider;
   model: string;
+  reasoningEffort: ReasoningEffort | "";
   sprite: string;
   instructions: string;
   skills: string[];
@@ -24,6 +26,7 @@ export interface SpecialistDraft {
   title: string;
   provider: CliProvider;
   model: string;
+  reasoningEffort: ReasoningEffort | "";
   instructions: string;
 }
 
@@ -33,6 +36,7 @@ export function profileDraftFromAgent(agent?: AgentProfile): ProfileDraft {
     title: agent?.title ?? "",
     provider: agent?.provider ?? "codex",
     model: agent?.model ?? "",
+    reasoningEffort: agent?.reasoningEffort ?? "",
     sprite: resolveSpriteKey(
       agent?.avatar?.sprite,
       agent?.roleType ?? "worker",
@@ -54,6 +58,7 @@ export function isProfileDraftDirty(
     draft.title !== agent.title ||
     draft.provider !== agent.provider ||
     draft.model !== (agent.model ?? "") ||
+    draft.reasoningEffort !== (agent.reasoningEffort ?? "") ||
     draft.sprite !==
       resolveSpriteKey(agent.avatar?.sprite, agent.roleType, agent.provider) ||
     draft.instructions !== agent.instructions ||
@@ -70,6 +75,7 @@ export function initialSpecialistDraft(): SpecialistDraft {
     title: preset?.defaultTitle ?? "专业专员",
     provider: "codex",
     model: "",
+    reasoningEffort: "",
     instructions: "",
   };
 }

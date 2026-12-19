@@ -49,6 +49,7 @@ export function useOfficeConnection(revision: number, onReconnect?: () => void) 
     let reconnectAttempt = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let poll: ReturnType<typeof setTimeout> | undefined;
+    let invalidation: ReturnType<typeof setTimeout> | undefined;
     let current: OfficeSnapshot | null = null;
     let currentKey = '';
     const abort = new AbortController();
@@ -177,7 +178,14 @@ export function useOfficeConnection(revision: number, onReconnect?: () => void) 
         try {
           const event = JSON.parse(data);
           if (event.type === 'snapshot-invalidated') {
-            void refresh();
+            // A handoff writes several adjacent task records. Fetch the final
+            // snapshot once per burst without delaying live progress frames.
+            if (!invalidation) {
+              invalidation = setTimeout(() => {
+                invalidation = undefined;
+                void refresh();
+              }, 80);
+            }
             return;
           }
           if (event.roomId && event.agentId && event.status) {
@@ -214,6 +222,7 @@ export function useOfficeConnection(revision: number, onReconnect?: () => void) 
       abort.abort();
       clearTimeout(poll);
       clearTimeout(retry);
+      clearTimeout(invalidation);
       document.removeEventListener('visibilitychange', onVisibility);
       socket?.close();
       refreshRef.current = () => {};
@@ -222,7 +231,7 @@ export function useOfficeConnection(revision: number, onReconnect?: () => void) 
   }, []);
 
   useEffect(() => {
-    refreshRef.current();
+    if (revision > 0) refreshRef.current();
   }, [revision]);
 
   return {

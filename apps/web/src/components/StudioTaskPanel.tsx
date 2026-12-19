@@ -1,9 +1,13 @@
 import { useState, type ReactNode } from "react";
-import type { RoomConfig, TaskRecord, TaskStatus } from "@agent-office/shared";
+import type { RoomConfig, TaskRecord } from "@agent-office/shared";
+import { resolveSpriteKey } from "../game/pixelSprites";
+import { Character } from "./Character";
 import { Icon } from "./Icon";
 import { useRoomEvents } from "../store/officeStore";
+import { isActiveTask } from "./agentFeedbackModel";
+import { roleOverview, taskResult, TASK_LABELS } from "./roleOverview";
+import { getSourceReview, reviewHandoff, reviewVerdict, taskGoal } from "./taskPresentation";
 import { mergeBlockReason, ReviewBadge, reviewStatus } from "./TaskReviewPanel";
-import { STATUS_LABELS } from "../game/buildingModel";
 import "../styles/studioTaskPanel.css";
 
 interface Props {
@@ -22,36 +26,12 @@ interface Props {
   children?: ReactNode;
 }
 
-type TaskRow = Pick<
-  TaskRecord,
-  | "id"
-  | "agentId"
-  | "agentName"
-  | "prompt"
-  | "status"
-  | "summary"
-  | "error"
-  | "worktreePath"
-  | "worktreeBranch"
-  | "mergedAt"
-  | "review"
-  | "reviewOf"
-  | "reworkOf"
-> & { artifactHint?: string; routeMode?: TaskRecord["routeMode"] };
-
-const TASK_LABELS: Record<TaskStatus, string> = {
-  queued: "待执行",
-  running: "执行中",
-  waiting_approval: "待审批",
-  completed: "执行完成",
-  failed: "失败",
-  stalled: "已暂停",
-  cancelled: "已取消",
-};
-
-const ACTIVE_STATUSES: TaskStatus[] = ["queued", "running", "waiting_approval"];
+type TaskRow = TaskRecord & { artifactHint?: string };
 
 const REVIEW_FILTERS = { pending: "待复查", processing: "复查或返工中", attention: "需处理", passed: "已通过" };
+const taskTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+});
 
 function reviewGroup(task: TaskRow): keyof typeof REVIEW_FILTERS | undefined {
   const status = reviewStatus(task);
@@ -84,8 +64,13 @@ function sampleTasks(room: RoomConfig): TaskRow[] {
     const owner = workers[index % Math.max(workers.length, 1)] ?? room.agents[0];
     return {
       id: `preview-task-${index}`,
+      roomId: room.id,
       agentId: owner?.id ?? "lead",
       agentName: owner?.name ?? "专员",
+      provider: owner?.provider ?? "codex",
+      routeMode: "delegated",
+      createdAt: room.createdAt,
+      heartbeatAt: room.createdAt,
       prompt: item.prompt,
       artifactHint: item.artifactHint,
       status: item.status,
@@ -93,16 +78,52 @@ function sampleTasks(room: RoomConfig): TaskRow[] {
   });
 }
 
-function eventTime(timestamp: string) {
-  const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return "";
-  const diffMin = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
-  if (diffMin < 1) return "刚刚";
-  if (diffMin < 60) return `${diffMin} 分钟前`;
-  return date.toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function MemberProgress({ rows, onOpen }: {
+  rows: ReturnType<typeof roleOverview>;
+  onOpen?: (id: string) => void;
+}) {
+  const active = rows.filter(({ task }) => task && isActiveTask(task)).length;
+  return (
+    <details className="role-progress" open>
+      <summary>
+        <strong>成员进度</strong>
+        <span>{active ? `${active} 人有任务进行中` : `${rows.length} 名成员`}</span>
+        <Icon name="chevron-right" size={14} />
+      </summary>
+      <ul>
+        {rows.map(({ agent, task, queued, status, goal, detail }) => {
+          const group = task && reviewGroup(task);
+          const attention = task && (group === "attention" || ["waiting_approval", "failed", "stalled"].includes(task.status));
+          const busy = task && (isActiveTask(task) || group === "processing");
+          const label = agent.title && agent.title !== agent.name ? `${agent.name} · ${agent.title}` : agent.name;
+          const content = (
+            <>
+              <Character size={25} id={resolveSpriteKey(agent.avatar?.sprite, agent.roleType, agent.provider)} />
+              <span className="role-progress-text">
+                <span className="role-progress-head">
+                  <strong title={label}>{agent.name}{label !== agent.name && <small> · {agent.title}</small>}</strong>
+                  <span title={status}>{status}</span>
+                  {queued > 0 && <small>另有 {queued} 项排队</small>}
+                </span>
+                {goal && <span className="role-progress-goal" title={goal}>{goal}</span>}
+                {detail && <span className="role-progress-step" title={detail}>{detail}</span>}
+              </span>
+            </>
+          );
+          return (
+            <li key={agent.id} className={attention ? "is-attention" : busy ? "is-busy" : ""}>
+              {task && onOpen ? (
+                <button type="button" onClick={() => onOpen(task.id)} title={`查看${agent.name}的任务详情`}>
+                  {content}
+                  <Icon name="chevron-right" size={13} />
+                </button>
+              ) : <div>{content}</div>}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
 }
 
 export function StudioTaskPanel({
@@ -125,13 +146,11 @@ export function StudioTaskPanel({
 
   const roomTasks: TaskRow[] = preview
     ? sampleTasks(room)
-    : tasks
-        .filter((task) => task.roomId === room.id)
-        .slice()
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    : tasks.filter((task) => task.roomId === room.id);
 
   const counts = { pending: 0, processing: 0, attention: 0, passed: 0 };
   const tasksById = new Map(roomTasks.map((task) => [task.id, task]));
+  const members = roleOverview(room, tasksById, preview ? [] : events);
   for (const task of roomTasks) {
     const group = reviewGroup(task);
     if (group) counts[group]++;
@@ -139,19 +158,23 @@ export function StudioTaskPanel({
   const byReview = filter !== "all" && filter !== "active";
   const filtered = roomTasks.filter((task) => {
     if (filter === "all") return true;
-    if (filter === "active") return ACTIVE_STATUSES.includes(task.status);
+    if (filter === "active") return isActiveTask(task);
     return reviewGroup(task) === filter;
   });
-
-  const roomEvents = events
-    .filter((event) => event.roomId === room.id)
-    .slice()
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
-    .slice(0, 3);
 
   return (
     <section className="studio-task-panel" aria-label="团队任务">
       {children}
+
+      {!preview && error && (
+        <div className="studio-task-error" role="alert">
+          <span>加载失败：{error}</span>
+          <button type="button" onClick={onRetry} disabled={loading}>重试</button>
+        </div>
+      )}
+      {members.length > 0 && (preview || roomTasks.length > 0 || (!loading && !error)) && (
+        <MemberProgress rows={members} onOpen={preview ? undefined : onOpenTaskDetail} />
+      )}
 
       <div className="tl-header">
         <h2>任务时间线</h2>
@@ -203,15 +226,6 @@ export function StudioTaskPanel({
         </div>
       )}
 
-      {!preview && error && (
-        <div className="studio-task-error" role="alert">
-          <span>加载失败：{error}</span>
-          <button type="button" onClick={onRetry} disabled={loading}>
-            重试
-          </button>
-        </div>
-      )}
-
       <div
         className="tl-list"
         role="list"
@@ -223,35 +237,28 @@ export function StudioTaskPanel({
             正在加载任务记录…
           </p>
         ) : filtered.length ? (
-          (byReview ? filtered : filtered.slice(0, 6)).map((task) => {
+          (filter === "all" ? filtered.slice(0, 6) : filtered).map((task) => {
             const group = reviewGroup(task);
-            const isDone = task.status === "completed" && (!group || group === "passed");
+            const originalReview = getSourceReview(task, tasksById);
+            const verdict = originalReview && reviewVerdict(originalReview);
+            const isDone = task.status === "completed" && (!group || group === "passed") &&
+              task.review?.status !== "superseded" && (!task.reviewOf || verdict === "passed");
             const isActive =
               task.status === "running" || task.status === "waiting_approval" || group === "processing";
-            const isFail = task.status === "failed" || group === "attention";
+            const isFail = task.status === "failed" || task.status === "stalled" || group === "attention" ||
+              (verdict && !["passed", "reviewing", "pending"].includes(verdict));
             const mergeReason = mergeBlockReason(task);
-            const issue = group === "attention" ? task.review?.issues[0] : undefined;
             const sourceId = task.reviewOf ?? task.reworkOf;
-            const source = sourceId && tasksById.get(sourceId);
-            const prompt = source && !source.reworkOf ? source.prompt
-              : task.reviewOf ? "核对改动并提供验证依据" : task.reworkOf ? "按复查意见修复" : task.prompt;
-            const summary = task.error || issue || (!task.reviewOf && task.summary);
+            const prompt = taskGoal(task, tasksById);
+            const createdAt = Date.parse(task.createdAt);
+            const handoff = group === "attention" ? reviewHandoff(task) : undefined;
+            const summary = [handoff, taskResult(task, tasksById)].filter(Boolean).join(" · ");
 
             return (
               <article
                 key={task.id}
                 role="listitem"
-                className={`tl-item status-${task.status}${!preview && onOpenTaskDetail ? " is-interactive" : ""}`}
-                onDoubleClick={() => {
-                  if (!preview && onOpenTaskDetail) {
-                    onOpenTaskDetail(task.id);
-                  }
-                }}
-                title={
-                  !preview && onOpenTaskDetail
-                    ? "双击查看完整任务指令与详细报告"
-                    : undefined
-                }
+                className={`tl-item status-${task.status}`}
               >
                 <div className="tl-rail" aria-hidden="true">
                   <span
@@ -263,9 +270,18 @@ export function StudioTaskPanel({
                 </div>
 
                 <div className="tl-body">
-                  <h3 className="tl-title" title={prompt}>
-                    {prompt}
-                  </h3>
+                  <div className="tl-heading">
+                    <h3 title={prompt}>
+                      {!preview && onOpenTaskDetail ? (
+                        <button type="button" className="tl-title" onClick={() => onOpenTaskDetail(task.id)}>
+                          {prompt}
+                        </button>
+                      ) : <span className="tl-title">{prompt}</span>}
+                    </h3>
+                    {!preview && Number.isFinite(createdAt) && (
+                      <time dateTime={task.createdAt}>{taskTime.format(createdAt)}</time>
+                    )}
+                  </div>
 
                   <div className="tl-chips">
                     <button
@@ -281,19 +297,19 @@ export function StudioTaskPanel({
                           : `${task.agentName} · ${TASK_LABELS[task.status]}`}
                       </span>
                     </button>
-                    {task.reviewOf && onOpenTaskDetail && !preview ? (
-                      <button type="button" className="tl-file-chip" onClick={() => onOpenTaskDetail(task.reviewOf!)}>
-                        复查 · 查看原任务
+                    {sourceId && onOpenTaskDetail && !preview ? (
+                      <button type="button" className="tl-file-chip" onClick={() => onOpenTaskDetail(sourceId)}>
+                        {task.reviewOf ? "复查" : "返工"} · 查看原任务
                       </button>
                     ) : sourceId ? (
                       <span className="tl-meta-tag">{task.reviewOf ? "复查任务" : "返工任务"}</span>
-                    ) : task.routeMode === "delegated" && (
+                    ) : !preview && task.routeMode === "delegated" && (
                       <span className="tl-meta-tag">主管拆单</span>
                     )}
                     {!preview && <ReviewBadge task={task} onOpen={onOpenTaskDetail && (() => onOpenTaskDetail(task.id))} />}
                     {!preview &&
                       task.worktreePath &&
-                      task.status !== "running" && (
+                      !task.reviewOf && !isActiveTask(task) && (
                         <>
                           {onInspectDiff && (
                             <button
@@ -341,7 +357,7 @@ export function StudioTaskPanel({
 
                   {summary && (
                     <p
-                      className={`tl-summary${task.error || issue ? " is-error" : ""}`}
+                      className={`tl-summary${isFail ? " is-error" : ""}`}
                       title={summary}
                     >
                       {summary}
@@ -355,55 +371,6 @@ export function StudioTaskPanel({
           <p className="tl-empty" role="status">
             {byReview ? "暂无符合此复查状态的任务" : filter === "active" ? "暂无进行中任务" : "暂无任务记录"}
           </p>
-        )}
-
-        {/* Recent activity items seamlessly appended at the tail of the timeline */}
-        {preview ? (
-          <>
-            <div className="tl-item is-event">
-              <div className="tl-rail" aria-hidden="true">
-                <span className="tl-node is-pending" />
-                <span className="tl-line" />
-              </div>
-              <div className="tl-body">
-                <span className="tl-event-title">等待发布确认</span>
-              </div>
-            </div>
-            <div className="tl-item is-event is-last">
-              <div className="tl-rail" aria-hidden="true">
-                <span className="tl-node is-hollow" />
-              </div>
-              <div className="tl-body">
-                <span className="tl-event-title">已同步工作区预览产物</span>
-                <time className="tl-time">2 分钟前</time>
-              </div>
-            </div>
-          </>
-        ) : (
-          !byReview && roomEvents.map((event, idx) => {
-            const agent = room.agents.find((m) => m.id === event.agentId);
-            const detail = event.bubbleText || STATUS_LABELS[event.status];
-            const isLast = idx === roomEvents.length - 1;
-            return (
-              <div
-                key={event.id}
-                className={`tl-item is-event${isLast ? " is-last" : ""}`}
-              >
-                <div className="tl-rail" aria-hidden="true">
-                  <span className="tl-node is-hollow" />
-                  {!isLast && <span className="tl-line" />}
-                </div>
-                <div className="tl-body">
-                  <span className="tl-event-title">
-                    {agent?.name ?? "成员"} · {detail}
-                  </span>
-                  <time className="tl-time" dateTime={event.timestamp}>
-                    {eventTime(event.timestamp)}
-                  </time>
-                </div>
-              </div>
-            );
-          })
         )}
       </div>
 

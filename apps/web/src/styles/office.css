@@ -312,6 +312,15 @@ p {
   text-overflow: ellipsis;
 }
 
+button.task-prompt-line {
+  text-align: left;
+  border: none;
+  padding: 0;
+  background: transparent;
+  font-size: 12.5px;
+}
+button.task-prompt-line:hover { color: var(--accent); text-decoration: underline; }
+
 .task-summary-snippet {
   padding: 5px 7px;
   border-radius: 6px;

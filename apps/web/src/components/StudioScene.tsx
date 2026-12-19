@@ -10,6 +10,8 @@ import type {
 import { resolveSpriteKey } from "../game/pixelSprites";
 import { STATUS_LABELS } from "../game/buildingModel";
 import { useAgentRuntime, useOfficeStore } from "../store/officeStore";
+import { taskGoal } from "./taskPresentation";
+import { liveStep } from "./roleOverview";
 import {
   isoPt,
   IsoPlant,
@@ -22,6 +24,7 @@ import "../styles/studioScene.css";
 interface Props {
   room: RoomConfig;
   activeTasks?: TaskRecord[];
+  tasks?: TaskRecord[];
   selectedAgentId: string | null;
   preview: boolean;
   onAgent: (id: string) => void;
@@ -96,11 +99,12 @@ function resolveEffectiveStatus(
   }
   const rtBusy =
     runtime && runtime.status !== "idle" && runtime.status !== "error";
-
-  if (rtBusy) {
+  // A seat's runtime frame may still describe an earlier task; only trust it for the active one.
+  const step = activeTask && runtime?.taskId === activeTask.id ? liveStep(activeTask, runtime) : undefined;
+  if (rtBusy && (!activeTask || step)) {
     return {
       status: runtime.status,
-      liveText: runtime.bubbleText?.trim() || STATUS_LABELS[runtime.status],
+      liveText: step || runtime.bubbleText?.trim() || STATUS_LABELS[runtime.status],
       activeTask,
     };
   }
@@ -121,10 +125,7 @@ function resolveEffectiveStatus(
     }
     return {
       status: "thinking",
-      liveText:
-        runtime?.bubbleText?.trim() && runtime.status !== "idle"
-          ? runtime.bubbleText.trim()
-          : "正在执行任务…",
+      liveText: activeTask.reviewOf ? "独立复查中" : activeTask.reworkOf ? "返工修复中" : "正在执行任务…",
       activeTask,
     };
   }
@@ -362,26 +363,26 @@ const StudioFrontPlant = memo(function StudioFrontPlant() {
   return <IsoPlant x={FRONT_PLANT[0]} y={FRONT_PLANT[1]} scale={1.12} />;
 });
 
-const LEAD_ANCHOR = isoPt(ORIGIN, LEAD_COORD[0] + 10, LEAD_COORD[1] - 4, 2);
-
-/** Live animated dispatch flow line from the Lead (#1) to one actively working specialist. */
+/** Live animated handoff line from the previous participant to one actively working specialist. */
 const DispatchLink = memo(function DispatchLink({
   roomId,
   slot,
+  sender,
   agent,
   preview,
   activeTask,
 }: {
   roomId: string;
   slot: SeatSlot;
+  sender?: SeatSlot;
   agent: AgentProfile;
   preview: boolean;
   activeTask?: TaskRecord;
 }) {
   const runtime = useAgentRuntime(roomId, agent.id);
   const eff = resolveEffectiveStatus(agent, false, preview, runtime, activeTask);
-  if (!isWorkingStatus(eff.status)) return null;
-  const [leadX, leadY] = LEAD_ANCHOR;
+  if (!isWorkingStatus(eff.status) || !sender || sender === slot) return null;
+  const [leadX, leadY] = isoPt(ORIGIN, sender.u + 10, sender.v - 4, 2);
   const [tx, ty] = isoPt(ORIGIN, slot.u, slot.v + 8, 2);
   const ctrlX = (leadX + tx) * 0.5;
   const ctrlY = Math.min(leadY, ty) - 18;
@@ -531,6 +532,7 @@ const SeatPill = memo(function SeatPill({
   roomId,
   slot,
   agent,
+  tasks,
   selected,
   preview,
   activeTask,
@@ -540,6 +542,7 @@ const SeatPill = memo(function SeatPill({
   roomId: string;
   slot: SeatSlot;
   agent: AgentProfile;
+  tasks: TaskRecord[];
   selected: boolean;
   preview: boolean;
   activeTask?: TaskRecord;
@@ -564,7 +567,8 @@ const SeatPill = memo(function SeatPill({
       : defaultModel?.trim()) ||
     ENGINE_LABELS[agent.provider];
 
-  const subLineText = isWorking && !preview ? `⚡ ${text}` : shortModel;
+  const goal = eff.activeTask && taskGoal(eff.activeTask, tasks);
+  const subLineText = isWorking && !preview ? text : shortModel;
   const hintTitle = `#${slot.seatNumber} ${agent.name} · ${agent.title}\n引擎: ${ENGINE_LABELS[agent.provider]} · ${engineTargetLabel(agent.provider)}: ${shortModel}\n状态: ${text}${preview ? "" : "\n（单击切换对话 · 双击打开配置与长期记忆）"}`;
 
   return (
@@ -574,7 +578,7 @@ const SeatPill = memo(function SeatPill({
       style={pillPosition(slot)}
       aria-pressed={selected}
       aria-label={`#${slot.seatNumber} ${agent.name}，模型 ${shortModel}，${text}`}
-      title={hintTitle}
+      title={goal ? `${agent.name} · ${goal}\n${text}` : hintTitle}
       onClick={() => onAgent(agent.id)}
       onDoubleClick={() => {
         if (!preview) onConfigureAgent?.(agent.id);
@@ -620,6 +624,7 @@ function buildSlots(room: RoomConfig): SeatSlot[] {
 export const StudioScene = memo(function StudioScene({
   room,
   activeTasks = [],
+  tasks = [],
   selectedAgentId,
   preview,
   onAgent,
@@ -637,6 +642,16 @@ export const StudioScene = memo(function StudioScene({
   const selectedId = selectedAgentId ?? room.leadAgentId;
   const taskFor = (agent: AgentProfile | null) =>
     agent ? activeTasks.find((t) => t.agentId === agent.id) : undefined;
+  // Internal handoffs start at the previous participant. Direct chats have no lead dispatch.
+  const senderFor = (task: TaskRecord | undefined) => {
+    if (!preview && (task?.routeMode !== "delegated" || task.status === "queued")) return undefined;
+    const sourceId = task?.reviewOf ?? task?.reworkOf;
+    const source = sourceId ? tasks.find((t) => t.id === sourceId && t.roomId === room.id) : undefined;
+    const senderId = task?.reviewOf
+      ? source?.agentId
+      : task?.reworkOf ? source?.review?.reviewerId : room.leadAgentId;
+    return slots.find((s) => s.agent && s.agent.id === senderId);
+  };
 
   return (
     <section
@@ -659,6 +674,7 @@ export const StudioScene = memo(function StudioScene({
                 key={`dispatch-link-${slot.agent.id}`}
                 roomId={room.id}
                 slot={slot}
+                sender={senderFor(taskFor(slot.agent))}
                 agent={slot.agent}
                 preview={preview}
                 activeTask={taskFor(slot.agent)}
@@ -705,6 +721,7 @@ export const StudioScene = memo(function StudioScene({
               roomId={room.id}
               slot={slot}
               agent={slot.agent}
+              tasks={tasks}
               selected={selectedId === slot.agent.id}
               preview={preview}
               activeTask={taskFor(slot.agent)}

@@ -10,6 +10,8 @@ import { STATUS_LABELS } from "../game/buildingModel";
 import { useRoomEvents } from "../store/officeStore";
 import { Icon } from "./Icon";
 import { mergeBlockReason, ReviewBadge } from "./TaskReviewPanel";
+import { taskGoal } from "./taskPresentation";
+import { taskResult } from "./roleOverview";
 
 interface Props {
   room: RoomConfig;
@@ -54,6 +56,59 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
 
 const TASK_LIST_LIMIT = 25;
 
+function ProjectEnvironmentSetting({
+  room,
+  onRefreshRoom,
+}: Pick<Props, "room" | "onRefreshRoom">) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [enabled, setEnabled] = useState(room.projectEnvironment === true);
+  useEffect(() => {
+    setEnabled(room.projectEnvironment === true);
+  }, [room.projectEnvironment]);
+
+  async function save(next: boolean) {
+    setSaving(true);
+    setError("");
+    let saved = false;
+    try {
+      const updated = await api.updateRoom(room.id, { projectEnvironment: next });
+      if (updated.projectEnvironment !== next) {
+        throw new Error("服务端未确认开发环境设置，请检查服务版本。");
+      }
+      saved = true;
+      setEnabled(next);
+      await onRefreshRoom();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setError((saved ? "设置已保存，刷新失败。 " : "保存失败。 ") + message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="field-label">
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={saving}
+          aria-describedby="project-environment-help"
+          onChange={(event) => void save(event.target.checked)}
+        />
+        自动准备开发环境并检查代码
+        {saving && <span role="status">保存中…</span>}
+      </label>
+      <span id="project-environment-help" className="muted">
+        仅为可信的 Node.js 项目开启。工作树将按锁文件选择 pnpm、npm 或 Yarn
+        安装依赖，并在复查前运行项目已定义的 lint、typecheck、test 和 build 脚本。
+      </span>
+      {error && <span className="form-error" role="alert">{error}</span>}
+    </div>
+  );
+}
+
 export function FilesLogsTab({
   room,
   tasks: roomTasks,
@@ -77,6 +132,12 @@ export function FilesLogsTab({
   const tasks = roomTasks
     .filter((task) => task.roomId === room.id)
     .slice(0, TASK_LIST_LIMIT);
+  const byId = new Map(roomTasks.map(task => [task.id, task]));
+  const taskRows = tasks.map(task => ({
+    task,
+    label: (task.reviewOf ? "独立复查 · " : task.reworkOf ? "返工 · " : "") + taskGoal(task, byId),
+    result: taskResult(task, byId),
+  }));
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [logSearch, setLogSearch] = useState("");
   const [recalledLog, setRecalledLog] = useState<TaskLogRecallResult | null>(
@@ -164,13 +225,10 @@ export function FilesLogsTab({
 
         <div className="task-list">
           {tasks.length === 0 && <p className="muted">暂无任务</p>}
-          {tasks.map((t) => (
+          {taskRows.map(({ task: t, label, result }) => (
             <div
               key={t.id}
               className={`task-item-card ${selectedTaskId === t.id ? "selected" : ""}`}
-              onDoubleClick={() => onOpenTaskDetail?.(t.id)}
-              title="双击查看完整任务描述与详细报告"
-              style={{ cursor: onOpenTaskDetail ? "pointer" : undefined }}
             >
               <div className="task-item-top">
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -181,9 +239,11 @@ export function FilesLogsTab({
                 </span>
               </div>
 
-              <div className="task-prompt-line" title={t.prompt}>
-                {t.reviewOf ? "独立复查 · 核对改动并提供验证依据" : t.reworkOf ? "返工 · 按复查意见修复" : t.prompt}
-              </div>
+              {onOpenTaskDetail ? (
+                <button type="button" className="task-prompt-line" title={label} onClick={() => onOpenTaskDetail(t.id)}>
+                  {label}
+                </button>
+              ) : <div className="task-prompt-line" title={label}>{label}</div>}
 
               <ReviewBadge task={t} onOpen={onOpenTaskDetail && (() => onOpenTaskDetail(t.id))} />
 
@@ -237,11 +297,11 @@ export function FilesLogsTab({
                 </div>
               )}
 
-              {(t.error || (!t.reviewOf && t.summary)) && (
+              {result && (
                 <div
                   className={`task-summary-snippet ${t.error ? "is-error" : ""}`}
                 >
-                  {t.error ? `异常: ${t.error}` : t.summary}
+                  {result}
                 </div>
               )}
 
@@ -455,6 +515,11 @@ export function FilesLogsTab({
               移除楼层
             </button>
           </div>
+          <ProjectEnvironmentSetting
+            key={room.id}
+            room={room}
+            onRefreshRoom={onRefreshRoom}
+          />
           <label className="field-label">
             在线预览网址（可选）
             <input

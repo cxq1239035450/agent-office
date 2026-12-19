@@ -10,29 +10,31 @@ import { ENGINE_LABELS } from "../engines";
 import { setDraftPrompt, useDraftStore } from "../store/draftStore";
 import { useAgentRuntime } from "../store/officeStore";
 import { Icon } from "./Icon";
+import { taskGoal } from "./taskPresentation";
+import { liveStep, TASK_LABELS } from "./roleOverview";
 
 function ActiveWorkerPill({
   roomId,
   task,
+  tasks,
   onOpenTaskDetail,
 }: {
   roomId: string | undefined;
   task: TaskRecord;
+  tasks: TaskRecord[];
   onOpenTaskDetail: (taskId: string) => void;
 }) {
   const rt = useAgentRuntime(roomId, task.agentId);
   const stepHint =
-    rt && rt.status !== "idle" && rt.bubbleText
-      ? rt.bubbleText
-      : task.status === "queued"
-        ? "排队中…"
-        : "执行中…";
+    (rt?.taskId === task.id && liveStep(task, rt)) ||
+    (task.status === "running" && (task.reviewOf ? "独立复查" : task.reworkOf ? "返工修复" : "")) ||
+    TASK_LABELS[task.status];
   return (
     <button
       type="button"
       className="dock-worker-live-pill"
       onClick={() => onOpenTaskDetail(task.id)}
-      title={`点击查看 ${task.agentName} 的实时任务详情与日志\n指令：${task.prompt}`}
+      title={`${task.agentName} · ${taskGoal(task, tasks)}\n${stepHint}`}
     >
       <i className="dock-worker-live-dot" aria-hidden="true" />
       <span>
@@ -52,6 +54,7 @@ interface FloatingCommandDockProps {
   /** A dispatch request for the current target is in flight. */
   dispatching: boolean;
   activeWorkerTasks: TaskRecord[];
+  tasks: TaskRecord[];
   connection: string;
   health: HealthResponse | null;
   healthFailed: boolean;
@@ -83,6 +86,7 @@ export function FloatingCommandDock({
   isPassThrough,
   dispatching,
   activeWorkerTasks,
+  tasks,
   connection,
   health,
   healthFailed,
@@ -149,9 +153,6 @@ export function FloatingCommandDock({
             {[
               output,
               dockRuntime?.bubbleText,
-              activeWorkerTasks.length > 0
-                ? `⚡ 后台并行执行中 (${activeWorkerTasks.length} 位专员)：${activeWorkerTasks.map((t) => t.agentName).join("、")}（点击下方绿色胶囊可查看实时日志）`
-                : "",
             ]
               .filter(Boolean)
               .join("\n\n") || "正在思考并执行任务…"}
@@ -166,6 +167,7 @@ export function FloatingCommandDock({
               key={wt.id}
               roomId={selectedRoom?.id}
               task={wt}
+              tasks={tasks}
               onOpenTaskDetail={onOpenTaskDetail}
             />
           ))}

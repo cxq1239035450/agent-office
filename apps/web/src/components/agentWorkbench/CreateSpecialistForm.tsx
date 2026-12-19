@@ -1,6 +1,7 @@
 import type { FormEvent } from "react";
 import { CHARACTER_PRESETS, type CliProvider } from "@agent-office/shared";
 import { ModelSelector } from "../ModelSelector";
+import { ReasoningSelector } from "../ReasoningSelector";
 import { ENGINE_IDS, ENGINE_LABELS, engineTargetLabel } from "../../engines";
 import type { SpecialistDraft } from "./profileDraft";
 import { SpritePicker } from "./SpritePicker";
@@ -72,7 +73,7 @@ export function CreateSpecialistForm({ draft, onChange, onSubmit }: Props) {
               className="field-input"
               value={draft.provider}
               onChange={(e) =>
-                onChange({ provider: e.target.value as CliProvider, model: "" })
+                onChange({ provider: e.target.value as CliProvider, model: "", reasoningEffort: "" })
               }
             >
               {ENGINE_IDS.map((id) => (
@@ -88,11 +89,17 @@ export function CreateSpecialistForm({ draft, onChange, onSubmit }: Props) {
               key={`new:${draft.provider}`}
               provider={draft.provider}
               value={draft.model}
-              onChange={(model) => onChange({ model })}
+              onChange={(model) => onChange({ model, reasoningEffort: "" })}
               ariaLabel={`新专员${engineTargetLabel(draft.provider)}`}
             />
           </label>
         </div>
+        <ReasoningSelector
+          provider={draft.provider}
+          model={draft.model}
+          value={draft.reasoningEffort}
+          onChange={onChange}
+        />
 
         <label className="field-label">
           岗位职责说明（可选，留空自动生成）

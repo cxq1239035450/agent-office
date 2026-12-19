@@ -13,6 +13,7 @@ import { FormattedMarkdown } from "./FormattedMarkdown";
 import { intermediateMessages } from "./agentFeedbackModel";
 import { Icon } from "./Icon";
 import { mergeBlockReason, reviewReport, TaskReviewPanel } from "./TaskReviewPanel";
+import { getSourceReview, isLeadCallback, reviewHandoff, taskGoal } from "./taskPresentation";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import "../styles/memoryModal.css";
 
@@ -21,7 +22,8 @@ interface Props {
   taskId: string;
   /** Bumped by the parent after task-changing actions or a reconnect. */
   refreshKey?: number;
-  currentTask?: TaskRecord;
+  tasks: TaskRecord[];
+  onConfigure: (agentId: string | null) => void;
   onOpen: (id: string) => void;
   onTasksChanged: () => void;
   onClose: () => void;
@@ -59,7 +61,8 @@ export function TaskDetailModal({
   room,
   taskId,
   refreshKey = 0,
-  currentTask,
+  tasks,
+  onConfigure,
   onTasksChanged,
   onClose,
   onInspectDiff,
@@ -67,6 +70,7 @@ export function TaskDetailModal({
   onRollbackMerge,
   onOpen,
 }: Props) {
+  const currentTask = tasks.find(task => task.id === taskId);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<DetailTab>("report");
   const [detail, setDetail] = useState<TaskDetailResponse | null>(null);
@@ -163,13 +167,17 @@ export function TaskDetailModal({
     return () => window.clearInterval(timer);
   }, [fetchDetail, taskActive, submitting]);
 
-  const submitReview = async (kind: "review" | "rework") => {
+  const submitReview = async (kind: "review" | "rework" | "stopVerification") => {
     if (submitting) return;
     setSubmitting(true);
     setError("");
     try {
-      const submit = kind === "review" ? api.reviewTask : api.reworkTask;
-      await submit(room.id, taskId);
+      if (kind === "stopVerification") {
+        if (detail) await api.stopAgent(room.id, detail.task.agentId, taskId);
+      } else {
+        const submit = kind === "review" ? api.reviewTask : api.reworkTask;
+        await submit(room.id, taskId);
+      }
       await fetchDetail();
     } catch (err) {
       await fetchDetail();
@@ -201,6 +209,9 @@ export function TaskDetailModal({
   }, [tab]);
 
   const task = detail?.task;
+  const internal = task && (task.reviewOf || task.reworkOf || isLeadCallback(task));
+  const sourceReview = task && getSourceReview(task, tasks);
+  const source = sourceReview && tasks.find(t => t.id === task?.reviewOf);
   const mergeReason = mergeBlockReason(task);
   const processMessages = detail
     ? intermediateMessages(detail.messages, detail.fullResponse)
@@ -231,10 +242,14 @@ export function TaskDetailModal({
       "# 执行结果\n" + detail.fullResponse,
       detail.task.review && reviewReport(detail.task.review),
     ].filter(Boolean).join("\n\n");
-    await navigator.clipboard.writeText(text).catch(() => {});
-    setCopied(true);
-    window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setError("复制失败，请检查剪贴板权限。");
+    }
   };
 
   return (
@@ -264,12 +279,18 @@ export function TaskDetailModal({
                 )}
                 {task?.routeMode && (
                   <span className="tl-meta-tag">
-                    {ROUTE_TEXT[task.routeMode] ?? task.routeMode}
+                    {task.reviewOf ? "独立复查" : task.reworkOf ? "退回修复" : isLeadCallback(task)
+                      ? "汇总回执" : ROUTE_TEXT[task.routeMode] ?? task.routeMode}
                   </span>
                 )}
               </div>
               {task && (
                 <div className="memory-folder-line">
+                  {(task.model || task.reasoningEffort) && (
+                    <span className="muted">
+                      {task.model || "默认模型"}{task.reasoningEffort && ` · 思考程度 ${task.reasoningEffort}`}
+                    </span>
+                  )}
                   <span className="muted">
                     创建于 {new Date(task.createdAt).toLocaleString("zh-CN")}
                   </span>
@@ -355,13 +376,22 @@ export function TaskDetailModal({
               <TaskReviewPanel
                 task={detail.task}
                 busy={loading || submitting}
+                requireVerification={room.projectEnvironment}
+                onStopVerification={() => void submitReview("stopVerification")}
                 onReview={() => void submitReview("review")}
                 onRework={() => void submitReview("rework")}
                 onOpen={onOpen}
+                onConfigure={onConfigure}
               />
               <section className="task-detail-box is-prompt">
-                <div className="task-detail-box-label">任务完整描述 (Prompt)</div>
-                <pre className="task-prompt-full">{detail.task.prompt}</pre>
+                <div className="task-detail-box-label">任务目标</div>
+                <pre className="task-prompt-full">{taskGoal(detail.task, tasks)}</pre>
+                {internal && (
+                  <details className="task-detail-original">
+                    <summary>查看完整调度指令</summary>
+                    <pre className="task-prompt-full">{detail.task.prompt}</pre>
+                  </details>
+                )}
                 {detail.task.mandate && (
                   <div className="task-mandate-bar">
                     <strong>授权边界 (Mandate)：</strong>
@@ -381,7 +411,26 @@ export function TaskDetailModal({
                 <div className="task-detail-box-label">
                   执行结论与详细报告
                 </div>
-                <FormattedMarkdown content={detail.fullResponse} />
+                {detail.task.reviewOf ? (
+                  <>
+                    {source && sourceReview && (
+                      <div className="task-review">
+                        <strong>{reviewHandoff(source)}</strong>
+                        {sourceReview.issues.length > 0 && <ul className="task-review-issues">
+                          {sourceReview.issues.map((issue, index) => <li key={index}>{issue}</li>)}
+                        </ul>}
+                        {sourceReview.evidence.length > 0 && <div>验证依据<ul>
+                          {sourceReview.evidence.map((line, index) => <li key={index}>{line}</li>)}
+                        </ul></div>}
+                      </div>
+                    )}
+                    {!sourceReview && <p>请在原任务中核对最新复查结论。</p>}
+                    {detail.fullResponse && <details className="task-detail-original">
+                      <summary>查看复查原文</summary>
+                      <pre className="task-prompt-full">{detail.fullResponse}</pre>
+                    </details>}
+                  </>
+                ) : <FormattedMarkdown content={detail.fullResponse} />}
               </section>
             </div>
           ) : tab === "messages" && detail ? (

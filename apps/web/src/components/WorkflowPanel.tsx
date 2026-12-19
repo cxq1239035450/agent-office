@@ -89,6 +89,9 @@ export function WorkflowRunCard({ run, onResume, onOpenTask }: RunCardProps) {
       {run.review?.reviewerName && (
         <p className="workflow-target">复查人 · {run.review.reviewerName} {run.review.reviewerModel}</p>
       )}
+      {run.review?.decisionBy && (
+        <p className="workflow-target">{run.review.decisionBy === "lead" ? "待主管处理" : "待你处理"} · 自动处理已停止</p>
+      )}
       {run.review?.issues[0] && run.review.issues[0] !== run.error && (
         <p className="workflow-error">{run.review.issues[0]}</p>
       )}

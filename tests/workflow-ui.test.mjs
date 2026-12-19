@@ -23,6 +23,7 @@ const { StudioTaskPanel } = await server.ssrLoadModule('/src/components/StudioTa
 const { CodePreviewModal } = await server.ssrLoadModule('/src/components/CodePreviewModal.tsx');
 const { FilesLogsTab } = await server.ssrLoadModule('/src/components/FilesLogsTab.tsx');
 const { ModelSelector } = await server.ssrLoadModule('/src/components/ModelSelector.tsx');
+const { ReasoningSelector } = await server.ssrLoadModule('/src/components/ReasoningSelector.tsx');
 const { CreateRoomDialog } = await server.ssrLoadModule('/src/components/CreateRoomDialog.tsx');
 const { api, setClientSessionToken } = await server.ssrLoadModule('/src/api/client.ts');
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
@@ -95,6 +96,21 @@ test('review report separates checks from verdict and offers only applicable nex
   assert.doesNotMatch(card, /批准并继续/);
 });
 
+test('blocked tasks point to the missing model and only retry when the recorded model is usable', () => {
+  const report = role => render(TaskReviewPanel, {
+    task: { ...branch, review: { ...review, status: 'blocked', decisionBy:'user', modelSetup: {role, agentId:'x'} } },
+    busy:false, onReview() {}, onRework() {}, onOpen() {}, onConfigure() {},
+  });
+  assert.match(report('worker'),/设置执行模型/);
+  assert.doesNotMatch(report('worker'),/重新复查|退回原员工返工/);
+  assert.match(report('reviewer'),/待你处理.*设置复查模型.*重新复查/s);
+  const html = render(WorkflowRunCard, {
+    run:{ ...run, status:'changes_requested', review:{ ...review, decisionBy:'lead' }, taskId:branch.id },
+    onResume() {}, onOpenTask() {},
+  });
+  assert.match(html,/待主管处理/);
+});
+
 test('timeline, files and diff gate merging by the exact task and current review', () => {
   const diff = { taskId: branch.id, files: [{ path: 'de.json', status: 'M' }], diffText: '+translation' };
   const preview = (task) => render(CodePreviewModal, { mode: 'diff', title: 'Diff', task, diff, onMerge() {}, onClose() {} });
@@ -139,6 +155,18 @@ test('only suspended runs expose decisions, terminal records retain details and 
   assert.match(card({ status: 'completed', summary: '已通过检查' }), /已通过检查/);
 });
 
+test('effort selector retains a saved selection and restricts unknown models to the CLI vocabulary', () => {
+  const html = provider => render(ReasoningSelector, { provider, value: 'high', model: 'custom', onChange() {} });
+  for (const provider of ['codex', 'antigravity', 'factory']) {
+    assert.match(html(provider), /思考程度/);
+    assert.match(html(provider), /跟随 CLI 默认/);
+    assert.match(html(provider), /value="high" selected/);
+  }
+  assert.match(html('codex'), /value="ultra"/);
+  assert.doesNotMatch(html('antigravity'), /value="ultra"|value="off"/);
+  assert.match(html('factory'), /value="off"/);
+});
+
 test('Factory selection accepts custom model IDs and follows the CLI default', () => {
   const html = render(ModelSelector, { provider: 'factory', value: 'custom:reviewer-model-0', onChange() {} });
   assert.match(html, /跟随 CLI 默认/);
@@ -150,6 +178,7 @@ test('Factory selection accepts custom model IDs and follows the CLI default', (
 test('new workspace offers Factory CLI instead of the removed Mastra Agent engine', () => {
   const html = render(CreateRoomDialog, { open: true, onClose() {}, onCreated() {} });
   assert.match(html, /value="factory">Factory CLI/);
+  assert.match(html, /主管思考程度/);
   assert.match(html, /value="codex"/);
   assert.match(html, /value="antigravity"/);
   assert.doesNotMatch(html, /value="mastra"|Mastra Agent/);

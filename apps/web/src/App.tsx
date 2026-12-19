@@ -16,6 +16,7 @@ import { StudioHeader, type OfficeView } from "./components/StudioHeader";
 import { StudioWelcome } from "./components/StudioWelcome";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import { StudioScene } from "./components/StudioScene";
+import { isActiveTask } from "./components/agentFeedbackModel";
 import "./styles/studioHome.css";
 import { Icon } from "./components/Icon";
 import { PREVIEW_ROOMS } from "./game/preview";
@@ -41,9 +42,6 @@ const AbilityCenter = lazy(() =>
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_TASKS: TaskRecord[] = [];
-
-const isActiveTask = (t: TaskRecord) =>
-  t.status === "running" || t.status === "queued" || t.status === "waiting_approval";
 
 /**
  * Shell state only. Live seat status and room events are subscribed to by the components that
@@ -347,10 +345,16 @@ export function App() {
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     [tasks, roomId],
   );
-  const activeRoomTasks = useMemo(
-    () => visibleTasks.filter(isActiveTask),
-    [visibleTasks],
-  );
+  // Scene and dock represent people, not queue entries. Preserve FIFO for a queue without a runner.
+  const activeRoomTasks = useMemo(() => {
+    const current = new Map<string, TaskRecord>();
+    for (const task of visibleTasks) {
+      if (!isActiveTask(task)) continue;
+      const previous = current.get(task.agentId);
+      if (!previous || previous.status === "queued") current.set(task.agentId, task);
+    }
+    return [...current.values()];
+  }, [visibleTasks]);
   const leadAgentId = selectedRoom?.leadAgentId;
   const activeWorkerTasks = useMemo(
     () =>
@@ -436,7 +440,13 @@ export function App() {
             room={selectedRoom}
             taskId={detailTaskId}
             refreshKey={taskRevision}
-            currentTask={visibleTasks.find((task) => task.id === detailTaskId)}
+            tasks={visibleTasks}
+            onConfigure={(id) =>
+              setWorkbenchModal({
+                agentId: selectedRoom.agents.find((agent) => agent.id === id)?.id ?? null,
+                tab: "profile",
+              })
+            }
             onOpen={setDetailTaskId}
             onTasksChanged={refreshTasks}
             onClose={() => setDetailTaskId(null)}
@@ -560,6 +570,7 @@ export function App() {
             <StudioScene
               room={selectedRoom}
               activeTasks={activeRoomTasks}
+              tasks={visibleTasks}
               selectedAgentId={agentId}
               preview={preview}
               onAgent={handleSceneAgent}
@@ -581,6 +592,7 @@ export function App() {
             isPassThrough={isPassThrough}
             dispatching={!!runs[runKey]}
             activeWorkerTasks={activeWorkerTasks}
+            tasks={visibleTasks}
             connection={connection}
             health={health}
             healthFailed={healthFailed}

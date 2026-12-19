@@ -241,6 +241,7 @@ export const api = {
     quickPrompts?: QuickPromptPreset[];
     leadProvider?: CliProvider;
     leadModel?: string;
+    leadReasoningEffort?: AgentProfile['reasoningEffort'];
     theme?: RoomConfig['theme'];
   }) =>
     request<RoomConfig>('/api/rooms', {
@@ -252,6 +253,7 @@ export const api = {
     body: {
       name?: string;
       description?: string;
+      projectEnvironment?: boolean;
       previewUrl?: string;
       quickPrompts?: QuickPromptPreset[];
       theme?: RoomConfig['theme'];
@@ -280,6 +282,7 @@ export const api = {
       title: string;
       provider: CliProvider;
       model?: string;
+      reasoningEffort?: AgentProfile['reasoningEffort'];
       instructions: string;
       sprite?: string;
       skills?: string[];
@@ -304,7 +307,7 @@ export const api = {
         | 'skills'
         | 'mcpServers'
       >
-    > & { sprite?: string },
+    > & { sprite?: string; reasoningEffort?: AgentProfile['reasoningEffort'] | '' },
   ) =>
     request<AgentProfile>(`/api/rooms/${roomId}/agents/${agentId}`, {
       method: 'PATCH',

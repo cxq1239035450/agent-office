@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { CliProvider, RoomConfig } from "@agent-office/shared";
+import type { CliProvider, RoomConfig, ReasoningEffort } from "@agent-office/shared";
 import { api } from "../api/client";
 import { Icon } from "./Icon";
 import { ModelSelector } from "./ModelSelector";
+import { ReasoningSelector } from "./ReasoningSelector";
 import { ENGINE_IDS, ENGINE_LABELS, engineTargetLabel } from "../engines";
 
 interface CreateRoomDialogProps {
@@ -25,6 +26,7 @@ export function CreateRoomDialog({
   const [roomPreviewUrl, setRoomPreviewUrl] = useState("");
   const [provider, setProvider] = useState<CliProvider>("codex");
   const [leadModel, setLeadModel] = useState("");
+  const [leadEffort, setLeadEffort] = useState<ReasoningEffort | "">("");
   const [theme, setTheme] = useState<RoomConfig["theme"]>("modern");
   const [error, setError] = useState("");
 
@@ -44,6 +46,7 @@ export function CreateRoomDialog({
     setFolderPath("");
     setRoomPreviewUrl("");
     setLeadModel("");
+    setLeadEffort("");
     setError("");
   }
 
@@ -59,6 +62,7 @@ export function CreateRoomDialog({
         previewUrl: roomPreviewUrl.trim() || undefined,
         leadProvider: provider,
         leadModel: leadModel.trim() || undefined,
+        leadReasoningEffort: leadEffort || undefined,
         theme,
       });
       resetFields();
@@ -198,6 +202,7 @@ export function CreateRoomDialog({
               onChange={(e) => {
                 setProvider(e.target.value as CliProvider);
                 setLeadModel("");
+                setLeadEffort("");
               }}
             >
               {ENGINE_IDS.map((id) => <option value={id} key={id}>{ENGINE_LABELS[id]}</option>)}
@@ -219,12 +224,23 @@ export function CreateRoomDialog({
         <label>
           主管{engineTargetLabel(provider)}
           <ModelSelector
+            key={provider}
             provider={provider}
             value={leadModel}
-            onChange={setLeadModel}
+            onChange={(model) => { setLeadModel(model); setLeadEffort(""); }}
             ariaLabel={`主管${engineTargetLabel(provider)}`}
           />
         </label>
+        <ReasoningSelector
+          label="主管思考程度"
+          provider={provider}
+          model={leadModel}
+          value={leadEffort}
+          onChange={({ model, reasoningEffort }) => {
+            setLeadModel(model);
+            setLeadEffort(reasoningEffort);
+          }}
+        />
         {error && (
           <p className="form-error" role="alert">
             {error}
