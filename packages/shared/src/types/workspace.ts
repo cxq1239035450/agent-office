@@ -3,13 +3,23 @@ export type CliProvider = 'antigravity' | 'codex' | 'factory';
 
 /** CLI-level allowlists. A specific model can support a smaller selection. */
 export const CLI_EFFORTS = {
-  codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+  codex: [
+    'none',
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+    'ultra',
+    'persistent',
+  ],
   antigravity: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
   factory: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
 } as const satisfies Record<CliProvider, readonly string[]>;
 
 /** Native CLI reasoning level. An absent override leaves the CLI configuration intact. */
-export type ReasoningEffort = typeof CLI_EFFORTS[CliProvider][number];
+export type ReasoningEffort = (typeof CLI_EFFORTS)[CliProvider][number];
 
 /**
  * Agent topological role within a workspace room:

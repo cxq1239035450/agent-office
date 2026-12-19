@@ -366,7 +366,7 @@
   gap: 9px;
   align-items: center;
 }
-.ability-content input[type="checkbox"] {
+.ability-content input[type='checkbox'] {
   accent-color: var(--accent);
   width: 16px;
   height: 16px;

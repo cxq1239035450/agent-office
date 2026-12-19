@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from 'react';
 
-const LEFT_COLLAPSED_KEY = "agent_office_left_collapsed";
-const RIGHT_COLLAPSED_KEY = "agent_office_right_collapsed";
-const COMPACT_LAYOUT_QUERY = "(max-width: 1100px)";
+const LEFT_COLLAPSED_KEY = 'agent_office_left_collapsed';
+const RIGHT_COLLAPSED_KEY = 'agent_office_right_collapsed';
+const COMPACT_LAYOUT_QUERY = '(max-width: 1100px)';
 
 /** localStorage 在隐私模式或受限沙箱中可能抛错，此时退回默认值而不是让壳层渲染失败。 */
 function readPersistedBool(key: string, fallback = false): boolean {
   try {
     const raw = localStorage.getItem(key);
-    return raw === null ? fallback : raw === "1";
+    return raw === null ? fallback : raw === '1';
   } catch {
     return fallback;
   }
@@ -16,7 +16,7 @@ function readPersistedBool(key: string, fallback = false): boolean {
 
 function writePersistedBool(key: string, value: boolean) {
   try {
-    localStorage.setItem(key, value ? "1" : "0");
+    localStorage.setItem(key, value ? '1' : '0');
   } catch {
     /* 持久化失败只影响下次打开的默认折叠状态 */
   }
@@ -41,8 +41,8 @@ export function usePanelCollapse() {
     const collapse = () => {
       if (compact.matches) setRightCollapsed(true);
     };
-    compact.addEventListener("change", collapse);
-    return () => compact.removeEventListener("change", collapse);
+    compact.addEventListener('change', collapse);
+    return () => compact.removeEventListener('change', collapse);
   }, []);
 
   const toggleLeft = useCallback(

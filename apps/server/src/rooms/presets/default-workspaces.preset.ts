@@ -138,7 +138,10 @@ export const DEFAULT_WORKSPACE_BLUEPRINTS: readonly WorkspaceBlueprint[] = [
 ];
 
 /** Materialises a blueprint into a room config rooted at `folderPath`. */
-export function buildBlueprintRoom(bp: WorkspaceBlueprint, folderPath: string): RoomConfig {
+export function buildBlueprintRoom(
+  bp: WorkspaceBlueprint,
+  folderPath: string,
+): RoomConfig {
   return {
     id: `room-${bp.slug}`,
     name: bp.name,

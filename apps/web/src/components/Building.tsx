@@ -206,12 +206,7 @@ export const Building = memo(function Building({
     bottomToTop.findIndex((item) => item.room.id === selectedRoomId),
   );
   const selectedFloorItem = bottomToTop[selectedK];
-  const enterAnchor = isoPt(
-    origin,
-    U,
-    18,
-    selectedK * FLOOR_H + 8,
-  );
+  const enterAnchor = isoPt(origin, U, 18, selectedK * FLOOR_H + 8);
 
   const roofZ = (nFloors - 1) * FLOOR_H + TOP_WALL_H;
 
@@ -242,7 +237,13 @@ export const Building = memo(function Building({
               <stop offset="0%" stopColor="#e0f2fe" stopOpacity="0.54" />
               <stop offset="100%" stopColor="#bae6fd" stopOpacity="0.34" />
             </linearGradient>
-            <filter id="isoSelectGlow" x="-15%" y="-25%" width="130%" height="150%">
+            <filter
+              id="isoSelectGlow"
+              x="-15%"
+              y="-25%"
+              width="130%"
+              height="150%"
+            >
               <feDropShadow
                 dx="0"
                 dy="3"
@@ -451,8 +452,18 @@ export const Building = memo(function Building({
                   points={pts([
                     isoPt(origin, U_SHAFT, V_OFFICE - 27, z0),
                     isoPt(origin, U_SHAFT, V_OFFICE - 7, z0),
-                    isoPt(origin, U_SHAFT, V_OFFICE - 7, z0 + Math.min(54, wallH - 12)),
-                    isoPt(origin, U_SHAFT, V_OFFICE - 27, z0 + Math.min(54, wallH - 12)),
+                    isoPt(
+                      origin,
+                      U_SHAFT,
+                      V_OFFICE - 7,
+                      z0 + Math.min(54, wallH - 12),
+                    ),
+                    isoPt(
+                      origin,
+                      U_SHAFT,
+                      V_OFFICE - 27,
+                      z0 + Math.min(54, wallH - 12),
+                    ),
                   ])}
                   fill={selected ? "#c7d2fe" : "#cbd5e1"}
                   stroke="#475569"
@@ -484,11 +495,24 @@ export const Building = memo(function Building({
                 {/* 5. Potted plants & Seated Isometric Workstations */}
                 {(() => {
                   const rightPlant = isoPt(origin, U - 16, 18, z0);
-                  const leftPlant = isoPt(origin, U_SHAFT + 14, V_OFFICE - 14, z0);
+                  const leftPlant = isoPt(
+                    origin,
+                    U_SHAFT + 14,
+                    V_OFFICE - 14,
+                    z0,
+                  );
                   return (
                     <>
-                      <IsoPlant x={rightPlant[0]} y={rightPlant[1]} scale={0.68} />
-                      <IsoPlant x={leftPlant[0]} y={leftPlant[1]} scale={0.74} />
+                      <IsoPlant
+                        x={rightPlant[0]}
+                        y={rightPlant[1]}
+                        scale={0.68}
+                      />
+                      <IsoPlant
+                        x={leftPlant[0]}
+                        y={leftPlant[1]}
+                        scale={0.74}
+                      />
                     </>
                   );
                 })()}
@@ -554,7 +578,12 @@ export const Building = memo(function Building({
                 <polygon
                   points={pts([
                     isoPt(origin, 0, V_SHAFT, z0 - (k === 0 ? SLAB_T : 0)),
-                    isoPt(origin, U_SHAFT, V_SHAFT, z0 - (k === 0 ? SLAB_T : 0)),
+                    isoPt(
+                      origin,
+                      U_SHAFT,
+                      V_SHAFT,
+                      z0 - (k === 0 ? SLAB_T : 0),
+                    ),
                     isoPt(origin, U_SHAFT, V_SHAFT, z1),
                     isoPt(origin, 0, V_SHAFT, z1),
                   ])}
@@ -565,8 +594,18 @@ export const Building = memo(function Building({
                 />
                 <polygon
                   points={pts([
-                    isoPt(origin, U_SHAFT, V_OFFICE, z0 - (k === 0 ? SLAB_T : 0)),
-                    isoPt(origin, U_SHAFT, V_SHAFT, z0 - (k === 0 ? SLAB_T : 0)),
+                    isoPt(
+                      origin,
+                      U_SHAFT,
+                      V_OFFICE,
+                      z0 - (k === 0 ? SLAB_T : 0),
+                    ),
+                    isoPt(
+                      origin,
+                      U_SHAFT,
+                      V_SHAFT,
+                      z0 - (k === 0 ? SLAB_T : 0),
+                    ),
                     isoPt(origin, U_SHAFT, V_SHAFT, z1),
                     isoPt(origin, U_SHAFT, V_OFFICE, z1),
                   ])}

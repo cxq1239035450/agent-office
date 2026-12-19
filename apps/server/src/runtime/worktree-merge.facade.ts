@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { RoomConfig, TaskRecord, WorktreeMergeResult } from '@agent-office/shared';
+import type {
+  RoomConfig,
+  TaskRecord,
+  WorktreeMergeResult,
+} from '@agent-office/shared';
 import type { OfficeGateway } from '../gateway/office.gateway';
 import type { StateStoreService } from '../store/state-store.service';
 import { isTerminalTaskStatus } from './task-status';
@@ -61,8 +65,15 @@ export class WorktreeMergeFacade {
   async rollback(
     room: RoomConfig,
     task: TaskRecord,
-  ): Promise<{ rolledBack: boolean; restoredFiles: string[]; message: string }> {
-    const res = await this.worktreeService.rollbackWorktreeMerge(room.folderPath, task.id);
+  ): Promise<{
+    rolledBack: boolean;
+    restoredFiles: string[];
+    message: string;
+  }> {
+    const res = await this.worktreeService.rollbackWorktreeMerge(
+      room.folderPath,
+      task.id,
+    );
     if (res.rolledBack) {
       const cleanedSummary = (task.summary ?? '')
         .replace(/\n?\[已合并至主目录:[^\]]*\]/g, '')

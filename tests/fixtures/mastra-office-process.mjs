@@ -7,24 +7,37 @@ import { WorkflowService } from '../../apps/server/dist/workflows/workflow.servi
 const phase = process.argv[2];
 const folder = process.cwd();
 const room = {
-  id: 'office', folderPath: folder, leadAgentId: 'lead',
+  id: 'office',
+  folderPath: folder,
+  leadAgentId: 'lead',
   agents: [{ id: 'worker', roleType: 'worker', name: 'Reviewer' }],
 };
 const service = new WorkflowService(
-  { getRoom: id => { assert.equal(id, room.id); return room; } },
-  { dispatchTask: async (target, agent, request, id) => {
-    assert.equal(target.id, room.id);
-    assert.equal(agent.id, 'worker');
-    assert.equal(request.prompt, 'Review the draft');
-    writeFileSync('dispatched', id, { flag: 'wx' });
-    return { task: { id, status: 'completed', summary: 'Reviewed' } };
-  } },
+  {
+    getRoom: (id) => {
+      assert.equal(id, room.id);
+      return room;
+    },
+  },
+  {
+    dispatchTask: async (target, agent, request, id) => {
+      assert.equal(target.id, room.id);
+      assert.equal(agent.id, 'worker');
+      assert.equal(request.prompt, 'Review the draft');
+      writeFileSync('dispatched', id, { flag: 'wx' });
+      return { task: { id, status: 'completed', summary: 'Reviewed' } };
+    },
+  },
   { dataDir: folder, dbPath: join(folder, 'office.sqlite') },
 );
 try {
   assert.deepEqual(await service.availability(room.id), { available: true });
   if (phase === 'start') {
-    const run = await service.start(room.id, { workerId: 'worker', prompt: 'Review the draft', requireApproval: true });
+    const run = await service.start(room.id, {
+      workerId: 'worker',
+      prompt: 'Review the draft',
+      requireApproval: true,
+    });
     assert.equal(run.status, 'suspended');
     writeFileSync('run-id', run.id);
   } else {

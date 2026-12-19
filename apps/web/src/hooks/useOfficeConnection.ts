@@ -26,7 +26,10 @@ function snapshotKey(snapshot: OfficeSnapshot): string {
 }
 
 /** Owns connection lifecycle and coalesces invalidations into authoritative state snapshots. */
-export function useOfficeConnection(revision: number, onReconnect?: () => void) {
+export function useOfficeConnection(
+  revision: number,
+  onReconnect?: () => void,
+) {
   const [snapshot, setSnapshot] = useState<OfficeSnapshot | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthFailed, setHealthFailed] = useState(false);
@@ -75,7 +78,11 @@ export function useOfficeConnection(revision: number, onReconnect?: () => void) 
         setError(loaded.warning);
         const next = loaded.snapshot;
         if (!next) return;
-        if (!current || current.serverId !== next.serverId || next.revision >= current.revision) {
+        if (
+          !current ||
+          current.serverId !== next.serverId ||
+          next.revision >= current.revision
+        ) {
           const key = snapshotKey(next);
           if (key !== currentKey) {
             current = next;
@@ -140,12 +147,18 @@ export function useOfficeConnection(revision: number, onReconnect?: () => void) 
 
     const scheduleReconnect = () => {
       clearTimeout(retry);
-      const ceiling = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** reconnectAttempt);
+      const ceiling = Math.min(
+        RECONNECT_MAX_MS,
+        RECONNECT_BASE_MS * 2 ** reconnectAttempt,
+      );
       reconnectAttempt += 1;
       // Jitter keeps many tabs from reconnecting in lockstep after a server restart.
-      retry = setTimeout(() => {
-        void connect();
-      }, ceiling / 2 + Math.random() * (ceiling / 2));
+      retry = setTimeout(
+        () => {
+          void connect();
+        },
+        ceiling / 2 + Math.random() * (ceiling / 2),
+      );
     };
     const connect = async () => {
       if (disposed) return;
@@ -190,7 +203,12 @@ export function useOfficeConnection(revision: number, onReconnect?: () => void) 
           }
           if (event.roomId && event.agentId && event.status) {
             const task = current?.tasks.find((t) => t.id === event.taskId);
-            if (!task || !['completed', 'failed', 'cancelled', 'stalled'].includes(task.status)) {
+            if (
+              !task ||
+              !['completed', 'failed', 'cancelled', 'stalled'].includes(
+                task.status,
+              )
+            ) {
               useOfficeStore.getState().pushEvent(event as OfficeEvent);
             }
           }
@@ -242,4 +260,5 @@ export function useOfficeConnection(revision: number, onReconnect?: () => void) 
     connection,
     tasksError,
     tasksLoading: !snapshot && !tasksError,
-  };}
+  };
+}

@@ -46,7 +46,8 @@ const paths: Record<IconName, string> = {
   "panel-left": "M3 4h18v16H3V4Zm6 0v16",
   "panel-right": "M3 4h18v16H3V4Zm12 0v16",
   bolt: "M13 2 4 14h7l-1 8 9-12h-7l1-8Z",
-  branch: "M6 3v12m0 0a3 3 0 1 0 3 3m-3-3a3 3 0 0 1 3-3h6a3 3 0 0 0 3-3V6m0 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
+  branch:
+    "M6 3v12m0 0a3 3 0 1 0 3 3m-3-3a3 3 0 0 1 3-3h6a3 3 0 0 0 3-3V6m0 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
   terminal: "m4 17 6-5-6-5m8 10h8",
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm10 2-4.3-4.3",
   refresh: "M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5",
@@ -54,7 +55,8 @@ const paths: Record<IconName, string> = {
   shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z",
   settings: "M4 7h16M4 17h16M8 4v6m8 4v6",
   play: "m8 4 12 8-12 8V4Z",
-  globe: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z",
+  globe:
+    "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z",
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

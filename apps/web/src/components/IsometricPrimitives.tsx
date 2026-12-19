@@ -140,7 +140,9 @@ export function IsoWorkDesk({
   const chairPos = isoPt(o, -halfWid - 3, -4, 0);
 
   return (
-    <g transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) scale(${scale})`}>
+    <g
+      transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) scale(${scale})`}
+    >
       {/* Ground shadow */}
       <polygon
         points={pts([s00, s10, s11, s01])}
@@ -178,7 +180,9 @@ export function IsoWorkDesk({
       )}
 
       {/* 1. Rolling ergonomic chair base & backrest behind character */}
-      <g transform={`translate(${chairPos[0].toFixed(1)}, ${chairPos[1].toFixed(1)})`}>
+      <g
+        transform={`translate(${chairPos[0].toFixed(1)}, ${chairPos[1].toFixed(1)})`}
+      >
         <ellipse cx={0} cy={2} rx={8.5} ry={4.2} fill="rgba(15, 23, 42, 0.1)" />
         <line x1={0} y1={-7} x2={0} y2={1} stroke="#475569" strokeWidth={2} />
         <line x1={-6} y1={2} x2={6} y2={2} stroke="#475569" strokeWidth={1.5} />
@@ -276,8 +280,22 @@ export function IsoWorkDesk({
       {/* 6. Monitor(s) placed along the front-right (+u) edge so they never block the character */}
       {executive ? (
         <>
-          <IsoMonitor o={o} u={halfWid - 3.5} v={-9} z={deskH} active={active} dark />
-          <IsoMonitor o={o} u={halfWid - 3.5} v={8} z={deskH} active={active} dark />
+          <IsoMonitor
+            o={o}
+            u={halfWid - 3.5}
+            v={-9}
+            z={deskH}
+            active={active}
+            dark
+          />
+          <IsoMonitor
+            o={o}
+            u={halfWid - 3.5}
+            v={8}
+            z={deskH}
+            active={active}
+            dark
+          />
         </>
       ) : (
         <IsoMonitor

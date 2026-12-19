@@ -59,7 +59,8 @@ const digest = (data: Buffer | null) =>
   data === null ? null : createHash('sha256').update(data).digest('hex');
 
 const reviewInvalid = (): WorktreeMergeResult => ({
-  merged: false, appliedFiles: [],
+  merged: false,
+  appliedFiles: [],
   message: '待合并版本或主目录已变化，无法沿用原复查结论，请重新复查。',
 });
 
@@ -163,12 +164,15 @@ export class WorktreeService {
     const shortTask = taskId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
     const branchName = `agent-office/${safeAgent}/${shortTask}`;
     await mkdir(worktreesRoot, { recursive: true });
-    const canonicalRoot = await realpath(worktreesRoot).catch(() => worktreesRoot);
+    const canonicalRoot = await realpath(worktreesRoot).catch(
+      () => worktreesRoot,
+    );
     const worktreePath = join(canonicalRoot, `${safeAgent}-${shortTask}`);
 
     const gitLockKey = join(room.folderPath, '.agent-office', '.git-wt.lock');
     const baseCommit = await withFileLock(gitLockKey, async () => {
-      const currentHead = (await this.getHeadCommit(room.folderPath)) ?? headCommit;
+      const currentHead =
+        (await this.getHeadCommit(room.folderPath)) ?? headCommit;
       await execFileAsync(
         gitBin(),
         ['worktree', 'add', '-B', branchName, worktreePath, currentHead],
@@ -240,13 +244,16 @@ export class WorktreeService {
     if (!worktreePath || !existsSync(worktreePath)) return [];
     const meta = await this.readWorktreeMeta(worktreePath);
     const baseRef = isCommitId(meta?.baseCommit)
-      ? meta.baseCommit : (await this.getHeadCommit(worktreePath)) || 'HEAD';
+      ? meta.baseCommit
+      : (await this.getHeadCommit(worktreePath)) || 'HEAD';
     return this.changedFiles(worktreePath, baseRef, false);
   }
 
   /** UI previews are best effort. An incomplete Git query can never authorize a merge. */
   private async changedFiles(
-    worktreePath: string, baseRef: string, strict: boolean,
+    worktreePath: string,
+    baseRef: string,
+    strict: boolean,
   ): Promise<WorktreeDiffFile[]> {
     const byPath = new Map<string, string>();
 
@@ -254,7 +261,15 @@ export class WorktreeService {
       // 1. Committed + staged + unstaged tracked changes relative to baseRef
       const { stdout: diffZ } = await execFileAsync(
         gitBin(),
-        ['diff', '--name-status', '-z', '--no-ext-diff', '--no-renames', baseRef, '--'],
+        [
+          'diff',
+          '--name-status',
+          '-z',
+          '--no-ext-diff',
+          '--no-renames',
+          baseRef,
+          '--',
+        ],
         {
           cwd: worktreePath,
           timeout: 8000,
@@ -268,7 +283,9 @@ export class WorktreeService {
       for (let i = 0; i < tokens.length; i += 2) {
         const [status, path] = [tokens[i], tokens[i + 1]];
         if (!path || (strict && !/^[AMD]$/.test(status))) {
-          throw new BadRequestException('工作树包含未解决的冲突或不支持的变更类型');
+          throw new BadRequestException(
+            '工作树包含未解决的冲突或不支持的变更类型',
+          );
         }
         if (!this.isInternalSyncedPath(path)) byPath.set(path, status);
       }
@@ -316,14 +333,23 @@ export class WorktreeService {
       throw new BadRequestException('非法的隔离工作区路径');
     }
     const metaPath = await assertPathInsideRoot(worker, WT_META_FILENAME);
-    const meta = await readFile(metaPath, 'utf8').then(raw => JSON.parse(raw) as WorktreeMeta).catch(() => null);
+    const meta = await readFile(metaPath, 'utf8')
+      .then((raw) => JSON.parse(raw) as WorktreeMeta)
+      .catch(() => null);
     if (!isCommitId(meta?.baseCommit)) {
       throw new BadRequestException('工作树缺少有效的基线版本');
     }
     const gitRoot = async (cwd: string) => {
-      const { stdout } = await execFileAsync(gitBin(), [
-        'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir',
-      ], { cwd, timeout: 5000, windowsHide: true });
+      const { stdout } = await execFileAsync(
+        gitBin(),
+        [
+          'rev-parse',
+          '--path-format=absolute',
+          '--show-toplevel',
+          '--git-common-dir',
+        ],
+        { cwd, timeout: 5000, windowsHide: true },
+      );
       const [top, commonDir] = stdout.trimEnd().split(/\r?\n/);
       if (!top || !commonDir || relative(cwd, await realpath(top))) {
         throw new BadRequestException('复查目录不是有效的 Git 工作树根目录');
@@ -334,78 +360,158 @@ export class WorktreeService {
     const [mainGit, workerGit, unmerged] = await Promise.all([
       gitRoot(room),
       gitRoot(worker),
-      execFileAsync(gitBin(), ['ls-files', '--unmerged', '-z'], { cwd: worker, timeout: 5000, windowsHide: true }),
+      execFileAsync(gitBin(), ['ls-files', '--unmerged', '-z'], {
+        cwd: worker,
+        timeout: 5000,
+        windowsHide: true,
+      }),
     ]);
-    if (relative(mainGit, workerGit)) throw new BadRequestException('复查工作树与主目录不属于同一仓库');
-    if (unmerged.stdout) throw new BadRequestException('工作树包含未解决的 Git 冲突，请先解决冲突');
+    if (relative(mainGit, workerGit))
+      throw new BadRequestException('复查工作树与主目录不属于同一仓库');
+    if (unmerged.stdout)
+      throw new BadRequestException(
+        '工作树包含未解决的 Git 冲突，请先解决冲突',
+      );
     const files = await this.changedFiles(worker, meta.baseCommit, true);
-    files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     return { room, worker, baseCommit: meta.baseCommit, files };
   }
 
   /** Unlike the preview, only a successful complete scan can yield "no changes". */
   async describeBaseline(roomFolderPath: string, worktreePath: string) {
-    const { room, baseCommit } = await this.reviewSource(roomFolderPath, worktreePath);
-    const { stdout } = await execFileAsync(gitBin(), [
-      '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--', '.',
-      ':(exclude).agent-office', ':(exclude).agents', ':(exclude).codex', ':(exclude).factory',
-    ], { cwd: room, timeout: 15000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+    const { room, baseCommit } = await this.reviewSource(
+      roomFolderPath,
+      worktreePath,
+    );
+    const { stdout } = await execFileAsync(
+      gitBin(),
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '--untracked-files=normal',
+        '--',
+        '.',
+        ':(exclude).agent-office',
+        ':(exclude).agents',
+        ':(exclude).codex',
+        ':(exclude).factory',
+      ],
+      {
+        cwd: room,
+        timeout: 15000,
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
     const head = await this.getHeadCommit(room);
-    return '工作树基线 ' + baseCommit.slice(0, 12) +
+    return (
+      '工作树基线 ' +
+      baseCommit.slice(0, 12) +
       (head !== baseCommit ? '，主目录 HEAD 已变化' : '') +
       (stdout.trim() ? '，主目录有未提交内容，工作树未自动包含这些修改' : '') +
-      '。仅验证当前工作树。';
+      '。仅验证当前工作树。'
+    );
   }
 
-  async verifiedChanges(roomFolderPath: string, worktreePath: string): Promise<WorktreeDiffFile[]> {
+  async verifiedChanges(
+    roomFolderPath: string,
+    worktreePath: string,
+  ): Promise<WorktreeDiffFile[]> {
     return (await this.reviewSource(roomFolderPath, worktreePath)).files;
   }
 
   /** A followed link could change the destination or make two reviewed names refer to one file. */
   private async readReviewFile(root: string, path: string) {
     const resolved = await assertPathInsideRoot(root, path);
-    if (relative(resolve(root, path), resolved)) throw new BadRequestException('复查不支持链接路径：' + path);
+    if (relative(resolve(root, path), resolved))
+      throw new BadRequestException('复查不支持链接路径：' + path);
     const info = await lstat(resolved).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return null;
       throw error;
     });
-    if (info && (!info.isFile() || info.nlink !== 1)) throw new BadRequestException('复查仅支持普通文件：' + path);
-    return { resolved, data: info ? await readFile(resolved) : null, executable: !!(info && (info.mode & 0o111)) };
+    if (info && (!info.isFile() || info.nlink !== 1))
+      throw new BadRequestException('复查仅支持普通文件：' + path);
+    return {
+      resolved,
+      data: info ? await readFile(resolved) : null,
+      executable: !!(info && info.mode & 0o111),
+    };
   }
 
   /**
    * Bind the full binary inputs, not the truncated UI diff. The merge planner
    * consumes exactly the bytes hashed under the lock, never a later source read.
    */
-  private async reviewSnapshot(roomFolderPath: string, worktreePath: string, retain: boolean) {
-    const { room, worker, baseCommit, files } = await this.reviewSource(roomFolderPath, worktreePath);
-    if (!files.length) throw new BadRequestException('该工作树没有可复查的业务改动');
+  private async reviewSnapshot(
+    roomFolderPath: string,
+    worktreePath: string,
+    retain: boolean,
+  ) {
+    const { room, worker, baseCommit, files } = await this.reviewSource(
+      roomFolderPath,
+      worktreePath,
+    );
+    if (!files.length)
+      throw new BadRequestException('该工作树没有可复查的业务改动');
     const inputs = new Map<string, ReviewFile>();
-    const hash = createHash('sha256').update(JSON.stringify(['office-review-v1', baseCommit]));
+    const hash = createHash('sha256').update(
+      JSON.stringify(['office-review-v1', baseCommit]),
+    );
     for (const { path, status } of files) {
-      const [src, dest] = await Promise.all([this.readReviewFile(worker, path), this.readReviewFile(room, path)]);
-      if ((status === 'D') !== (src.data === null)) throw new BadRequestException('工作树内容已改变：' + path);
+      const [src, dest] = await Promise.all([
+        this.readReviewFile(worker, path),
+        this.readReviewFile(room, path),
+      ]);
+      if ((status === 'D') !== (src.data === null))
+        throw new BadRequestException('工作树内容已改变：' + path);
       if (src.data && src.executable !== dest.executable) {
-        throw new BadRequestException('复查合并暂不支持修改文件执行权限：' + path);
+        throw new BadRequestException(
+          '复查合并暂不支持修改文件执行权限：' + path,
+        );
       }
-      hash.update(JSON.stringify([path, status, digest(src.data), src.executable, digest(dest.data), dest.executable]));
-      if (retain) inputs.set(path, { destPath: dest.resolved, workerBuf: src.data, mainBuf: dest.data });
+      hash.update(
+        JSON.stringify([
+          path,
+          status,
+          digest(src.data),
+          src.executable,
+          digest(dest.data),
+          dest.executable,
+        ]),
+      );
+      if (retain)
+        inputs.set(path, {
+          destPath: dest.resolved,
+          workerBuf: src.data,
+          mainBuf: dest.data,
+        });
     }
     return { fingerprint: hash.digest('hex'), files, baseCommit, inputs };
   }
 
   /** Stable SHA-256 of the candidate change set, Git baseline and affected main files. */
-  async reviewFingerprint(roomFolderPath: string, worktreePath: string): Promise<string> {
-    return (await this.reviewSnapshot(roomFolderPath, worktreePath, false)).fingerprint;
+  async reviewFingerprint(
+    roomFolderPath: string,
+    worktreePath: string,
+  ): Promise<string> {
+    return (await this.reviewSnapshot(roomFolderPath, worktreePath, false))
+      .fingerprint;
   }
 
   /** Use the same validated file list for hashing and inspection, without retaining file contents. */
   async reviewCandidate(roomFolderPath: string, worktreePath: string) {
-    const { fingerprint, files } = await this.reviewSnapshot(roomFolderPath, worktreePath, false);
-    return { fingerprint, paths: files.map(file => file.path) };
+    const { fingerprint, files } = await this.reviewSnapshot(
+      roomFolderPath,
+      worktreePath,
+      false,
+    );
+    return { fingerprint, paths: files.map((file) => file.path) };
   }
 
-  async summarizeWorktreeChanges(worktreePath?: string): Promise<string | undefined> {
+  async summarizeWorktreeChanges(
+    worktreePath?: string,
+  ): Promise<string | undefined> {
     const files = await this.listChangedFiles(worktreePath);
     if (files.length === 0) return undefined;
     const formatted = files.map((f) => `${f.status} ${f.path}`);
@@ -427,7 +533,9 @@ export class WorktreeService {
     optsOrBranch: { deleteBranch?: boolean; branch?: string } | string = {},
   ): Promise<{ removed: boolean; branchDeleted?: boolean }> {
     const opts =
-      typeof optsOrBranch === 'string' ? { branch: optsOrBranch } : optsOrBranch;
+      typeof optsOrBranch === 'string'
+        ? { branch: optsOrBranch }
+        : optsOrBranch;
     const absRoom = resolve(roomFolderPath);
     const worktreesRoot = join(absRoom, '.agent-office', 'worktrees');
     let absWt: string;
@@ -469,7 +577,9 @@ export class WorktreeService {
     }
   }
 
-  private async readWorktreeBranch(worktreePath: string): Promise<string | undefined> {
+  private async readWorktreeBranch(
+    worktreePath: string,
+  ): Promise<string | undefined> {
     if (!existsSync(worktreePath)) return undefined;
     try {
       const { stdout } = await execFileAsync(
@@ -497,7 +607,10 @@ export class WorktreeService {
    * True when no changed file in the worktree was modified after `sinceMs` (e.g. the merge time),
    * i.e. the worktree holds nothing beyond what was already merged. Unknown state returns false.
    */
-  async isWorktreeUnchangedSince(worktreePath: string, sinceMs: number): Promise<boolean> {
+  async isWorktreeUnchangedSince(
+    worktreePath: string,
+    sinceMs: number,
+  ): Promise<boolean> {
     if (!existsSync(worktreePath) || !Number.isFinite(sinceMs)) return false;
     try {
       for (const file of await this.listChangedFiles(worktreePath)) {
@@ -582,7 +695,9 @@ export class WorktreeService {
           untrackedSnippets.push(`+++ 新建二进制或不可读文件: ${item.path}`);
           continue;
         }
-        untrackedSnippets.push(`+++ 新建文件: ${item.path}\n${preview.content}`);
+        untrackedSnippets.push(
+          `+++ 新建文件: ${item.path}\n${preview.content}`,
+        );
       } catch {
         untrackedSnippets.push(`+++ 新建二进制或不可读文件: ${item.path}`);
       }
@@ -613,7 +728,8 @@ export class WorktreeService {
     const gitRel = relPath.replace(/\\/g, '/');
     // A clean Windows checkout can contain CRLF even if the Git blob has LF.
     // Ask Git to apply the configured checkout rules only for CRLF text.
-    const format = mainBuf?.includes('\r\n') && !mainBuf.includes(0) ? '--filters' : 'blob';
+    const format =
+      mainBuf?.includes('\r\n') && !mainBuf.includes(0) ? '--filters' : 'blob';
     try {
       const { stdout } = await execFileAsync(
         gitBin(),
@@ -641,10 +757,7 @@ export class WorktreeService {
     if (mainBuf.includes(0) || baseBuf.includes(0) || workerBuf.includes(0)) {
       return null;
     }
-    const scratchDir = join(
-      tmpdir(),
-      `ao-merge-${randomUUID().slice(0, 8)}`,
-    );
+    const scratchDir = join(tmpdir(), `ao-merge-${randomUUID().slice(0, 8)}`);
     await mkdir(scratchDir, { recursive: true });
     const mainTmp = join(scratchDir, 'main');
     const baseTmp = join(scratchDir, 'base');
@@ -713,11 +826,13 @@ export class WorktreeService {
 
     const mergeLockKey = join(absRoom, '.agent-office', '.merge.lock');
     return withFileLock(mergeLockKey, async () => {
-      const reviewed = expectedFingerprint !== undefined
-        ? await this.reviewSnapshot(absRoom, absWt, true).catch(() => null)
-        : undefined;
-      if (reviewed === null || reviewed?.fingerprint !== expectedFingerprint) return reviewInvalid();
-      const files = reviewed?.files ?? await this.listChangedFiles(absWt);
+      const reviewed =
+        expectedFingerprint !== undefined
+          ? await this.reviewSnapshot(absRoom, absWt, true).catch(() => null)
+          : undefined;
+      if (reviewed === null || reviewed?.fingerprint !== expectedFingerprint)
+        return reviewInvalid();
+      const files = reviewed?.files ?? (await this.listChangedFiles(absWt));
       if (files.length === 0) {
         return {
           merged: false,
@@ -726,10 +841,18 @@ export class WorktreeService {
         };
       }
 
-      const baseCommit = reviewed?.baseCommit ?? (await this.readWorktreeMeta(absWt))?.baseCommit;
+      const baseCommit =
+        reviewed?.baseCommit ??
+        (await this.readWorktreeMeta(absWt))?.baseCommit;
 
       type PlannedOp =
-        | { kind: 'write'; relPath: string; destPath: string; data: Buffer; label: string }
+        | {
+            kind: 'write';
+            relPath: string;
+            destPath: string;
+            data: Buffer;
+            label: string;
+          }
         | { kind: 'delete'; relPath: string; destPath: string; label: string };
 
       const plannedOps: PlannedOp[] = [];
@@ -738,7 +861,8 @@ export class WorktreeService {
       for (const item of files) {
         const input = reviewed?.inputs.get(item.path);
         if (reviewed && !input) return reviewInvalid();
-        const destPath = input?.destPath ?? await assertPathInsideRoot(absRoom, item.path);
+        const destPath =
+          input?.destPath ?? (await assertPathInsideRoot(absRoom, item.path));
 
         const baseBuf = await this.readGitBlobAtCommit(
           absRoom,
@@ -747,11 +871,19 @@ export class WorktreeService {
           input?.mainBuf,
         );
         // In reviewed mode a failed baseline lookup must never masquerade as an added file.
-        if (reviewed && (baseBuf === null) !== (item.status === 'A')) return reviewInvalid();
-        const mainBuf = input ? input.mainBuf : existsSync(destPath) ? await readFile(destPath) : null;
+        if (reviewed && (baseBuf === null) !== (item.status === 'A'))
+          return reviewInvalid();
+        const mainBuf = input
+          ? input.mainBuf
+          : existsSync(destPath)
+            ? await readFile(destPath)
+            : null;
         const mainExists = mainBuf !== null;
-        const workerBuf = input ? input.workerBuf : item.status === 'D'
-          ? null : await readFile(await assertPathInsideRoot(absWt, item.path));
+        const workerBuf = input
+          ? input.workerBuf
+          : item.status === 'D'
+            ? null
+            : await readFile(await assertPathInsideRoot(absWt, item.path));
         const workerExists = workerBuf !== null;
 
         const mainUnchangedSinceBase =
@@ -804,8 +936,12 @@ export class WorktreeService {
         );
         if (mergedBuf !== null && reviewed && !mergedBuf.equals(workerBuf!)) {
           return {
-            merged: false, appliedFiles: [], conflicts: [item.path],
-            message: '自动合并会改变已复查的内容，请先将主目录改动同步到工作树并重新复查：' + item.path,
+            merged: false,
+            appliedFiles: [],
+            conflicts: [item.path],
+            message:
+              '自动合并会改变已复查的内容，请先将主目录改动同步到工作树并重新复查：' +
+              item.path,
           };
         }
         if (mergedBuf !== null) {
@@ -832,7 +968,11 @@ export class WorktreeService {
 
       // Refuse stale additions/deletions and byte changes while Git planned
       // the merge, including a plan that initially needed no writes.
-      if (reviewed && await this.reviewFingerprint(absRoom, absWt).catch(() => null) !== expectedFingerprint) {
+      if (
+        reviewed &&
+        (await this.reviewFingerprint(absRoom, absWt).catch(() => null)) !==
+          expectedFingerprint
+      ) {
         return reviewInvalid();
       }
 
@@ -848,7 +988,8 @@ export class WorktreeService {
       const safeTask = taskId.replace(/[^a-zA-Z0-9_-]/g, '') || 'manual';
       const backupPath = this.mergeBackupDir(absRoom, safeTask);
       const backupDir = await assertPathInsideRoot(absRoom, backupPath);
-      if (relative(backupPath, backupDir)) throw new BadRequestException('备份目录不支持链接路径');
+      if (relative(backupPath, backupDir))
+        throw new BadRequestException('备份目录不支持链接路径');
       await this.archiveLatestMergeBackup(backupDir);
       await mkdir(join(backupDir, 'files'), { recursive: true });
 
@@ -861,7 +1002,9 @@ export class WorktreeService {
       for (let idx = 0; idx < plannedOps.length; idx += 1) {
         const op = plannedOps[idx];
         const input = reviewed?.inputs.get(op.relPath);
-        const existedBefore = input ? input.mainBuf !== null : existsSync(op.destPath);
+        const existedBefore = input
+          ? input.mainBuf !== null
+          : existsSync(op.destPath);
         let backupFile: string | undefined;
         if (existedBefore) {
           backupFile = `file-${idx}.bak`;
@@ -889,7 +1032,9 @@ export class WorktreeService {
           if (input) {
             const main = await this.readReviewFile(absRoom, op.relPath);
             if (digest(main.data) !== digest(input.mainBuf)) {
-              throw new Error('合并期间主目录文件被修改，请重新复查：' + op.relPath);
+              throw new Error(
+                '合并期间主目录文件被修改，请重新复查：' + op.relPath,
+              );
             }
           }
           started++;
@@ -902,10 +1047,9 @@ export class WorktreeService {
         }
       } catch (err) {
         await this.restoreFromManifest(absRoom, backupDir, {
-          ...manifest, entries: manifest.entries.slice(0, started),
-        }).catch(
-          () => {},
-        );
+          ...manifest,
+          entries: manifest.entries.slice(0, started),
+        }).catch(() => {});
         await this.dropLatestMergeBackup(backupDir).catch(() => {});
         throw new BadRequestException(
           `合并写入中断，已自动回滚全部文件：${err instanceof Error ? err.message : String(err)}`,
@@ -931,12 +1075,17 @@ export class WorktreeService {
     const manifestPath = join(backupDir, 'manifest.json');
     if (!existsSync(manifestPath)) {
       // A stray files/ directory without manifest cannot be rolled back; discard it.
-      await rm(join(backupDir, 'files'), { recursive: true, force: true }).catch(() => {});
+      await rm(join(backupDir, 'files'), {
+        recursive: true,
+        force: true,
+      }).catch(() => {});
       return;
     }
     let mergedAt = new Date().toISOString();
     try {
-      const parsed = JSON.parse(await readFile(manifestPath, 'utf-8')) as Partial<MergeBackupManifest>;
+      const parsed = JSON.parse(
+        await readFile(manifestPath, 'utf-8'),
+      ) as Partial<MergeBackupManifest>;
       if (typeof parsed.mergedAt === 'string') mergedAt = parsed.mergedAt;
     } catch {
       // Keep the archive even if the manifest is unreadable
@@ -971,7 +1120,10 @@ export class WorktreeService {
         await rename(join(src, 'files'), join(backupDir, 'files'));
       }
       if (existsSync(join(src, 'manifest.json'))) {
-        await rename(join(src, 'manifest.json'), join(backupDir, 'manifest.json'));
+        await rename(
+          join(src, 'manifest.json'),
+          join(backupDir, 'manifest.json'),
+        );
       }
       await rm(src, { recursive: true, force: true });
     }
@@ -1004,7 +1156,11 @@ export class WorktreeService {
   async rollbackWorktreeMerge(
     roomFolderPath: string,
     taskId: string,
-  ): Promise<{ rolledBack: boolean; restoredFiles: string[]; message: string }> {
+  ): Promise<{
+    rolledBack: boolean;
+    restoredFiles: string[];
+    message: string;
+  }> {
     const absRoom = resolve(roomFolderPath);
     const safeTask = taskId.replace(/[^a-zA-Z0-9_-]/g, '') || 'manual';
     const backupDir = this.mergeBackupDir(absRoom, safeTask);
@@ -1025,9 +1181,17 @@ export class WorktreeService {
       for (const entry of manifest.entries) {
         const dest = await assertPathInsideRoot(absRoom, entry.relPath);
         const actual = existsSync(dest)
-          ? createHash('sha256').update(await readFile(dest)).digest('hex') : null;
+          ? createHash('sha256')
+              .update(await readFile(dest))
+              .digest('hex')
+          : null;
         if (entry.afterHash === undefined || actual !== entry.afterHash) {
-          return { rolledBack: false, restoredFiles: [], message: 'Rollback conflict: ' + entry.relPath + ' changed after merge' };
+          return {
+            rolledBack: false,
+            restoredFiles: [],
+            message:
+              'Rollback conflict: ' + entry.relPath + ' changed after merge',
+          };
         }
       }
       const restoredFiles = await this.restoreFromManifest(

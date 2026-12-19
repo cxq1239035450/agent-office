@@ -114,8 +114,12 @@ export function AbilityCenter({
               {label}
             </button>
           ))}
-          <p className="muted" style={{ marginTop: 14, fontSize: 12, lineHeight: 1.5 }}>
-            提示：在此登记的工作区公共 Skill 与 MCP，双击画布上的任意成员即可勾选挂载。
+          <p
+            className="muted"
+            style={{ marginTop: 14, fontSize: 12, lineHeight: 1.5 }}
+          >
+            提示：在此登记的工作区公共 Skill 与
+            MCP，双击画布上的任意成员即可勾选挂载。
           </p>
         </nav>
 

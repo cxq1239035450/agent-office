@@ -1,4 +1,8 @@
-import type { AgentProfile, QuickPromptPreset, SkillAssignment } from '@agent-office/shared';
+import type {
+  AgentProfile,
+  QuickPromptPreset,
+  SkillAssignment,
+} from '@agent-office/shared';
 import { LEAD_REVIEW_PROTOCOL } from '../../common/orchestrator-tools';
 
 /**
@@ -13,9 +17,14 @@ export const STANDALONE_SITE_DESCRIPTION =
   '专注 Next.js 16 + Payload CMS 多语言(/zh)独立站的 SEO/GEO 收录、B2B 询盘转化、LCP 性能与持续自进化优化';
 
 /** Skill folders looked up in `<folder>/.agents/skills` and `<folder>/../.agents/skills`. */
-export const STANDALONE_SITE_SKILL_IDS = ['google-search-ai-inclusion', 'web-design-guidelines'] as const;
+export const STANDALONE_SITE_SKILL_IDS = [
+  'google-search-ai-inclusion',
+  'web-design-guidelines',
+] as const;
 
-export function buildStandaloneSiteQuickPrompts(previewUrl: string): QuickPromptPreset[] {
+export function buildStandaloneSiteQuickPrompts(
+  previewUrl: string,
+): QuickPromptPreset[] {
   return [
     {
       id: 'audit-all-zh',

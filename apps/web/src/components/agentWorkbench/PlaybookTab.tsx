@@ -66,7 +66,8 @@ export function PlaybookTab({
         <div className="lessons-feed">
           {!snapshot?.recentLessons.length ? (
             <p className="memory-empty">
-              暂无自动复盘条目。成员在执行任务中沉淀项目认知、更新 SOP 或收到反馈后会自动归档于此。
+              暂无自动复盘条目。成员在执行任务中沉淀项目认知、更新 SOP
+              或收到反馈后会自动归档于此。
             </p>
           ) : (
             snapshot.recentLessons.map((item, idx) => (
@@ -75,7 +76,9 @@ export function PlaybookTab({
                   <span className={`lesson-kind kind-${item.kind}`}>
                     {KIND_LABELS[item.kind] ?? item.kind}
                   </span>
-                  <time>{new Date(item.timestamp).toLocaleString("zh-CN")}</time>
+                  <time>
+                    {new Date(item.timestamp).toLocaleString("zh-CN")}
+                  </time>
                 </div>
                 <p>{item.summary}</p>
               </div>

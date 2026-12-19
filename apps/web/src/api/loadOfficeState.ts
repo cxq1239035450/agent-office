@@ -41,15 +41,19 @@ export async function loadOfficeState(
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       try {
         const rooms = await source.listRooms(signal);
-        if (!Array.isArray(rooms)) throw new Error('Invalid workspace response');
+        if (!Array.isArray(rooms))
+          throw new Error('Invalid workspace response');
         if (!signal.aborted) onRooms(rooms);
         return {
           snapshot: null,
-          warning: '工作室已加载，但实时快照暂不可用。若刚更新程序，请重启后端服务。',
+          warning:
+            '工作室已加载，但实时快照暂不可用。若刚更新程序，请重启后端服务。',
         };
       } catch {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        throw new Error('无法连接工作室服务，原有数据未被删除。请检查后端服务后重试。');
+        throw new Error(
+          '无法连接工作室服务，原有数据未被删除。请检查后端服务后重试。',
+        );
       }
     }
   }
@@ -76,11 +80,14 @@ export async function loadOfficeState(
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     const fallback = await roomsResult;
     if ('error' in fallback) {
-      throw new Error('无法连接工作室服务，原有数据未被删除。请检查后端服务后重试。');
+      throw new Error(
+        '无法连接工作室服务，原有数据未被删除。请检查后端服务后重试。',
+      );
     }
     return {
       snapshot: null,
-      warning: '工作室已加载，但实时快照暂不可用。若刚更新程序，请重启后端服务。',
+      warning:
+        '工作室已加载，但实时快照暂不可用。若刚更新程序，请重启后端服务。',
     };
   }
 }

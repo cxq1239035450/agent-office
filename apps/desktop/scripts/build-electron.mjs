@@ -38,7 +38,10 @@ export async function buildElectronMain() {
   ]);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   await buildElectronMain();
   console.log('Built Electron main & preload in apps/desktop/dist-electron/');
 }

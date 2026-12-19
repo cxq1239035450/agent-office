@@ -60,10 +60,10 @@
   font-size: 12px;
 }
 .room-recovery .room-recovery-issue,
-.room-recovery [role="alert"] {
+.room-recovery [role='alert'] {
   color: var(--danger);
 }
-.room-recovery [role="status"],
+.room-recovery [role='status'],
 .room-recovery-title span {
   color: var(--accent);
 }

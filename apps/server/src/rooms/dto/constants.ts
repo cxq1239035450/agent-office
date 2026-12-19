@@ -11,26 +11,55 @@ import type {
  * The `satisfies` + exhaustiveness checks below fail compilation if a union member is added there
  * without updating the list here.
  */
-export const CLI_PROVIDERS = ['antigravity', 'codex', 'factory'] as const satisfies readonly CliProvider[];
-export const ROOM_THEMES = ['modern', 'retro', 'studio'] as const satisfies readonly RoomConfig['theme'][];
-export const TASK_ROUTE_MODES = ['router', 'pass_through', 'delegated'] as const satisfies readonly TaskRouteMode[];
-export const MCP_TRANSPORTS = ['stdio', 'http', 'sse'] as const satisfies readonly McpServerConfig['transport'][];
-export const LESSON_KINDS = ['insight', 'playbook', 'pitfall', 'feedback'] as const satisfies readonly LessonEntry['kind'][];
+export const CLI_PROVIDERS = [
+  'antigravity',
+  'codex',
+  'factory',
+] as const satisfies readonly CliProvider[];
+export const ROOM_THEMES = [
+  'modern',
+  'retro',
+  'studio',
+] as const satisfies readonly RoomConfig['theme'][];
+export const TASK_ROUTE_MODES = [
+  'router',
+  'pass_through',
+  'delegated',
+] as const satisfies readonly TaskRouteMode[];
+export const MCP_TRANSPORTS = [
+  'stdio',
+  'http',
+  'sse',
+] as const satisfies readonly McpServerConfig['transport'][];
+export const LESSON_KINDS = [
+  'insight',
+  'playbook',
+  'pitfall',
+  'feedback',
+] as const satisfies readonly LessonEntry['kind'][];
 export const MEMORY_SCOPES = ['self', 'shared'] as const;
 export const APPROVAL_DECISIONS = ['approved', 'rejected'] as const;
 
-type AssertExhaustive<Union, Listed> = [Exclude<Union, Listed>] extends [never] ? true : never;
+type AssertExhaustive<Union, Listed> = [Exclude<Union, Listed>] extends [never]
+  ? true
+  : never;
 const exhaustive: [
   AssertExhaustive<CliProvider, (typeof CLI_PROVIDERS)[number]>,
   AssertExhaustive<RoomConfig['theme'], (typeof ROOM_THEMES)[number]>,
   AssertExhaustive<TaskRouteMode, (typeof TASK_ROUTE_MODES)[number]>,
-  AssertExhaustive<McpServerConfig['transport'], (typeof MCP_TRANSPORTS)[number]>,
+  AssertExhaustive<
+    McpServerConfig['transport'],
+    (typeof MCP_TRANSPORTS)[number]
+  >,
   AssertExhaustive<LessonEntry['kind'], (typeof LESSON_KINDS)[number]>,
 ] = [true, true, true, true, true];
 void exhaustive;
 
 export function isCliProvider(value: unknown): value is CliProvider {
-  return typeof value === 'string' && (CLI_PROVIDERS as readonly string[]).includes(value);
+  return (
+    typeof value === 'string' &&
+    (CLI_PROVIDERS as readonly string[]).includes(value)
+  );
 }
 
 /**

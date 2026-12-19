@@ -145,7 +145,11 @@ export class MemoryService {
     const cacheKey = this.roomCacheKey(room);
     const sharedPath = this.getSharedMemoryPath(room.folderPath);
     const cached = seed ? undefined : this.initializedRooms.get(cacheKey);
-    if (cached && cached.previewUrl === room.previewUrl && existsSync(sharedPath)) {
+    if (
+      cached &&
+      cached.previewUrl === room.previewUrl &&
+      existsSync(sharedPath)
+    ) {
       for (const agent of room.agents) {
         if (cached.agentIds.has(agent.id)) continue;
         await this.ensureAgentMemoryInitialized(room, agent);
@@ -186,7 +190,10 @@ export class MemoryService {
   }
 
   /** Re-initializes the room when a file about to be read-modify-written no longer exists. */
-  private async ensureFileBeforeWrite(room: RoomConfig, filePath: string): Promise<void> {
+  private async ensureFileBeforeWrite(
+    room: RoomConfig,
+    filePath: string,
+  ): Promise<void> {
     if (existsSync(filePath)) return;
     this.invalidateRoomMemoryCache(room);
     await this.ensureRoomMemoryInitialized(room);
@@ -312,7 +319,10 @@ export class MemoryService {
       : `- ${bulletLine.trim()}`;
 
     // Deduplicate identical bullet
-    const plainCheck = normalizedBullet.replace(/^- \[\d{4}-\d{2}-\d{2}\]\s*/, '- ');
+    const plainCheck = normalizedBullet.replace(
+      /^- \[\d{4}-\d{2}-\d{2}\]\s*/,
+      '- ',
+    );
     const existingLines = markdown.split(/\r?\n/);
     if (
       existingLines.some(
@@ -334,7 +344,9 @@ export class MemoryService {
     let updatedLines: string[];
     if (idx === -1) {
       updatedLines = [
-        ...existingLines.filter((l, i) => !(i === existingLines.length - 1 && l === '')),
+        ...existingLines.filter(
+          (l, i) => !(i === existingLines.length - 1 && l === ''),
+        ),
         '',
         headingLine,
         normalizedBullet,
@@ -386,7 +398,10 @@ export class MemoryService {
 
     // Drop oldest middle bullets (preserve first 3 foundational bullets in shared/playbook)
     let dropCursor = Math.min(3, Math.floor(bulletIndices.length / 4));
-    while (lines.join('\n').length > maxChars && dropCursor < bulletIndices.length - 4) {
+    while (
+      lines.join('\n').length > maxChars &&
+      dropCursor < bulletIndices.length - 4
+    ) {
       const lineIdx = bulletIndices[dropCursor];
       lines[lineIdx] = '';
       dropCursor += 1;
@@ -420,7 +435,10 @@ export class MemoryService {
     },
   ): Promise<{ savedTo: string; entry: LessonEntry }> {
     // Agents often prefix their own date; the stored bullet already carries one.
-    const clean = params.content.trim().replace(/\s+/g, ' ').replace(/^(?:\[\d{4}-\d{2}-\d{2}\]\s*)+/, '');
+    const clean = params.content
+      .trim()
+      .replace(/\s+/g, ' ')
+      .replace(/^(?:\[\d{4}-\d{2}-\d{2}\]\s*)+/, '');
     if (!clean) {
       throw new Error('Memory content cannot be empty');
     }
@@ -573,7 +591,11 @@ export class MemoryService {
       let position = (await fh.stat()).size;
       let carry = Buffer.alloc(0);
       let scanned = 0;
-      while (position > 0 && found.length < limit && scanned < MAX_LESSON_SCAN_BYTES) {
+      while (
+        position > 0 &&
+        found.length < limit &&
+        scanned < MAX_LESSON_SCAN_BYTES
+      ) {
         const length = Math.min(LESSON_TAIL_CHUNK_BYTES, position);
         position -= length;
         const chunk = Buffer.alloc(length);
@@ -672,10 +694,7 @@ export class MemoryService {
     }
 
     if (!success && errorText?.trim()) {
-      const conciseErr = errorText
-        .trim()
-        .split(/\r?\n/)[0]
-        .slice(0, 180);
+      const conciseErr = errorText.trim().split(/\r?\n/)[0].slice(0, 180);
       if (conciseErr && !conciseErr.includes('已手动停止任务')) {
         await this.recordMemory(room, agent.id, {
           scope: 'self',
@@ -745,7 +764,9 @@ export class MemoryService {
     const memorySections = [
       `[Agent Identity & Folder Memory]`,
       `- 当前员工 ID: \`${agent.id}\` | 姓名: ${agent.name} (${agent.title})`,
-      ...(room.previewUrl ? [`- 工作区关联在线预览站点: ${room.previewUrl}`] : []),
+      ...(room.previewUrl
+        ? [`- 工作区关联在线预览站点: ${room.previewUrl}`]
+        : []),
       `- 你的专属长期记忆目录: \`${paths.agentFolder}\``,
       '',
       `### 工作室公共记忆 (shared.md)`,
@@ -761,7 +782,9 @@ export class MemoryService {
             '',
             '[主管派单与验收规则，优先于旧 SOP]',
             `- 需要人工确认或跨重启跟进时，用 start_workflow 指定专员并返回运行 ID。已提交的工作流在工作室内跟进，同一事项不要再用 delegate_task 重复派发。`,
-            ...(!agent.instructions?.includes(LEAD_REVIEW_PROTOCOL) ? [LEAD_REVIEW_PROTOCOL] : []),
+            ...(!agent.instructions?.includes(LEAD_REVIEW_PROTOCOL)
+              ? [LEAD_REVIEW_PROTOCOL]
+              : []),
             '- 仅在需要核实某份日志时调用 `recall_task_log`。',
           ]
         : []),

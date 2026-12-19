@@ -65,7 +65,10 @@ export class RoomsController {
   }
 
   @Get('health')
-  async health(@Query('fast') fast?: string, @Query('refresh') refresh?: string) {
+  async health(
+    @Query('fast') fast?: string,
+    @Query('refresh') refresh?: string,
+  ) {
     if (fast === '1' || fast === 'true') {
       const cached = this.runtimeService.getCachedProviders();
       // Token bootstrap and MCP clients must not launch model CLIs. The UI explicitly
@@ -95,7 +98,12 @@ export class RoomsController {
 
   @Post('rooms')
   createRoom(@Body() dto: CreateRoomDto) {
-    return this.roomsService.createRoom(dto, this.runtimeService.getCachedProviders(true)?.[dto.leadProvider ?? 'antigravity']);
+    return this.roomsService.createRoom(
+      dto,
+      this.runtimeService.getCachedProviders(true)?.[
+        dto.leadProvider ?? 'antigravity'
+      ],
+    );
   }
 
   /**
@@ -187,10 +195,7 @@ export class RoomsController {
   }
 
   @Get('rooms/:roomId/files')
-  listFiles(
-    @Param('roomId') roomId: string,
-    @Query('path') subPath?: string,
-  ) {
+  listFiles(@Param('roomId') roomId: string, @Query('path') subPath?: string) {
     return this.roomsService.listRoomFiles(roomId, subPath ?? '');
   }
 
@@ -204,7 +209,11 @@ export class RoomsController {
 
   @Post('rooms/:roomId/agents')
   addAgent(@Param('roomId') roomId: string, @Body() dto: AddAgentDto) {
-    return this.roomsService.addAgent(roomId, dto, this.runtimeService.getCachedProviders(true)?.[dto.provider]);
+    return this.roomsService.addAgent(
+      roomId,
+      dto,
+      this.runtimeService.getCachedProviders(true)?.[dto.provider],
+    );
   }
 
   @Patch('rooms/:roomId/agents/:agentId')
@@ -213,7 +222,12 @@ export class RoomsController {
     @Param('agentId') agentId: string,
     @Body() dto: UpdateAgentDto,
   ) {
-    return this.roomsService.updateAgent(roomId, agentId, dto, this.runtimeService.getCachedProviders(true) ?? undefined);
+    return this.roomsService.updateAgent(
+      roomId,
+      agentId,
+      dto,
+      this.runtimeService.getCachedProviders(true) ?? undefined,
+    );
   }
 
   @Delete('rooms/:roomId/agents/:agentId')
@@ -514,15 +528,14 @@ export class RoomsController {
     return this.runtimeService.listRoomTasks(
       roomId,
       parseIntQuery(limit, 50, { min: 1, max: 500 }),
-      typeof agentId === 'string' && agentId.trim() ? agentId.trim() : undefined,
+      typeof agentId === 'string' && agentId.trim()
+        ? agentId.trim()
+        : undefined,
     );
   }
 
   @Post('rooms/:roomId/tasks/wait')
-  waitForTasks(
-    @Param('roomId') roomId: string,
-    @Body() body: WaitForTasksDto,
-  ) {
+  waitForTasks(@Param('roomId') roomId: string, @Body() body: WaitForTasksDto) {
     const room = this.roomsService.getRoom(roomId);
     if (body?.taskIds !== undefined && !Array.isArray(body.taskIds)) {
       throw new BadRequestException('taskIds must be an array of task IDs');
@@ -535,10 +548,7 @@ export class RoomsController {
   }
 
   @Get('rooms/:roomId/tasks/:taskId')
-  getTask(
-    @Param('roomId') roomId: string,
-    @Param('taskId') taskId: string,
-  ) {
+  getTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
     this.roomsService.getRoom(roomId);
     return this.runtimeService.getTaskOrThrow(roomId, taskId);
   }
@@ -593,12 +603,18 @@ export class RoomsController {
 
   @Post('rooms/:roomId/tasks/:taskId/review')
   reviewTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
-    return this.runtimeService.reviewTask(this.roomsService.getRoom(roomId), taskId);
+    return this.runtimeService.reviewTask(
+      this.roomsService.getRoom(roomId),
+      taskId,
+    );
   }
 
   @Post('rooms/:roomId/tasks/:taskId/rework')
   reworkTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
-    return this.runtimeService.reworkTask(this.roomsService.getRoom(roomId), taskId);
+    return this.runtimeService.reworkTask(
+      this.roomsService.getRoom(roomId),
+      taskId,
+    );
   }
 
   @Post('rooms/:roomId/tasks/:taskId/merge')
@@ -695,10 +711,7 @@ export class RoomsController {
   }
 
   @Post('rooms/:roomId/mcp')
-  upsertMcp(
-    @Param('roomId') roomId: string,
-    @Body() body: McpServerDto,
-  ) {
+  upsertMcp(@Param('roomId') roomId: string, @Body() body: McpServerDto) {
     return this.roomsService.upsertMcpServer(roomId, body);
   }
 

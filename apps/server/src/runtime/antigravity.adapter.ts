@@ -16,8 +16,12 @@ import { getServerSessionToken } from '../common/local-auth';
 import { BaseCliAdapter, type CoalescingEmitter } from './base-cli.adapter';
 import { modelSettings } from '../common/cli-effort';
 
-const AGY_AUTH_MESSAGE = 'agy 登录已失效或尚未登录。请在本机终端运行 agy 完成登录，再重试任务。';
-const needsLogin = (text: string) => /Authentication required|Please (?:visit .* to )?log in|not (?:logged|signed) in|unauthenticated/i.test(text);
+const AGY_AUTH_MESSAGE =
+  'agy 登录已失效或尚未登录。请在本机终端运行 agy 完成登录，再重试任务。';
+const needsLogin = (text: string) =>
+  /Authentication required|Please (?:visit .* to )?log in|not (?:logged|signed) in|unauthenticated/i.test(
+    text,
+  );
 
 const FALLBACK_AGY_MODELS: ProviderModelOption[] = [
   { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
@@ -75,18 +79,29 @@ function handleAgyJsonLine(
   if (type === 'result' && result?.status && result.status !== 'SUCCESS') {
     state.runFailure = `agy 执行未完成（${String(result.status)}）：${String(result.error ?? result.response ?? '请查看任务日志')}`;
   }
-  if (type === 'step_update' && parsed.step_update && typeof parsed.step_update === 'object') {
+  if (
+    type === 'step_update' &&
+    parsed.step_update &&
+    typeof parsed.step_update === 'object'
+  ) {
     const step = parsed.step_update as Record<string, unknown>;
     const stepType = String(step.step_type ?? '');
     if (step.state === 'ACTIVE' && /tool|command|mcp/.test(stepType)) {
       emitter.emit('calling_mcp', `调用工具: ${stepType}`, line);
-    } else if (stepType === 'agent_response' && typeof step.text_delta === 'string') {
+    } else if (
+      stepType === 'agent_response' &&
+      typeof step.text_delta === 'string'
+    ) {
       emitter.emit('writing', '生成回复中...', line);
     }
     return;
   }
   if (type.includes('tool')) {
-    emitter.emit('calling_mcp', `调用工具: ${String(parsed.name ?? 'tool')}`, line);
+    emitter.emit(
+      'calling_mcp',
+      `调用工具: ${String(parsed.name ?? 'tool')}`,
+      line,
+    );
   } else {
     emitter.emit('writing', '生成回复中...', line);
   }
@@ -97,7 +112,9 @@ export class AntigravityAdapter extends BaseCliAdapter {
   readonly provider = 'antigravity' as const;
 
   /** RuntimeService owns the cache. Every explicit recheck must query the current account. */
-  private async fetchModels(): Promise<Pick<ProviderAvailability, 'models' | 'reason'>> {
+  private async fetchModels(): Promise<
+    Pick<ProviderAvailability, 'models' | 'reason'>
+  > {
     const res = await this.captureCliOutput(
       resolveSafeCliBinary('agy'),
       ['models'],
@@ -108,7 +125,10 @@ export class AntigravityAdapter extends BaseCliAdapter {
       return { models: FALLBACK_AGY_MODELS, reason: AGY_AUTH_MESSAGE };
     }
     if (res.timedOut) {
-      return { models: FALLBACK_AGY_MODELS, reason: 'agy 模型列表请求超时，暂用本地预设。' };
+      return {
+        models: FALLBACK_AGY_MODELS,
+        reason: 'agy 模型列表请求超时，暂用本地预设。',
+      };
     }
     if (!res.spawned || res.code !== 0) {
       return { models: FALLBACK_AGY_MODELS, reason: 'agy 模型列表检测失败。' };
@@ -126,7 +146,10 @@ export class AntigravityAdapter extends BaseCliAdapter {
       }
     }
     if (parsed.length === 0) {
-      return { models: FALLBACK_AGY_MODELS, reason: 'agy 模型列表为空，暂用本地预设。' };
+      return {
+        models: FALLBACK_AGY_MODELS,
+        reason: 'agy 模型列表为空，暂用本地预设。',
+      };
     }
     return { models: parsed };
   }
@@ -148,9 +171,14 @@ export class AntigravityAdapter extends BaseCliAdapter {
       available: res.spawned && res.code === 0,
       version: res.spawned ? res.stdout.trim() || undefined : undefined,
     };
-    if (!versionRes.available) return { ...versionRes, models: FALLBACK_AGY_MODELS };
+    if (!versionRes.available)
+      return { ...versionRes, models: FALLBACK_AGY_MODELS };
     const catalog = await this.fetchModels();
-    return { ...versionRes, ...catalog, available: catalog.reason !== AGY_AUTH_MESSAGE };
+    return {
+      ...versionRes,
+      ...catalog,
+      available: catalog.reason !== AGY_AUTH_MESSAGE,
+    };
   }
 
   async runTask(
@@ -176,8 +204,14 @@ export class AntigravityAdapter extends BaseCliAdapter {
     const composedPrompt = sections.join('\n\n');
 
     const emitter = this.createEmitter(request, onEvent);
-    const { model: selectedModel, reasoningEffort } = modelSettings(this.provider, request.agent.model, request.agent.reasoningEffort);
-    const safeSessionId = review ? undefined : sanitizeCliIdentifier(request.sessionId, 'sessionId');
+    const { model: selectedModel, reasoningEffort } = modelSettings(
+      this.provider,
+      request.agent.model,
+      request.agent.reasoningEffort,
+    );
+    const safeSessionId = review
+      ? undefined
+      : sanitizeCliIdentifier(request.sessionId, 'sessionId');
     const modelTag = selectedModel ? ` (${selectedModel})` : '';
 
     emitter.emit(
@@ -222,10 +256,13 @@ export class AntigravityAdapter extends BaseCliAdapter {
       args,
       cwd,
       env: buildEnvWithGit({
-        AGENT_OFFICE_SESSION_TOKEN: review ? undefined : getServerSessionToken(),
+        AGENT_OFFICE_SESSION_TOKEN: review
+          ? undefined
+          : getServerSessionToken(),
         AGENT_OFFICE_ROOM_ID: request.room.id,
         AGENT_OFFICE_AGENT_ID: request.agent.id,
-        AGENT_OFFICE_ROLE: !review && request.agent.roleType === 'lead' ? 'lead' : 'worker',
+        AGENT_OFFICE_ROLE:
+          !review && request.agent.roleType === 'lead' ? 'lead' : 'worker',
         ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
         ...scratchEnv(request.scratchDir),
       }),
@@ -248,7 +285,11 @@ export class AntigravityAdapter extends BaseCliAdapter {
         if (review && code === 0 && !state.finalResponse?.trim()) {
           state.runFailure ??= 'Antigravity 未返回完整的复查结论。';
         }
-        if (code === 0 && !state.runFailure && state.finalResponse !== undefined) {
+        if (
+          code === 0 &&
+          !state.runFailure &&
+          state.finalResponse !== undefined
+        ) {
           onOutput?.(
             JSON.stringify({
               type: 'agy.result',
@@ -258,7 +299,10 @@ export class AntigravityAdapter extends BaseCliAdapter {
             'stdout',
           );
         }
-        return { failure: state.runFailure, output: state.finalResponse?.trim() };
+        return {
+          failure: state.runFailure,
+          output: state.finalResponse?.trim(),
+        };
       },
     });
   }

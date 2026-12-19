@@ -1,14 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { WorktreeService } = require('../apps/server/dist/runtime/worktree.service.js');
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, windowsHide: true, stdio: 'pipe' });
+const {
+  WorktreeService,
+} = require('../apps/server/dist/runtime/worktree.service.js');
+const git = (cwd, ...args) =>
+  execFileSync('git', args, { cwd, windowsHide: true, stdio: 'pipe' });
 const original = 'first\nsecond\nthird\nfourth\nlast\n';
 const edited = original.replace('first', 'worker');
 
@@ -27,16 +37,23 @@ async function fixture(t) {
   git(room, 'add', '.');
   git(room, 'commit', '-m', 'base');
   const svc = new WorktreeService({ syncRoomToDir: async () => {} });
-  const { worktreePath: wt } = await svc.prepareWorkerWorkspace({ folderPath: room }, { id: 'worker' }, 'task');
+  const { worktreePath: wt } = await svc.prepareWorkerWorkspace(
+    { folderPath: room },
+    { id: 'worker' },
+    'task',
+  );
   assert.ok(wt);
   return {
-    room, wt, svc,
+    room,
+    wt,
+    svc,
     fingerprint: () => svc.reviewFingerprint(room, wt),
-    merge: expected => svc.applyWorktreeChangesToMain(room, wt, 'task', expected),
+    merge: (expected) =>
+      svc.applyWorktreeChangesToMain(room, wt, 'task', expected),
   };
 }
 
-test('review includes committed, deleted and untracked binary content but ignores managed files', async t => {
+test('review includes committed, deleted and untracked binary content but ignores managed files', async (t) => {
   const { room, wt, svc, fingerprint, merge } = await fixture(t);
   writeFileSync(join(wt, '.factory/mcp.json'), '{"sync":1}');
   assert.deepEqual(await svc.verifiedChanges(room, wt), []);
@@ -49,7 +66,9 @@ test('review includes committed, deleted and untracked binary content but ignore
   bytes[0] = 0;
   writeFileSync(join(wt, 'logo.bin'), bytes);
   assert.deepEqual(await svc.verifiedChanges(room, wt), [
-    { path: 'gone.txt', status: 'D' }, { path: 'logo.bin', status: 'A' }, { path: '翻译 fr.txt', status: 'A' },
+    { path: 'gone.txt', status: 'D' },
+    { path: 'logo.bin', status: 'A' },
+    { path: '翻译 fr.txt', status: 'A' },
   ]);
   const approved = await fingerprint();
   assert.match(approved, /^[a-f0-9]{64}$/);
@@ -71,7 +90,7 @@ test('review includes committed, deleted and untracked binary content but ignore
   assert.equal(existsSync(join(room, 'logo.bin')), false);
 });
 
-test('a main edit invalidates approval; even a clean three-way merge cannot introduce unreviewed bytes', async t => {
+test('a main edit invalidates approval; even a clean three-way merge cannot introduce unreviewed bytes', async (t) => {
   const { room, wt, fingerprint, merge } = await fixture(t);
   writeFileSync(join(wt, 'page.txt'), edited);
   const approved = await fingerprint();
@@ -86,10 +105,13 @@ test('a main edit invalidates approval; even a clean three-way merge cannot intr
   assert.equal(readFileSync(join(room, 'page.txt'), 'utf8'), concurrent);
   // Workspaces without mandatory review retain the original three-way behavior.
   assert.equal((await merge()).merged, true);
-  assert.equal(readFileSync(join(room, 'page.txt'), 'utf8'), edited.replace('last', 'main'));
+  assert.equal(
+    readFileSync(join(room, 'page.txt'), 'utf8'),
+    edited.replace('last', 'main'),
+  );
 });
 
-test('changes while planning the merge stop it before the first write', async t => {
+test('changes while planning the merge stop it before the first write', async (t) => {
   const { room, wt, svc, fingerprint, merge } = await fixture(t);
   writeFileSync(join(wt, 'page.txt'), edited);
   const approved = await fingerprint();
@@ -103,7 +125,7 @@ test('changes while planning the merge stop it before the first write', async t 
   assert.equal(readFileSync(join(room, 'page.txt'), 'utf8'), original);
 });
 
-test('a clean Windows CRLF checkout matches its LF baseline without changing the reviewed bytes', async t => {
+test('a clean Windows CRLF checkout matches its LF baseline without changing the reviewed bytes', async (t) => {
   const { room, wt, fingerprint, merge } = await fixture(t);
   git(room, 'config', 'core.autocrlf', 'true');
   writeFileSync(join(room, 'page.txt'), original.replaceAll('\n', '\r\n'));
@@ -114,7 +136,7 @@ test('a clean Windows CRLF checkout matches its LF baseline without changing the
   assert.equal(readFileSync(join(room, 'page.txt'), 'utf8'), candidate);
 });
 
-test('an unresolved Git index blocks verification even when diff reports an ordinary edit', async t => {
+test('an unresolved Git index blocks verification even when diff reports an ordinary edit', async (t) => {
   const { room, wt, svc, fingerprint } = await fixture(t);
   writeFileSync(join(room, 'page.txt'), 'main');
   git(room, 'commit', '-am', 'main edit');
@@ -126,7 +148,7 @@ test('an unresolved Git index blocks verification even when diff reports an ordi
   await assert.rejects(fingerprint, /Git 冲突/);
 });
 
-test('unreadable Git baseline or missing metadata is never treated as an empty worktree', async t => {
+test('unreadable Git baseline or missing metadata is never treated as an empty worktree', async (t) => {
   const { room, wt, svc, fingerprint, merge } = await fixture(t);
   writeFileSync(join(wt, 'page.txt'), edited);
   const approved = await fingerprint();

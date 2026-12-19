@@ -57,16 +57,21 @@ export class WorktreeJanitor {
 
   private async sweepOnce(nowMs: number): Promise<number> {
     const rooms = this.stateStore.listRegisteredRooms();
-    const folderByRoom = new Map(rooms.map((r) => [r.roomId, r.folderPath] as const));
+    const folderByRoom = new Map(
+      rooms.map((r) => [r.roomId, r.folderPath] as const),
+    );
     for (const room of rooms) {
-      await this.worktreeService.pruneWorktrees(room.folderPath).catch(() => undefined);
+      await this.worktreeService
+        .pruneWorktrees(room.folderPath)
+        .catch(() => undefined);
     }
 
     const cutoffIso = new Date(nowMs - this.retentionMs).toISOString();
     const candidates = new Map<string, string>();
     for (const task of this.stateStore.listMergedWorktreeTasks(cutoffIso)) {
       const folder = folderByRoom.get(task.roomId);
-      if (folder && task.worktreePath) candidates.set(task.worktreePath, folder);
+      if (folder && task.worktreePath)
+        candidates.set(task.worktreePath, folder);
     }
 
     let removed = 0;
@@ -76,7 +81,12 @@ export class WorktreeJanitor {
       if (!newest?.mergedAt || newest.mergedAt >= cutoffIso) continue;
       if (!history.every((t) => isTerminalTaskStatus(t.status))) continue;
       const mergedAtMs = Date.parse(newest.mergedAt);
-      if (!(await this.worktreeService.isWorktreeUnchangedSince(worktreePath, mergedAtMs))) {
+      if (
+        !(await this.worktreeService.isWorktreeUnchangedSince(
+          worktreePath,
+          mergedAtMs,
+        ))
+      ) {
         continue;
       }
       const res = await this.worktreeService

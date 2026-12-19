@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentProfile, RoomConfig, TaskRecord } from '@agent-office/shared';
+import type {
+  AgentProfile,
+  RoomConfig,
+  TaskRecord,
+} from '@agent-office/shared';
 import type { OfficeGateway } from '../gateway/office.gateway';
 import type { StateStoreService } from '../store/state-store.service';
-import { isTerminalTaskStatus, TERMINAL_SETTLEMENT, type TaskSettlement } from './task-status';
+import {
+  isTerminalTaskStatus,
+  TERMINAL_SETTLEMENT,
+  type TaskSettlement,
+} from './task-status';
 
 /**
  * Insertion-ordered set that evicts its oldest entries beyond `capacity`, so long-running servers
@@ -64,7 +72,8 @@ export class FanInBarrierCoordinator {
     private readonly dispatchLeadWake: LeadWakeDispatcher,
     private readonly settlement: TaskSettlement = TERMINAL_SETTLEMENT,
     /** Re-reads the room so a wake-up targets the current Lead/agents rather than a stale snapshot. */
-    private readonly resolveRoom: (room: RoomConfig) => RoomConfig = (room) => room,
+    private readonly resolveRoom: (room: RoomConfig) => RoomConfig = (room) =>
+      room,
   ) {}
 
   get pendingCount(): number {
@@ -88,7 +97,11 @@ export class FanInBarrierCoordinator {
    * Drops barriers so a stopped Lead is not woken later. Without `parentTaskId` every barrier
    * owned by that Lead in the room is dropped.
    */
-  dropForLead(roomId: string, leadAgentId: string, parentTaskId?: string): void {
+  dropForLead(
+    roomId: string,
+    leadAgentId: string,
+    parentTaskId?: string,
+  ): void {
     for (const [parentId, entry] of Array.from(this.pending.entries())) {
       if (
         entry.room.id === roomId &&
@@ -132,7 +145,9 @@ export class FanInBarrierCoordinator {
       });
     }
 
-    const activeCount = siblings.filter((s) => !this.settlement.settled(s)).length;
+    const activeCount = siblings.filter(
+      (s) => !this.settlement.settled(s),
+    ).length;
     const doneCount = siblings.length - activeCount;
     const lead = room.agents.find((a) => a.id === room.leadAgentId);
     if (activeCount > 0 && lead) {
@@ -186,7 +201,10 @@ export class FanInBarrierCoordinator {
       }
 
       entry.room = this.resolveRoom(entry.room);
-      const siblings = this.stateStore.listChildTasks(entry.room.id, parentTaskId);
+      const siblings = this.stateStore.listChildTasks(
+        entry.room.id,
+        parentTaskId,
+      );
       if (siblings.length === 0) {
         this.pending.delete(parentTaskId);
         continue;
@@ -198,7 +216,9 @@ export class FanInBarrierCoordinator {
       for (const d of newlyDone) entry.notifiedIds.add(d.id);
 
       const remaining = siblings.filter((s) => !this.settlement.settled(s));
-      const lead = entry.room.agents.find((a) => a.id === entry.room.leadAgentId);
+      const lead = entry.room.agents.find(
+        (a) => a.id === entry.room.leadAgentId,
+      );
 
       if (remaining.length > 0) {
         if (newlyDone.length > 0 && lead) {
@@ -223,7 +243,12 @@ export class FanInBarrierCoordinator {
       if (siblings.every((s) => this.delivered.has(s.id)) || !lead) continue;
 
       this.markDelivered(siblings.map((s) => s.id));
-      this.wakeLeadWithConsolidatedResults(entry.room, lead, siblings, parentTask);
+      this.wakeLeadWithConsolidatedResults(
+        entry.room,
+        lead,
+        siblings,
+        parentTask,
+      );
     }
   }
 
@@ -244,23 +269,34 @@ export class FanInBarrierCoordinator {
       bubbleText: `已收齐全部汇报 (${completedSiblings.length}/${completedSiblings.length})，已唤醒，正在汇总…`,
     });
 
-    const sections = completedSiblings.map((t) => this.settlement.latest(t)).map((t, idx) =>
-      [
-        `### [${idx + 1}/${completedSiblings.length}] ${t.agentName} (${t.agentId})`,
-        `- 任务 ID: ${t.id}`,
-        `- 终态: ${t.status}`,
-        ...(t.review
-          ? ['- 独立验收：' + t.review.status + '；' + t.review.issues.join('；').slice(0, 1200),
-            ...(t.review.decisionBy === 'lead'
-              ? ['- 需要主管判断，自动处理已停止。请说明阻塞原因与下一步，不重复派单。']
-              : [])]
-          : []),
-        ...(t.worktreeBranch ? [`- Git Worktree 分支: ${t.worktreeBranch}`] : []),
-        ...(t.logPath ? [`- 溢写日志句柄 (Spill Log): ${t.logPath}`] : []),
-        ...(t.error ? [`- 错误详情: ${t.error}`] : []),
-        `- Inline 摘要:\n${t.summary ?? '(无摘要输出)'}`,
-      ].join('\n'),
-    );
+    const sections = completedSiblings
+      .map((t) => this.settlement.latest(t))
+      .map((t, idx) =>
+        [
+          `### [${idx + 1}/${completedSiblings.length}] ${t.agentName} (${t.agentId})`,
+          `- 任务 ID: ${t.id}`,
+          `- 终态: ${t.status}`,
+          ...(t.review
+            ? [
+                '- 独立验收：' +
+                  t.review.status +
+                  '；' +
+                  t.review.issues.join('；').slice(0, 1200),
+                ...(t.review.decisionBy === 'lead'
+                  ? [
+                      '- 需要主管判断，自动处理已停止。请说明阻塞原因与下一步，不重复派单。',
+                    ]
+                  : []),
+              ]
+            : []),
+          ...(t.worktreeBranch
+            ? [`- Git Worktree 分支: ${t.worktreeBranch}`]
+            : []),
+          ...(t.logPath ? [`- 溢写日志句柄 (Spill Log): ${t.logPath}`] : []),
+          ...(t.error ? [`- 错误详情: ${t.error}`] : []),
+          `- Inline 摘要:\n${t.summary ?? '(无摘要输出)'}`,
+        ].join('\n'),
+      );
 
     const callbackPrompt = [
       `[团队任务全部回执汇总 (${completedSiblings.length}/${completedSiblings.length})]`,

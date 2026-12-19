@@ -23,7 +23,12 @@ import { WorkflowsController } from './workflows/workflows.controller';
  * - Isolated Git worktrees, process watchdog, and dual-CLI runtime (`RuntimeService`)
  */
 @Module({
-  controllers: [RoomsController, RoomRecoveryController, SnapshotController, WorkflowsController],
+  controllers: [
+    RoomsController,
+    RoomRecoveryController,
+    SnapshotController,
+    WorkflowsController,
+  ],
   providers: [
     StateStoreService,
     SnapshotService,

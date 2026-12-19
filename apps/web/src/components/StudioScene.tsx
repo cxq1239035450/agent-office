@@ -62,12 +62,12 @@ const ORIGIN: IsoOrigin = { cx: 454, cy: 124 };
  */
 const LEAD_COORD: [number, number] = [80, 304];
 const WORKER_COORDS: ReadonlyArray<[number, number]> = [
-  [96, 194],  // #2
+  [96, 194], // #2
   [212, 194], // #3
-  [96, 80],   // #4
-  [212, 80],  // #5
+  [96, 80], // #4
+  [212, 80], // #5
   [208, 310], // #6
-  [328, 80],  // #7
+  [328, 80], // #7
   [328, 194], // #8
   [326, 310], // #9
 ];
@@ -100,11 +100,15 @@ function resolveEffectiveStatus(
   const rtBusy =
     runtime && runtime.status !== "idle" && runtime.status !== "error";
   // A seat's runtime frame may still describe an earlier task; only trust it for the active one.
-  const step = activeTask && runtime?.taskId === activeTask.id ? liveStep(activeTask, runtime) : undefined;
+  const step =
+    activeTask && runtime?.taskId === activeTask.id
+      ? liveStep(activeTask, runtime)
+      : undefined;
   if (rtBusy && (!activeTask || step)) {
     return {
       status: runtime.status,
-      liveText: step || runtime.bubbleText?.trim() || STATUS_LABELS[runtime.status],
+      liveText:
+        step || runtime.bubbleText?.trim() || STATUS_LABELS[runtime.status],
       activeTask,
     };
   }
@@ -125,7 +129,11 @@ function resolveEffectiveStatus(
     }
     return {
       status: "thinking",
-      liveText: activeTask.reviewOf ? "独立复查中" : activeTask.reworkOf ? "返工修复中" : "正在执行任务…",
+      liveText: activeTask.reviewOf
+        ? "独立复查中"
+        : activeTask.reworkOf
+          ? "返工修复中"
+          : "正在执行任务…",
       activeTask,
     };
   }
@@ -380,7 +388,13 @@ const DispatchLink = memo(function DispatchLink({
   activeTask?: TaskRecord;
 }) {
   const runtime = useAgentRuntime(roomId, agent.id);
-  const eff = resolveEffectiveStatus(agent, false, preview, runtime, activeTask);
+  const eff = resolveEffectiveStatus(
+    agent,
+    false,
+    preview,
+    runtime,
+    activeTask,
+  );
   if (!isWorkingStatus(eff.status) || !sender || sender === slot) return null;
   const [leadX, leadY] = isoPt(ORIGIN, sender.u + 10, sender.v - 4, 2);
   const [tx, ty] = isoPt(ORIGIN, slot.u, slot.v + 8, 2);
@@ -421,7 +435,8 @@ const SeatStation = memo(function SeatStation({
   const runtime = useAgentRuntime(roomId, agent?.id);
   const [sx, sy] = isoPt(ORIGIN, slot.u, slot.v, 0);
   const status = agent
-    ? resolveEffectiveStatus(agent, slot.isLead, preview, runtime, activeTask).status
+    ? resolveEffectiveStatus(agent, slot.isLead, preview, runtime, activeTask)
+        .status
     : "idle";
   const isWorking = !!agent && isWorkingStatus(status);
   const spriteKey = agent
@@ -553,7 +568,13 @@ const SeatPill = memo(function SeatPill({
   const defaultModel = useOfficeStore(
     (s) => s.providerCatalog[agent.provider]?.defaultModel,
   );
-  const eff = resolveEffectiveStatus(agent, slot.isLead, preview, runtime, activeTask);
+  const eff = resolveEffectiveStatus(
+    agent,
+    slot.isLead,
+    preview,
+    runtime,
+    activeTask,
+  );
   const status = eff.status;
   const text = eff.liveText;
   const isWorking = isWorkingStatus(status);
@@ -563,7 +584,9 @@ const SeatPill = memo(function SeatPill({
     (preview
       ? agent.provider === "codex"
         ? "gpt-6.2-astra"
-        : agent.provider === "antigravity" ? "gemini-4-carbon" : undefined
+        : agent.provider === "antigravity"
+          ? "gemini-4-carbon"
+          : undefined
       : defaultModel?.trim()) ||
     ENGINE_LABELS[agent.provider];
 
@@ -644,12 +667,20 @@ export const StudioScene = memo(function StudioScene({
     agent ? activeTasks.find((t) => t.agentId === agent.id) : undefined;
   // Internal handoffs start at the previous participant. Direct chats have no lead dispatch.
   const senderFor = (task: TaskRecord | undefined) => {
-    if (!preview && (task?.routeMode !== "delegated" || task.status === "queued")) return undefined;
+    if (
+      !preview &&
+      (task?.routeMode !== "delegated" || task.status === "queued")
+    )
+      return undefined;
     const sourceId = task?.reviewOf ?? task?.reworkOf;
-    const source = sourceId ? tasks.find((t) => t.id === sourceId && t.roomId === room.id) : undefined;
+    const source = sourceId
+      ? tasks.find((t) => t.id === sourceId && t.roomId === room.id)
+      : undefined;
     const senderId = task?.reviewOf
       ? source?.agentId
-      : task?.reworkOf ? source?.review?.reviewerId : room.leadAgentId;
+      : task?.reworkOf
+        ? source?.review?.reviewerId
+        : room.leadAgentId;
     return slots.find((s) => s.agent && s.agent.id === senderId);
   };
 

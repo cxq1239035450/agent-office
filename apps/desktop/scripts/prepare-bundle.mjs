@@ -61,10 +61,8 @@ await Promise.all([
 ]);
 
 console.log('[4/4] Copying web assets...');
-cpSync(
-  resolve(repoRoot, 'apps', 'web', 'dist'),
-  resolve(bundleDir, 'web'),
-  { recursive: true },
-);
+cpSync(resolve(repoRoot, 'apps', 'web', 'dist'), resolve(bundleDir, 'web'), {
+  recursive: true,
+});
 
 console.log('Desktop bundle ready at apps/desktop/app-bundle/');

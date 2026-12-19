@@ -85,7 +85,13 @@ function leadOnly(message: string): ToolResult | undefined {
  */
 function resolveSelfOr(agentId: string | undefined): string | ToolResult {
   const target = agentId ?? SELF_AGENT_ID;
-  return target ?? textResult('No agent identity is configured for this session; pass agentId explicitly.', true);
+  return (
+    target ??
+    textResult(
+      'No agent identity is configured for this session; pass agentId explicitly.',
+      true,
+    )
+  );
 }
 
 function resolveWritableAgent(
@@ -109,15 +115,42 @@ function brief(text?: string) {
 
 /** Keep the roster small. Internal prompts and raw review reports belong to the single-task lookup. */
 function taskPreview(task: TaskRecord) {
-  const { id, agentId, agentName, status, createdAt, parentTaskId, reviewOf, reworkOf, review } = task;
-  const prompt = reviewOf ? '独立复查' : reworkOf ? '按复查意见返工'
-    : task.routeMode === 'router' && parentTaskId ? '汇总团队回执' : brief(task.prompt);
+  const {
+    id,
+    agentId,
+    agentName,
+    status,
+    createdAt,
+    parentTaskId,
+    reviewOf,
+    reworkOf,
+    review,
+  } = task;
+  const prompt = reviewOf
+    ? '独立复查'
+    : reworkOf
+      ? '按复查意见返工'
+      : task.routeMode === 'router' && parentTaskId
+        ? '汇总团队回执'
+        : brief(task.prompt);
   return {
-    id, agentId, agentName, status, createdAt, parentTaskId, reviewOf, reworkOf, prompt,
+    id,
+    agentId,
+    agentName,
+    status,
+    createdAt,
+    parentTaskId,
+    reviewOf,
+    reworkOf,
+    prompt,
     summary: reviewOf ? undefined : brief(task.summary),
     review: review && {
-      status: review.status, round: review.round, reviewerId: review.reviewerId, decisionBy: review.decisionBy,
-      reviewTaskId: review.reviewTaskId, reworkTaskId: review.reworkTaskId,
+      status: review.status,
+      round: review.round,
+      reviewerId: review.reviewerId,
+      decisionBy: review.decisionBy,
+      reviewTaskId: review.reviewTaskId,
+      reworkTaskId: review.reworkTaskId,
     },
   };
 }
@@ -141,87 +174,94 @@ server.tool(
   },
 );
 
-if (AGENT_ROLE === 'lead') server.tool(
-  'delegate_task',
-  'Assign a scoped task to an isolated worker. Dispatch independent tasks in parallel, then call wait_for_tasks with the returned IDs, even for one assignment. A different model reviews changes. Clear first-round defects go directly to the original worker for one repair and another review. The lead handles blockers and repeated failures. Do not duplicate QA or repair tasks, edit the main folder or merge changes yourself.',
-  {
-    agentId: id().describe('Target worker agent ID'),
-    instruction: z
-      .string()
-      .trim()
-      .min(1)
-      .max(TEXT_MAX)
-      .describe('Actionable task instruction for the worker'),
-    mandate: z
-      .string()
-      .max(TEXT_MAX)
-      .optional()
-      .describe(
-        'Immutable scope boundary & constraints (e.g., allowed files, prohibited operations, acceptance criteria)',
-      ),
-    wait: z
-      .boolean()
-      .optional()
-      .describe(
-        'False (default) returns the task record with id immediately. True waits for CLI execution and returns the final task record with its summary and available review (prefer false + wait_for_tasks for long work). Execution completion alone is not acceptance.',
-      ),
-    isolateWorktree: z
-      .boolean()
-      .optional()
-      .describe('Keep true (default) for all changes so they can be reviewed in an isolated Git worktree.'),
-    autoWakeLead: z
-      .boolean()
-      .optional()
-      .describe(
-        'Automatically wake the Lead Agent with an Inline Summary callback once this background worker completes (default: false)',
-      ),
-  },
-  SAFE_ORCHESTRATOR_WRITE_TOOL,
-  async ({
-    agentId,
-    instruction,
-    mandate,
-    wait = false,
-    isolateWorktree = true,
-    autoWakeLead = false,
-  }) => {
-    const denied = leadOnly(
-      'Workers cannot recursively delegate tasks. Complete your Mandate or report back to the Router.',
-    );
-    if (denied) return denied;
-
-    const body: DispatchTaskRequest = {
-      prompt: instruction,
-      routeMode: 'delegated',
-      parentTaskId: CURRENT_TASK_ID,
-      mandate,
-      async: !wait,
-      isolateWorktree,
-      autoWakeLead,
-    };
-    if (wait) {
-      return toToolResult(
-        await dispatchAndWait(
-          api,
-          {
-            dispatch: `${agentPath(agentId)}/dispatch`,
-            wait: `${roomPath}/tasks/wait`,
-            task: (taskId) => `${roomPath}/tasks/${encodeURIComponent(taskId)}`,
-          },
-          body,
-          { waiterTaskId: CURRENT_TASK_ID, timeoutMs: SYNC_DISPATCH_TIMEOUT_MS },
+if (AGENT_ROLE === 'lead')
+  server.tool(
+    'delegate_task',
+    'Assign a scoped task to an isolated worker. Dispatch independent tasks in parallel, then call wait_for_tasks with the returned IDs, even for one assignment. A different model reviews changes. Clear first-round defects go directly to the original worker for one repair and another review. The lead handles blockers and repeated failures. Do not duplicate QA or repair tasks, edit the main folder or merge changes yourself.',
+    {
+      agentId: id().describe('Target worker agent ID'),
+      instruction: z
+        .string()
+        .trim()
+        .min(1)
+        .max(TEXT_MAX)
+        .describe('Actionable task instruction for the worker'),
+      mandate: z
+        .string()
+        .max(TEXT_MAX)
+        .optional()
+        .describe(
+          'Immutable scope boundary & constraints (e.g., allowed files, prohibited operations, acceptance criteria)',
         ),
+      wait: z
+        .boolean()
+        .optional()
+        .describe(
+          'False (default) returns the task record with id immediately. True waits for CLI execution and returns the final task record with its summary and available review (prefer false + wait_for_tasks for long work). Execution completion alone is not acceptance.',
+        ),
+      isolateWorktree: z
+        .boolean()
+        .optional()
+        .describe(
+          'Keep true (default) for all changes so they can be reviewed in an isolated Git worktree.',
+        ),
+      autoWakeLead: z
+        .boolean()
+        .optional()
+        .describe(
+          'Automatically wake the Lead Agent with an Inline Summary callback once this background worker completes (default: false)',
+        ),
+    },
+    SAFE_ORCHESTRATOR_WRITE_TOOL,
+    async ({
+      agentId,
+      instruction,
+      mandate,
+      wait = false,
+      isolateWorktree = true,
+      autoWakeLead = false,
+    }) => {
+      const denied = leadOnly(
+        'Workers cannot recursively delegate tasks. Complete your Mandate or report back to the Router.',
       );
-    }
-    const result = await api.request<DispatchTaskResponse>(
-      'POST',
-      `${agentPath(agentId)}/dispatch`,
-      body,
-    );
-    // Inline & Spill: return structured task metadata + concise Inline summary + Spill log handle
-    return toToolResult(result, (data) => data?.task ?? data);
-  },
-);
+      if (denied) return denied;
+
+      const body: DispatchTaskRequest = {
+        prompt: instruction,
+        routeMode: 'delegated',
+        parentTaskId: CURRENT_TASK_ID,
+        mandate,
+        async: !wait,
+        isolateWorktree,
+        autoWakeLead,
+      };
+      if (wait) {
+        return toToolResult(
+          await dispatchAndWait(
+            api,
+            {
+              dispatch: `${agentPath(agentId)}/dispatch`,
+              wait: `${roomPath}/tasks/wait`,
+              task: (taskId) =>
+                `${roomPath}/tasks/${encodeURIComponent(taskId)}`,
+            },
+            body,
+            {
+              waiterTaskId: CURRENT_TASK_ID,
+              timeoutMs: SYNC_DISPATCH_TIMEOUT_MS,
+            },
+          ),
+        );
+      }
+      const result = await api.request<DispatchTaskResponse>(
+        'POST',
+        `${agentPath(agentId)}/dispatch`,
+        body,
+      );
+      // Inline & Spill: return structured task metadata + concise Inline summary + Spill log handle
+      return toToolResult(result, (data) => data?.task ?? data);
+    },
+  );
 
 if (AGENT_ROLE === 'lead') {
   const workflowPath = `${roomPath}/workflows`;
@@ -259,44 +299,45 @@ if (AGENT_ROLE === 'lead') {
   );
 }
 
-if (AGENT_ROLE === 'lead') server.tool(
-  'wait_for_tasks',
-  'Wait without polling for all delegated tasks, including automatic review and rework. On timeout wait again only for pending ids. Inspect each task’s effectiveTaskId, status, summary and review (issues, checks, evidence). allCompleted means settled, not accepted: for changes require status=completed and review.status=passed for the effective version. Never interpret this as merged.',
-  {
-    taskIds: z
-      .array(id())
-      .min(1)
-      .max(100)
-      .optional()
-      .describe(
-        'List of delegated worker taskIds to await (if omitted, awaits all child tasks delegated by the current Lead task)',
-      ),
-    timeoutSeconds: z
-      .number()
-      .int()
-      .min(5)
-      .max(1800)
-      .optional()
-      .describe(
-        'Maximum seconds to wait before returning partial progress (default: 900)',
-      ),
-  },
-  READ_ONLY_LOCAL_TOOL,
-  async ({ taskIds, timeoutSeconds = 900 }) => {
-    const denied = leadOnly(
-      'Workers cannot await delegated tasks; only the Lead Router coordinates worker barriers.',
-    );
-    if (denied) return denied;
+if (AGENT_ROLE === 'lead')
+  server.tool(
+    'wait_for_tasks',
+    'Wait without polling for all delegated tasks, including automatic review and rework. On timeout wait again only for pending ids. Inspect each task’s effectiveTaskId, status, summary and review (issues, checks, evidence). allCompleted means settled, not accepted: for changes require status=completed and review.status=passed for the effective version. Never interpret this as merged.',
+    {
+      taskIds: z
+        .array(id())
+        .min(1)
+        .max(100)
+        .optional()
+        .describe(
+          'List of delegated worker taskIds to await (if omitted, awaits all child tasks delegated by the current Lead task)',
+        ),
+      timeoutSeconds: z
+        .number()
+        .int()
+        .min(5)
+        .max(1800)
+        .optional()
+        .describe(
+          'Maximum seconds to wait before returning partial progress (default: 900)',
+        ),
+    },
+    READ_ONLY_LOCAL_TOOL,
+    async ({ taskIds, timeoutSeconds = 900 }) => {
+      const denied = leadOnly(
+        'Workers cannot await delegated tasks; only the Lead Router coordinates worker barriers.',
+      );
+      if (denied) return denied;
 
-    return toToolResult(
-      await waitForTasksChunked(api, `${roomPath}/tasks/wait`, {
-        taskIds,
-        waiterTaskId: CURRENT_TASK_ID,
-        timeoutMs: timeoutSeconds * 1000,
-      }),
-    );
-  },
-);
+      return toToolResult(
+        await waitForTasksChunked(api, `${roomPath}/tasks/wait`, {
+          taskIds,
+          waiterTaskId: CURRENT_TASK_ID,
+          timeoutMs: timeoutSeconds * 1000,
+        }),
+      );
+    },
+  );
 
 server.tool(
   'check_task_status',
@@ -305,7 +346,9 @@ server.tool(
   {
     taskId: id()
       .optional()
-      .describe('Task ID, for example from list_room_agents (omit to list recent tasks)'),
+      .describe(
+        'Task ID, for example from list_room_agents (omit to list recent tasks)',
+      ),
   },
   READ_ONLY_LOCAL_TOOL,
   async ({ taskId }) =>
@@ -417,7 +460,10 @@ server.tool(
     const target = resolveSelfOr(agentId);
     if (typeof target !== 'string') return target;
     return toToolResult(
-      await api.request<AgentMemorySnapshot>('GET', `${agentPath(target)}/memory`),
+      await api.request<AgentMemorySnapshot>(
+        'GET',
+        `${agentPath(target)}/memory`,
+      ),
     );
   },
 );

@@ -35,10 +35,13 @@ function killProcessTree(proc) {
 }
 
 console.log('[desktop:dev] Building shared, server, and Electron main...');
-execSync('pnpm --filter @agent-office/shared --filter @agent-office/server build', {
-  cwd: repoRoot,
-  stdio: 'inherit',
-});
+execSync(
+  'pnpm --filter @agent-office/shared --filter @agent-office/server build',
+  {
+    cwd: repoRoot,
+    stdio: 'inherit',
+  },
+);
 await buildElectronMain();
 
 const children = [];

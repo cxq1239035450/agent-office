@@ -76,10 +76,15 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
       DEFAULT_CHECK_INTERVAL_MS,
       MAX_CHECK_INTERVAL_MS,
     );
-    const legacyStall = parseWatchdogMs(env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS, -1);
-    this.stallTimeoutMs = legacyStall > 0 ? legacyStall : DEFAULT_STALL_TIMEOUT_MS;
+    const legacyStall = parseWatchdogMs(
+      env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS,
+      -1,
+    );
+    this.stallTimeoutMs =
+      legacyStall > 0 ? legacyStall : DEFAULT_STALL_TIMEOUT_MS;
     // A valid legacy single-timeout override also seeds the newer phase budgets.
-    const phaseFallback = (fallback: number) => (legacyStall > 0 ? legacyStall : fallback);
+    const phaseFallback = (fallback: number) =>
+      legacyStall > 0 ? legacyStall : fallback;
     this.startupTimeoutMs = parseWatchdogMs(
       env.AGENT_OFFICE_WATCHDOG_STARTUP_TIMEOUT_MS,
       phaseFallback(DEFAULT_STARTUP_TIMEOUT_MS),
@@ -139,7 +144,12 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Observe real CLI output only; do not generate synthetic liveness heartbeats. */
-  observeOutput(taskId: string, chunk: string, stream: 'stdout' | 'stderr', nowMs = Date.now()): void {
+  observeOutput(
+    taskId: string,
+    chunk: string,
+    stream: 'stdout' | 'stderr',
+    nowMs = Date.now(),
+  ): void {
     const item = this.watched.get(taskId);
     if (!item) return;
     this.heartbeat(taskId, nowMs);
@@ -149,7 +159,11 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     item.outputBuffer = (lines.pop() ?? '').slice(-1_048_576);
     for (const line of lines) {
       let event: unknown;
-      try { event = JSON.parse(line); } catch { continue; }
+      try {
+        event = JSON.parse(line);
+      } catch {
+        continue;
+      }
       if (!isRecord(event)) continue;
       const rawType = event.type ?? event.event;
       const type = typeof rawType === 'string' ? rawType : '';
@@ -159,25 +173,50 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
         item.phase = 'thinking';
         if (step.step_type === 'tool' && typeof step.step_index === 'number') {
           const id = `agy-step-${step.step_index}`;
-          if (step.state === 'ACTIVE' && !item.activeTools.has(id)) item.activeTools.set(id, nowMs);
-          if (typeof step.state === 'string' && ['DONE', 'ERROR', 'CANCELLED'].includes(step.state)) {
+          if (step.state === 'ACTIVE' && !item.activeTools.has(id))
+            item.activeTools.set(id, nowMs);
+          if (
+            typeof step.state === 'string' &&
+            ['DONE', 'ERROR', 'CANCELLED'].includes(step.state)
+          ) {
             item.activeTools.delete(id);
           }
         }
       }
       const tool = isRecord(event.item) ? event.item : event;
-      const id = String(tool.id ?? event.tool_call_id ?? event.toolCallId ?? 'current-tool');
+      const id = String(
+        tool.id ?? event.tool_call_id ?? event.toolCallId ?? 'current-tool',
+      );
       // Codex, Droid, and agy stream different event names but all pair tool IDs.
-      const codexTool = typeof tool.type === 'string' &&
-        ['command_execution', 'mcp_tool_call', 'collab_tool_call'].includes(tool.type);
-      const starts = (type === 'item.started' && codexTool) || type === 'tool_call' || type === 'tool_use';
-      const ends = (type === 'item.completed' && codexTool) || type === 'tool_result';
+      const codexTool =
+        typeof tool.type === 'string' &&
+        ['command_execution', 'mcp_tool_call', 'collab_tool_call'].includes(
+          tool.type,
+        );
+      const starts =
+        (type === 'item.started' && codexTool) ||
+        type === 'tool_call' ||
+        type === 'tool_use';
+      const ends =
+        (type === 'item.completed' && codexTool) || type === 'tool_result';
       if (starts && !item.activeTools.has(id)) item.activeTools.set(id, nowMs);
       if (ends) item.activeTools.delete(id);
-      if (['turn.started', 'item.started', 'item.completed', 'message', 'assistant', 'tool_call', 'tool_use', 'tool_result'].includes(type)) {
+      if (
+        [
+          'turn.started',
+          'item.started',
+          'item.completed',
+          'message',
+          'assistant',
+          'tool_call',
+          'tool_use',
+          'tool_result',
+        ].includes(type)
+      ) {
         item.phase = 'thinking';
       }
-      if (['turn.completed', 'completion', 'result'].includes(type)) item.activeTools.clear();
+      if (['turn.completed', 'completion', 'result'].includes(type))
+        item.activeTools.clear();
     }
   }
 
@@ -187,7 +226,10 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     if (!paused && item.pausedAtMs !== undefined) {
       const elapsed = Math.max(0, nowMs - item.pausedAtMs);
       for (const [id, start] of item.activeTools) {
-        item.activeTools.set(id, start + Math.min(elapsed, Math.max(0, nowMs - start)));
+        item.activeTools.set(
+          id,
+          start + Math.min(elapsed, Math.max(0, nowMs - start)),
+        );
       }
       item.pausedAtMs = undefined;
       item.lastHeartbeatMs = nowMs;
@@ -201,7 +243,11 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     this.pauseChanged(item, nowMs);
   }
 
-  setChildrenWaitPause(taskId: string, paused: boolean, nowMs = Date.now()): void {
+  setChildrenWaitPause(
+    taskId: string,
+    paused: boolean,
+    nowMs = Date.now(),
+  ): void {
     const item = this.watched.get(taskId);
     if (!item) return;
     item.pausedForChildrenCount = paused
@@ -230,15 +276,28 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
     for (const [taskId, item] of Array.from(this.watched.entries())) {
       if (item.pausedForApproval || item.pausedForChildrenCount > 0) continue;
       const toolRunning = item.activeTools.size > 0;
-      const budget = toolRunning ? this.toolIdleTimeoutMs : item.phase === 'startup' ? this.startupTimeoutMs : this.stallTimeoutMs;
-      const toolExpired = [...item.activeTools.values()].some(start => nowMs - start > this.toolTimeoutMs);
+      const budget = toolRunning
+        ? this.toolIdleTimeoutMs
+        : item.phase === 'startup'
+          ? this.startupTimeoutMs
+          : this.stallTimeoutMs;
+      const toolExpired = [...item.activeTools.values()].some(
+        (start) => nowMs - start > this.toolTimeoutMs,
+      );
       if (!toolExpired && nowMs - item.lastHeartbeatMs <= budget) continue;
       const task = this.stateStore.getTask(taskId);
-      if (!task || !['running', 'queued', 'waiting_approval'].includes(task.status)) {
+      if (
+        !task ||
+        !['running', 'queued', 'waiting_approval'].includes(task.status)
+      ) {
         this.watched.delete(taskId);
         continue;
       }
-      const phase = toolRunning ? '工具执行' : item.phase === 'startup' ? 'CLI 启动' : '模型响应';
+      const phase = toolRunning
+        ? '工具执行'
+        : item.phase === 'startup'
+          ? 'CLI 启动'
+          : '模型响应';
       const reason = toolExpired
         ? `Watchdog：工具执行超过 ${Math.round(this.toolTimeoutMs / 1000)}s 上限，已中止任务`
         : `Watchdog：${phase}阶段超过 ${Math.round(budget / 1000)}s 无输出，已中止任务；请检查网络、登录或工具状态`;
@@ -259,7 +318,11 @@ export class WatchdogService implements OnModuleInit, OnModuleDestroy {
       });
 
       // Persist terminal state before killing: process close handlers must not overwrite it.
-      try { await item.onStall(); } catch { /* Best-effort process cleanup. */ }
+      try {
+        await item.onStall();
+      } catch {
+        /* Best-effort process cleanup. */
+      }
 
       this.gateway.broadcast({
         id: randomUUID(),

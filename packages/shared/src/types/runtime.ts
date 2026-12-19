@@ -1,4 +1,9 @@
-import type { AgentProfile, CliProvider, ReasoningEffort, RoomConfig } from './workspace.js';
+import type {
+  AgentProfile,
+  CliProvider,
+  ReasoningEffort,
+  RoomConfig,
+} from './workspace.js';
 import type { OfficeEvent } from './events.js';
 
 export type TaskStatus =
@@ -26,7 +31,15 @@ export interface TaskReview {
   /** Verification ran on this exact review candidate before independent review. */
   projectVerified?: boolean;
   projectChecking?: boolean;
-  status: 'pending' | 'reviewing' | 'passed' | 'changes_requested' | 'blocked' | 'stale' | 'reworking' | 'superseded';
+  status:
+    | 'pending'
+    | 'reviewing'
+    | 'passed'
+    | 'changes_requested'
+    | 'blocked'
+    | 'stale'
+    | 'reworking'
+    | 'superseded';
   round: number;
   reviewerId?: string;
   reviewerName?: string;
@@ -170,7 +183,12 @@ export interface WaitForTasksResult {
       Partial<
         Pick<
           TaskRecord,
-          'summary' | 'error' | 'worktreeBranch' | 'logPath' | 'completedAt' | 'review'
+          | 'summary'
+          | 'error'
+          | 'worktreeBranch'
+          | 'logPath'
+          | 'completedAt'
+          | 'review'
         >
       > & {
         /** ID of the latest attempt (a rework replacement) whose result is reported here. */
@@ -221,7 +239,10 @@ export interface RunTaskResult {
 
 export type OfficeEventListener = (event: OfficeEvent) => void;
 
-export type HeartbeatListener = (chunk: string, stream: 'stdout' | 'stderr') => void;
+export type HeartbeatListener = (
+  chunk: string,
+  stream: 'stdout' | 'stderr',
+) => void;
 
 export interface ProviderModelOption {
   id: string;

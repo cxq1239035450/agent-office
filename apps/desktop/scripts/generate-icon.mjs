@@ -124,12 +124,16 @@ export function generateIcons() {
             g = 140;
             b = 248; // #818CF8
           }
-          if (pointInTri(px, py, s(14), s(7.5), s(20.5), s(19), s(7.5), s(19))) {
+          if (
+            pointInTri(px, py, s(14), s(7.5), s(20.5), s(19), s(7.5), s(19))
+          ) {
             r = 248;
             g = 250;
             b = 255;
           }
-          if (pointInTri(px, py, s(14), s(7.5), s(20.5), s(19), s(14), s(16.5))) {
+          if (
+            pointInTri(px, py, s(14), s(7.5), s(20.5), s(19), s(14), s(16.5))
+          ) {
             r = 199;
             g = 210;
             b = 254; // #C7D2FE
@@ -191,7 +195,10 @@ export function generateIcons() {
   writeFileSync(icoPath, Buffer.concat([icoHeader, icoDir, pngBuf]));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   generateIcons();
   console.log('Generated desktop icons in apps/desktop/resources/');
 }

@@ -31,12 +31,12 @@
 4. 首轮自动复查发现授权范围内的明确缺陷时，系统把问题和验证依据直接交给原专员，在同一工作树修复一次。版本变化后由独立复查员逐项复测。任务列表可筛选「需处理」。
 5. 通过后由用户查看 Diff 并合并。服务端检查复查员工、模型、版本和主目录受影响文件；内容变化或回滚后须重新复查。旧任务未记录执行模型时，需要重新派单。
 
-| 复查情况 | 后续处理 |
-| --- | --- |
-| 首轮明确缺陷 | 原执行人直接修复，主管等待最终结果，无需重复派单。 |
-| 需求不明确、跨岗位或超出授权、缺少验证条件 | 复查员报告 `blocked` 并列出待决定的问题。检查环境或基线异常也会停止自动处理。 |
+| 复查情况                                           | 后续处理                                                                               |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| 首轮明确缺陷                                       | 原执行人直接修复，主管等待最终结果，无需重复派单。                                     |
+| 需求不明确、跨岗位或超出授权、缺少验证条件         | 复查员报告 `blocked` 并列出待决定的问题。检查环境或基线异常也会停止自动处理。          |
 | 返工没有产生新版本、撤销了全部改动、再次复查未通过 | 停止自动重试。仍在等回执的主管协调处理，直派任务或主管已结束后的手动复查由发起人处理。 |
-| 服务重启中断、用户撤销合并 | 核对工作树后再手动复查，不自动重放写操作。 |
+| 服务重启中断、用户撤销合并                         | 核对工作树后再手动复查，不自动重放写操作。                                             |
 
 「复查受阻」提示模型问题时，可从任务详情进入成员设置。缺少复查模型时，配置后对当前改动重新复查即可。缺少原执行模型时，须指定模型并重新执行，避免把新配置当作旧版本的执行记录。
 
@@ -213,14 +213,14 @@ sequenceDiagram
 
 ## 技术栈与仓库结构
 
-| 子包 / 目录 | 包名 | 技术选型与核心职责 |
-| :--- | :--- | :--- |
-| `packages/shared` | `@agent-office/shared` | 跨端零依赖 TypeScript 契约（工作区、员工、任务、记忆、Diff、WebSocket 事件类型） |
+| 子包 / 目录                 | 包名                             | 技术选型与核心职责                                                                                                                                                                                                                                                                  |
+| :-------------------------- | :------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/shared`           | `@agent-office/shared`           | 跨端零依赖 TypeScript 契约（工作区、员工、任务、记忆、Diff、WebSocket 事件类型）                                                                                                                                                                                                    |
 | `packages/orchestrator-mcp` | `@agent-office/orchestrator-mcp` | 内置 Stdio MCP 服务器，提供 10 个基础工具：`list_room_agents`、`delegate_task`、`wait_for_tasks`、`check_task_status`、`recall_task_log`、`ask_user`、`read_memory`、`record_memory`、`evolve_playbook`、`recall_lessons`，以及工作流工具 `start_workflow`、`check_workflow_status` |
-| `apps/server` | `@agent-office/server` | NestJS 11 + `@nestjs/platform-ws` + Node 22 原生 `node:sqlite` 后端服务与 CLI 运行时 |
-| `apps/web` | `@agent-office/web` | React 19 + Vite 6 + Zustand 5 前端界面（2.5D 等轴测大楼/办公区、记忆与能力中心） |
-| `apps/desktop` | `@agent-office/desktop` | Electron 45 桌面端宿主（内嵌独立打包后端、原生文件夹选择、系统浏览器联动与安装包构建） |
-| `tests/` | — | 基于 Node 原生 `node:test` 的楼层模型、Super-Agent 编排、长期记忆及安全加固集成测试 |
+| `apps/server`               | `@agent-office/server`           | NestJS 11 + `@nestjs/platform-ws` + Node 22 原生 `node:sqlite` 后端服务与 CLI 运行时                                                                                                                                                                                                |
+| `apps/web`                  | `@agent-office/web`              | React 19 + Vite 6 + Zustand 5 前端界面（2.5D 等轴测大楼/办公区、记忆与能力中心）                                                                                                                                                                                                    |
+| `apps/desktop`              | `@agent-office/desktop`          | Electron 45 桌面端宿主（内嵌独立打包后端、原生文件夹选择、系统浏览器联动与安装包构建）                                                                                                                                                                                              |
+| `tests/`                    | —                                | 基于 Node 原生 `node:test` 的楼层模型、Super-Agent 编排、长期记忆及安全加固集成测试                                                                                                                                                                                                 |
 
 > 详细的目录规范、数据库表约定、前后端开发准则与新模块 Checklist 请参阅工程手册 **[agent.md](./agent.md)**。
 
@@ -275,19 +275,19 @@ pnpm desktop:dist
 
 ### 5. 可选环境变量
 
-| 变量 | 作用 | 默认值 |
-| :--- | :--- | :--- |
-| `PORT` | 后端监听端口（桌面端内嵌服务使用 `0` 随机端口） | `3001` |
-| `AGENT_OFFICE_DATA_DIR` | SQLite 数据目录 | `<仓库根目录>/data` |
-| `AGENT_OFFICE_SERVER_URL` | 注入给 Orchestrator MCP 的后端地址 | `http://127.0.0.1:<PORT>` |
-| `AGENT_OFFICE_CODEX_BIN` / `AGENT_OFFICE_AGY_BIN` | 手动指定 `codex` / `agy` 可执行文件路径 | 自动发现 |
-| `AGENT_OFFICE_CLI_ROOT` | 额外的 CLI 安装根目录（自动发现时优先搜索） | 无 |
-| `CODEX_HOME` | Codex 配置与模型缓存目录 | `~/.codex` |
-| `AGENT_OFFICE_WATCHDOG_INTERVAL_MS` | Watchdog 心跳检查间隔 | `15000` |
-| `AGENT_OFFICE_WATCHDOG_TIMEOUT_MS` | 无心跳判定为卡死的超时时间 | `120000` |
-| `AGENT_OFFICE_ORCHESTRATOR_SCRIPT` | Orchestrator MCP 入口脚本路径（桌面端自动设置） | `packages/orchestrator-mcp/dist/index.js` |
-| `AGENT_OFFICE_WEB_DIST` | 由后端直接托管的前端静态资源目录（桌面端自动设置） | 无 |
-| `AGENT_OFFICE_DEV_URL` / `AGENT_OFFICE_OPEN_DEVTOOLS` | 桌面端开发模式加载地址 / 设为 `1` 时自动打开 DevTools | 无 |
+| 变量                                                  | 作用                                                  | 默认值                                    |
+| :---------------------------------------------------- | :---------------------------------------------------- | :---------------------------------------- |
+| `PORT`                                                | 后端监听端口（桌面端内嵌服务使用 `0` 随机端口）       | `3001`                                    |
+| `AGENT_OFFICE_DATA_DIR`                               | SQLite 数据目录                                       | `<仓库根目录>/data`                       |
+| `AGENT_OFFICE_SERVER_URL`                             | 注入给 Orchestrator MCP 的后端地址                    | `http://127.0.0.1:<PORT>`                 |
+| `AGENT_OFFICE_CODEX_BIN` / `AGENT_OFFICE_AGY_BIN`     | 手动指定 `codex` / `agy` 可执行文件路径               | 自动发现                                  |
+| `AGENT_OFFICE_CLI_ROOT`                               | 额外的 CLI 安装根目录（自动发现时优先搜索）           | 无                                        |
+| `CODEX_HOME`                                          | Codex 配置与模型缓存目录                              | `~/.codex`                                |
+| `AGENT_OFFICE_WATCHDOG_INTERVAL_MS`                   | Watchdog 心跳检查间隔                                 | `15000`                                   |
+| `AGENT_OFFICE_WATCHDOG_TIMEOUT_MS`                    | 无心跳判定为卡死的超时时间                            | `120000`                                  |
+| `AGENT_OFFICE_ORCHESTRATOR_SCRIPT`                    | Orchestrator MCP 入口脚本路径（桌面端自动设置）       | `packages/orchestrator-mcp/dist/index.js` |
+| `AGENT_OFFICE_WEB_DIST`                               | 由后端直接托管的前端静态资源目录（桌面端自动设置）    | 无                                        |
+| `AGENT_OFFICE_DEV_URL` / `AGENT_OFFICE_OPEN_DEVTOOLS` | 桌面端开发模式加载地址 / 设为 `1` 时自动打开 DevTools | 无                                        |
 
 ---
 
@@ -373,7 +373,7 @@ CI（`.github/workflows/ci.yml`）在推送或向 `main` 提交 PR 时，于 `ub
 
 桌面端图标 `apps/desktop/resources/icon.{png,ico}` 已纳入版本库，构建时仅在缺失时生成；如需按脚本重绘，执行 `pnpm --filter @agent-office/desktop icons`。
 
-*注：Windows PowerShell 环境下若 `git` 未加入默认会话 PATH，可先执行 `$env:PATH = "C:\Program Files\Git\cmd;$env:PATH"` 再运行 `pnpm test`。*
+_注：Windows PowerShell 环境下若 `git` 未加入默认会话 PATH，可先执行 `$env:PATH = "C:\Program Files\Git\cmd;$env:PATH"` 再运行 `pnpm test`。_
 
 ### 迭代路线图
 

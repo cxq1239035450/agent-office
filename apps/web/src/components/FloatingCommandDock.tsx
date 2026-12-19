@@ -27,7 +27,8 @@ function ActiveWorkerPill({
   const rt = useAgentRuntime(roomId, task.agentId);
   const stepHint =
     (rt?.taskId === task.id && liveStep(task, rt)) ||
-    (task.status === "running" && (task.reviewOf ? "独立复查" : task.reworkOf ? "返工修复" : "")) ||
+    (task.status === "running" &&
+      (task.reviewOf ? "独立复查" : task.reworkOf ? "返工修复" : "")) ||
     TASK_LABELS[task.status];
   return (
     <button
@@ -113,10 +114,10 @@ export function FloatingCommandDock({
     dispatching ||
     Boolean(
       !preview &&
-        !isBuildingBroadcast &&
-        dockRuntime &&
-        dockRuntime.status !== "idle" &&
-        dockRuntime.status !== "error",
+      !isBuildingBroadcast &&
+      dockRuntime &&
+      dockRuntime.status !== "idle" &&
+      dockRuntime.status !== "error",
     );
   const hasTarget = isBuildingBroadcast
     ? visibleRoomsCount > 0
@@ -133,7 +134,11 @@ export function FloatingCommandDock({
   return (
     <section className="floating-dock-wrap" aria-label="指令对话栏">
       {showOutput && (output || running) && (
-        <div id="studio-output" className="floating-output-drawer" role="status">
+        <div
+          id="studio-output"
+          className="floating-output-drawer"
+          role="status"
+        >
           <div className="floating-output-head">
             <strong>
               {isBuildingBroadcast
@@ -150,12 +155,8 @@ export function FloatingCommandDock({
             </button>
           </div>
           <pre>
-            {[
-              output,
-              dockRuntime?.bubbleText,
-            ]
-              .filter(Boolean)
-              .join("\n\n") || "正在思考并执行任务…"}
+            {[output, dockRuntime?.bubbleText].filter(Boolean).join("\n\n") ||
+              "正在思考并执行任务…"}
           </pre>
         </div>
       )}
@@ -193,7 +194,11 @@ export function FloatingCommandDock({
         {!preview && !isBuildingBroadcast && selectedRoom && dockAgent && (
           <>
             {dockAgent.id === selectedRoom.leadAgentId && (
-              <button type="button" className="dock-subtle-btn" onClick={onOpenWorkflows}>
+              <button
+                type="button"
+                className="dock-subtle-btn"
+                onClick={onOpenWorkflows}
+              >
                 <Icon name="branch" size={12} /> 工作流
               </button>
             )}

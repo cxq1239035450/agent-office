@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { CliProvider, RoomConfig, ReasoningEffort } from "@agent-office/shared";
+import type {
+  CliProvider,
+  RoomConfig,
+  ReasoningEffort,
+} from "@agent-office/shared";
 import { api } from "../api/client";
 import { Icon } from "./Icon";
 import { ModelSelector } from "./ModelSelector";
@@ -131,7 +135,8 @@ export function CreateRoomDialog({
           <div>
             <strong>独立站增长与优化室（预设）</strong>
             <p>
-              一键装配 1 主管 + 5 专员（SEO/AI收录、CRO转化、性能工程、多语文案、QA巡检）及长期记忆模板
+              一键装配 1 主管 + 5
+              专员（SEO/AI收录、CRO转化、性能工程、多语文案、QA巡检）及长期记忆模板
             </p>
           </div>
           <button
@@ -210,7 +215,11 @@ export function CreateRoomDialog({
                 setLeadEffort("");
               }}
             >
-              {ENGINE_IDS.map((id) => <option value={id} key={id}>{ENGINE_LABELS[id]}</option>)}
+              {ENGINE_IDS.map((id) => (
+                <option value={id} key={id}>
+                  {ENGINE_LABELS[id]}
+                </option>
+              ))}
             </select>
           </label>
           <label>
@@ -232,7 +241,10 @@ export function CreateRoomDialog({
             key={provider}
             provider={provider}
             value={leadModel}
-            onChange={(model) => { setLeadModel(model); setLeadEffort(""); }}
+            onChange={(model) => {
+              setLeadModel(model);
+              setLeadEffort("");
+            }}
             ariaLabel={`主管${engineTargetLabel(provider)}`}
           />
         </label>

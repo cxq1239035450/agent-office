@@ -38,10 +38,7 @@ interface Props {
   onClose: () => void;
   onRefreshRoom: () => Promise<void>;
   onSelectCreatedAgent?: (agentId: string) => void;
-  onOpenGlobalLibrary?: (
-    page: "skills" | "mcp",
-    returnAgentId: string,
-  ) => void;
+  onOpenGlobalLibrary?: (page: "skills" | "mcp", returnAgentId: string) => void;
 }
 
 const MAX_ROOM_AGENTS = 9;
@@ -103,9 +100,10 @@ export function AgentConfigModal({
   }, []);
 
   /** Server values the form was last synced to; edits are measured against this, not the live agent. */
-  const profileBaseline = useRef<{ agentId: string; draft: ProfileDraft } | null>(
-    null,
-  );
+  const profileBaseline = useRef<{
+    agentId: string;
+    draft: ProfileDraft;
+  } | null>(null);
 
   // Switching agent always resets the draft; a background room update must not wipe unsaved edits.
   useEffect(() => {
@@ -179,7 +177,10 @@ export function AgentConfigModal({
 
   const toggleSkill = (id: string) => {
     setNotice("");
-    setProfile((prev) => ({ ...prev, skills: toggleListItem(prev.skills, id) }));
+    setProfile((prev) => ({
+      ...prev,
+      skills: toggleListItem(prev.skills, id),
+    }));
   };
 
   const toggleMcp = (serverName: string) => {

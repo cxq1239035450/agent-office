@@ -23,7 +23,11 @@ export function MemberStrip({
   onCreate,
 }: Props) {
   return (
-    <div className="memory-agent-strip" role="tablist" aria-label="切换工作区成员">
+    <div
+      className="memory-agent-strip"
+      role="tablist"
+      aria-label="切换工作区成员"
+    >
       {agents.map((ag) => {
         const active = ag.id === activeAgentId;
         const agSprite = resolveSpriteKey(

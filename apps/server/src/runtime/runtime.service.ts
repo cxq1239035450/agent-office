@@ -35,9 +35,17 @@ import { CodexAdapter } from './codex.adapter';
 import { FactoryAdapter } from './factory.adapter';
 import { FanInBarrierCoordinator } from './fan-in-barrier';
 import { safeProbe } from './provider-diagnostics';
-import { QualityReview, hasReviewRole, type ReviewDispatch } from './quality-review';
+import {
+  QualityReview,
+  hasReviewRole,
+  type ReviewDispatch,
+} from './quality-review';
 import { TaskScheduler } from './task-scheduler';
-import { ACTIVE_TASK_STATUSES, isTerminalTaskStatus, type TaskSettlement } from './task-status';
+import {
+  ACTIVE_TASK_STATUSES,
+  isTerminalTaskStatus,
+  type TaskSettlement,
+} from './task-status';
 import { TaskWaitCoordinator } from './task-wait';
 import { WatchdogService } from './watchdog.service';
 import { WorktreeJanitor } from './worktree-janitor';
@@ -78,7 +86,9 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     value: Record<CliProvider, ProviderAvailability>;
     expiresAt: number;
   } | null = null;
-  private providersInFlight: Promise<Record<CliProvider, ProviderAvailability>> | null = null;
+  private providersInFlight: Promise<
+    Record<CliProvider, ProviderAvailability>
+  > | null = null;
 
   constructor(
     private readonly gateway: OfficeGateway,
@@ -89,10 +99,16 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     @Optional() approvalService?: ApprovalService,
   ) {
     this.memory = memoryService ?? new MemoryService();
-    this.quality = new QualityReview(stateStore, worktreeService,
-      (room, agent, dto, id, context) => this.dispatchTask(room, agent, dto, id, context),
-      id => this.barriers.isPending(id));
-    this.approvals = approvalService ?? new ApprovalService(gateway, stateStore, watchdog, this.memory);
+    this.quality = new QualityReview(
+      stateStore,
+      worktreeService,
+      (room, agent, dto, id, context) =>
+        this.dispatchTask(room, agent, dto, id, context),
+      (id) => this.barriers.isPending(id),
+    );
+    this.approvals =
+      approvalService ??
+      new ApprovalService(gateway, stateStore, watchdog, this.memory);
     this.adapters = {
       antigravity: new AntigravityAdapter(),
       codex: new CodexAdapter(),
@@ -106,11 +122,21 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       gateway,
       stateStore,
       (room, lead, req) =>
-        this.dispatchTask(room, lead, { ...req, routeMode: 'router', async: true }),
+        this.dispatchTask(room, lead, {
+          ...req,
+          routeMode: 'router',
+          async: true,
+        }),
       settlement,
       (room) => this.resolveLatestRoom(room),
     );
-    this.waits = new TaskWaitCoordinator(gateway, stateStore, watchdog, this.barriers, settlement);
+    this.waits = new TaskWaitCoordinator(
+      gateway,
+      stateStore,
+      watchdog,
+      this.barriers,
+      settlement,
+    );
     this.merges = new WorktreeMergeFacade(gateway, stateStore, worktreeService);
     this.janitor = new WorktreeJanitor(stateStore, worktreeService);
     this.unsubscribeStateChange = this.stateStore.onStateChange(() => {
@@ -158,7 +184,10 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   }
 
   getCachedProviders(allowStale = false) {
-    if (this.providersCache && (allowStale || Date.now() < this.providersCache.expiresAt)) {
+    if (
+      this.providersCache &&
+      (allowStale || Date.now() < this.providersCache.expiresAt)
+    ) {
       return this.providersCache.value;
     }
     return null;
@@ -217,8 +246,13 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     const routeMode =
       dto.routeMode ??
       (agent.id === room.leadAgentId ? 'router' : 'pass_through');
-    if (routeMode === 'delegated' && (agent.id === room.leadAgentId || agent.roleType !== 'worker')) {
-      throw new BadRequestException('主管只能派单给专员，不能将子任务排在自己的队列中。');
+    if (
+      routeMode === 'delegated' &&
+      (agent.id === room.leadAgentId || agent.roleType !== 'worker')
+    ) {
+      throw new BadRequestException(
+        '主管只能派单给专员，不能将子任务排在自己的队列中。',
+      );
     }
 
     const agentKey = `${room.id}:${agent.id}`;
@@ -228,28 +262,65 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       const isQueuedBehindActive = Boolean(prevQueue);
 
       const hasReviewer = room.agents.some(hasReviewRole);
-      const shouldIsolate = agent.roleType === 'worker' && (dto.isolateWorktree !== false || hasReviewer || room.projectEnvironment === true);
+      const shouldIsolate =
+        agent.roleType === 'worker' &&
+        (dto.isolateWorktree !== false ||
+          hasReviewer ||
+          room.projectEnvironment === true);
       let immediateSession = this.stateStore.getAgentSession(room.id, agent.id);
-      const prepare = async (session?: typeof immediateSession): Promise<Awaited<ReturnType<WorktreeService['prepareWorkerWorkspace']>>> => {
+      const prepare = async (
+        session?: typeof immediateSession,
+      ): Promise<
+        Awaited<ReturnType<WorktreeService['prepareWorkerWorkspace']>>
+      > => {
         if (internal) {
           const { source, kind, fingerprint } = internal;
           const workingDir = source.worktreePath!;
-          if (await this.worktreeService.reviewFingerprint(room.folderPath, workingDir) !== fingerprint) {
-            throw new BadRequestException('复查版本已变化，已停止执行，请重新复查。');
+          if (
+            (await this.worktreeService.reviewFingerprint(
+              room.folderPath,
+              workingDir,
+            )) !== fingerprint
+          ) {
+            throw new BadRequestException(
+              '复查版本已变化，已停止执行，请重新复查。',
+            );
           }
-          return { workingDir, isolated: true,
+          return {
+            workingDir,
+            isolated: true,
             worktreePath: kind === 'rework' ? workingDir : undefined,
-            worktreeBranch: kind === 'rework' ? source.worktreeBranch : undefined };
+            worktreeBranch:
+              kind === 'rework' ? source.worktreeBranch : undefined,
+          };
         }
-        if (!shouldIsolate) return { workingDir: room.folderPath, isolated: false };
-        const reuse = routeMode === 'pass_through' && session?.worktreePath && !this.quality.busy(session.worktreePath);
-        const prepared = await this.worktreeService.prepareWorkerWorkspace(room, agent, taskId, reuse
-          ? { path: session.worktreePath, branch: session.worktreeBranch } : undefined);
+        if (!shouldIsolate)
+          return { workingDir: room.folderPath, isolated: false };
+        const reuse =
+          routeMode === 'pass_through' &&
+          session?.worktreePath &&
+          !this.quality.busy(session.worktreePath);
+        const prepared = await this.worktreeService.prepareWorkerWorkspace(
+          room,
+          agent,
+          taskId,
+          reuse
+            ? { path: session.worktreePath, branch: session.worktreeBranch }
+            : undefined,
+        );
         if (!prepared.worktreePath && room.projectEnvironment) {
-          throw new BadRequestException('自动准备环境需要独立 Git 工作树，未在主目录执行项目脚本。');
+          throw new BadRequestException(
+            '自动准备环境需要独立 Git 工作树，未在主目录执行项目脚本。',
+          );
         }
-        if (!prepared.worktreePath && hasReviewer && room.agents.some(a => hasReviewRole(a) && a.model)) {
-          throw new BadRequestException('独立复查需要可用的 Git 工作树。请确认项目已初始化 Git、至少有一次提交且当前用户可访问仓库。');
+        if (
+          !prepared.worktreePath &&
+          hasReviewer &&
+          room.agents.some((a) => hasReviewRole(a) && a.model)
+        ) {
+          throw new BadRequestException(
+            '独立复查需要可用的 Git 工作树。请确认项目已初始化 Git、至少有一次提交且当前用户可访问仓库。',
+          );
         }
         return prepared;
       };
@@ -353,7 +424,10 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           let priorSummary = immediateSession?.lastSummary;
 
           if (isQueuedBehindActive) {
-            immediateSession = this.stateStore.getAgentSession(room.id, agent.id);
+            immediateSession = this.stateStore.getAgentSession(
+              room.id,
+              agent.id,
+            );
             priorSummary = immediateSession?.lastSummary;
             const preparedAfterWait = await prepare(immediateSession);
 
@@ -375,52 +449,107 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
               }) ?? current;
           }
 
-          if (isTerminalTaskStatus(activeTask.status)) return { finalTask: activeTask, rawOutput: '' };
+          if (isTerminalTaskStatus(activeTask.status))
+            return { finalTask: activeTask, rawOutput: '' };
           if (!internal && this.quality.busy(workingDir)) {
-            throw new BadRequestException('该目录正在复查或合并，暂时不能修改。');
+            throw new BadRequestException(
+              '该目录正在复查或合并，暂时不能修改。',
+            );
           }
           if (internal) {
             // Review and queue waits can outlive the assignment or a member's model selection.
-            const live = this.resolveLatestRoom(room).agents.find(member => member.id === agent.id);
-            if (!live || live.roleType !== 'worker' || live.provider !== agent.provider ||
-                live.model !== agent.model || live.reasoningEffort !== agent.reasoningEffort ||
-                (internal.kind === 'review' && !hasReviewRole(live))) {
-              throw new BadRequestException('执行人或模型配置已变化，已停止自动处理，请核对成员配置。');
+            const live = this.resolveLatestRoom(room).agents.find(
+              (member) => member.id === agent.id,
+            );
+            if (
+              !live ||
+              live.roleType !== 'worker' ||
+              live.provider !== agent.provider ||
+              live.model !== agent.model ||
+              live.reasoningEffort !== agent.reasoningEffort ||
+              (internal.kind === 'review' && !hasReviewRole(live))
+            ) {
+              throw new BadRequestException(
+                '执行人或模型配置已变化，已停止自动处理，请核对成员配置。',
+              );
             }
           }
           let baseline = '';
-          if (room.projectEnvironment === true && activeTask.worktreePath && internal?.kind !== 'review') {
+          if (
+            room.projectEnvironment === true &&
+            activeTask.worktreePath &&
+            internal?.kind !== 'review'
+          ) {
             const controller = new AbortController();
             this.preparing.set(taskId, controller);
             const progress = (message: string) => {
               if (controller.signal.aborted) return;
               const timestamp = new Date().toISOString();
-              this.stateStore.updateTask(taskId, { heartbeatAt: timestamp, summary: message });
-              this.gateway.broadcast({ id: randomUUID(), timestamp, roomId: room.id, agentId: agent.id,
-                taskId, provider: agent.provider, status: 'thinking', bubbleText: message });
-              if (activeTask.logPath) void this.stateStore.appendTaskSpillLog(
-                activeTask.logPath, '[开发环境] ' + message + '\n', 'stdout').catch(() => {});
+              this.stateStore.updateTask(taskId, {
+                heartbeatAt: timestamp,
+                summary: message,
+              });
+              this.gateway.broadcast({
+                id: randomUUID(),
+                timestamp,
+                roomId: room.id,
+                agentId: agent.id,
+                taskId,
+                provider: agent.provider,
+                status: 'thinking',
+                bubbleText: message,
+              });
+              if (activeTask.logPath)
+                void this.stateStore
+                  .appendTaskSpillLog(
+                    activeTask.logPath,
+                    '[开发环境] ' + message + '\n',
+                    'stdout',
+                  )
+                  .catch(() => {});
             };
             try {
-              baseline = await this.worktreeService.describeBaseline(room.folderPath, workingDir);
+              baseline = await this.worktreeService.describeBaseline(
+                room.folderPath,
+                workingDir,
+              );
               progress(baseline);
-              const setup = await runProjectEnvironment(workingDir, 'setup', controller.signal, progress);
-              const failed = setup.find(c => c.status === 'failed');
-              if (failed) throw new Error('开发环境准备失败：' + failed.name + ' ' + failed.evidence);
+              const setup = await runProjectEnvironment(
+                workingDir,
+                'setup',
+                controller.signal,
+                progress,
+              );
+              const failed = setup.find((c) => c.status === 'failed');
+              if (failed)
+                throw new Error(
+                  '开发环境准备失败：' + failed.name + ' ' + failed.evidence,
+                );
               if (controller.signal.aborted) throw new Error('环境准备已取消');
-              progress('环境就绪 · ' + setup.map(c => c.name).join('、'));
+              progress('环境就绪 · ' + setup.map((c) => c.name).join('、'));
             } finally {
               this.preparing.delete(taskId);
             }
           }
           // A queued item already appears in snapshots. Only the slot owner may replace the live step.
-          let bubbleText = routeMode === 'delegated' ? '已接收主管派单，正在启动执行…' : '正在启动执行…';
-          if (internal?.kind === 'review') bubbleText = `独立复查${internal.source.agentName}的改动`;
-          if (internal?.kind === 'rework') bubbleText = `按${internal.source.review?.reviewerName ?? '复查员'}的反馈修复`;
+          let bubbleText =
+            routeMode === 'delegated'
+              ? '已接收主管派单，正在启动执行…'
+              : '正在启动执行…';
+          if (internal?.kind === 'review')
+            bubbleText = `独立复查${internal.source.agentName}的改动`;
+          if (internal?.kind === 'rework')
+            bubbleText = `按${internal.source.review?.reviewerName ?? '复查员'}的反馈修复`;
           this.gateway.broadcast({
-            id: randomUUID(), timestamp: new Date().toISOString(), roomId: room.id,
-            agentId: agent.id, provider: agent.provider, taskId, status: 'thinking',
-            bubbleText: isolationWarning || bubbleText, worktreeBranch: activeTask.worktreeBranch,
+            id: randomUUID(),
+            timestamp: new Date().toISOString(),
+            roomId: room.id,
+            agentId: agent.id,
+            provider: agent.provider,
+            taskId,
+            status: 'thinking',
+            bubbleText: isolationWarning || bubbleText,
+            worktreeBranch: activeTask.worktreeBranch,
           });
           return await this.executeAndFinalize(
             room,
@@ -433,7 +562,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           );
         } catch (queueSetupErr) {
           const stopped = this.stateStore.getTask(taskId);
-          if (stopped && isTerminalTaskStatus(stopped.status)) return { finalTask: stopped, rawOutput: '' };
+          if (stopped && isTerminalTaskStatus(stopped.status))
+            return { finalTask: stopped, rawOutput: '' };
           const errMsg =
             queueSetupErr instanceof Error
               ? queueSetupErr.message
@@ -520,7 +650,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     agentId: string,
     taskId?: string,
   ): Promise<void> {
-    if (taskId && this.quality.cancelVerification(roomId, agentId, taskId)) return;
+    if (taskId && this.quality.cancelVerification(roomId, agentId, taskId))
+      return;
     const active = this.stateStore
       .listActiveTasks()
       .filter(
@@ -540,9 +671,13 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       active.map((t) => t.id),
     );
 
-    const runningProviders = new Set(active.map(t => t.provider));
+    const runningProviders = new Set(active.map((t) => t.provider));
     if (!runningProviders.size) runningProviders.add(provider);
-    await Promise.all(Array.from(runningProviders, engine => this.adapters[engine]?.stopTask(roomId, agentId, taskId)));
+    await Promise.all(
+      Array.from(runningProviders, (engine) =>
+        this.adapters[engine]?.stopTask(roomId, agentId, taskId),
+      ),
+    );
 
     this.gateway.broadcast({
       id: randomUUID(),
@@ -562,7 +697,9 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
    * barriers, releases `wait_for_tasks` waiters, and rejects every pending approval in the room.
    */
   async stopRoomTasks(roomId: string): Promise<void> {
-    const active = this.stateStore.listActiveTasks().filter((t) => t.roomId === roomId);
+    const active = this.stateStore
+      .listActiveTasks()
+      .filter((t) => t.roomId === roomId);
     const now = new Date().toISOString();
 
     this.barriers.dropRoom(roomId);
@@ -570,9 +707,15 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     this.approvals.closePendingApprovals(roomId, '工作区已停止，审批自动关闭');
     this.waits.releaseRoom(roomId);
 
-    const targets = new Map<string, { agentId: string; provider: CliProvider }>();
+    const targets = new Map<
+      string,
+      { agentId: string; provider: CliProvider }
+    >();
     for (const t of active) {
-      targets.set(`${t.provider}:${t.agentId}`, { agentId: t.agentId, provider: t.provider });
+      targets.set(`${t.provider}:${t.agentId}`, {
+        agentId: t.agentId,
+        provider: t.provider,
+      });
     }
     await Promise.allSettled(
       Array.from(targets.values()).map(({ agentId, provider }) =>
@@ -612,7 +755,9 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     const latest = this.quality.latest(task);
     return (
       isTerminalTaskStatus(latest.status) &&
-      !['pending', 'reviewing', 'reworking'].includes(latest.review?.status ?? '')
+      !['pending', 'reviewing', 'reworking'].includes(
+        latest.review?.status ?? '',
+      )
     );
   }
 
@@ -635,12 +780,21 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   private resolveLatestRoom(fallback: RoomConfig): RoomConfig {
     try {
       if (!fallback.folderPath) return fallback;
-      const roomJsonPath = join(fallback.folderPath, '.agent-office', 'room.json');
+      const roomJsonPath = join(
+        fallback.folderPath,
+        '.agent-office',
+        'room.json',
+      );
       if (!existsSync(roomJsonPath)) return fallback;
-      const parsed = JSON.parse(readFileSync(roomJsonPath, 'utf8')) as Partial<RoomConfig>;
+      const parsed = JSON.parse(
+        readFileSync(roomJsonPath, 'utf8'),
+      ) as Partial<RoomConfig>;
       if (parsed && parsed.id === fallback.id && Array.isArray(parsed.agents)) {
-        return { ...parsed, folderPath: fallback.folderPath,
-          projectEnvironment: fallback.projectEnvironment === true } as RoomConfig;
+        return {
+          ...parsed,
+          folderPath: fallback.folderPath,
+          projectEnvironment: fallback.projectEnvironment === true,
+        } as RoomConfig;
       }
     } catch {
       // Fall back to in-memory snapshot when disk room.json is unavailable (e.g. unit test fixtures)
@@ -739,12 +893,15 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       return { removed: false };
     }
     const targetPath = task.worktreePath;
-    if (task.review?.status === 'superseded') throw new BadRequestException('请在最新返工任务中管理此工作树。');
-    const res = await this.quality.exclusive(task, () => this.worktreeService.removeWorktree(
-      room.folderPath,
-      targetPath,
-      task.worktreeBranch,
-    ));
+    if (task.review?.status === 'superseded')
+      throw new BadRequestException('请在最新返工任务中管理此工作树。');
+    const res = await this.quality.exclusive(task, () =>
+      this.worktreeService.removeWorktree(
+        room.folderPath,
+        targetPath,
+        task.worktreeBranch,
+      ),
+    );
     if (res.removed) {
       this.stateStore.updateTask(task.id, {
         worktreePath: undefined,
@@ -764,8 +921,16 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     taskId: string,
   ): Promise<WorktreeMergeResult> {
     const task = this.getTaskOrThrow(room.id, taskId);
-    if (room.projectEnvironment && task.review?.status === 'passed' && !task.review.projectVerified) {
-      return { merged: false, appliedFiles: [], message: '此版本缺少项目验证，请先重新复查。' };
+    if (
+      room.projectEnvironment &&
+      task.review?.status === 'passed' &&
+      !task.review.projectVerified
+    ) {
+      return {
+        merged: false,
+        appliedFiles: [],
+        message: '此版本缺少项目验证，请先重新复查。',
+      };
     }
     const fingerprint = this.quality.approvedFingerprint(task);
     if (!fingerprint) {
@@ -786,7 +951,11 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   async rollbackTaskWorktree(
     room: RoomConfig,
     taskId: string,
-  ): Promise<{ rolledBack: boolean; restoredFiles: string[]; message: string }> {
+  ): Promise<{
+    rolledBack: boolean;
+    restoredFiles: string[];
+    message: string;
+  }> {
     return this.merges.rollback(room, this.getTaskOrThrow(room.id, taskId));
   }
 
@@ -821,7 +990,9 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       if (!task.reviewOf) {
         try {
           const ctx = await this.memory.buildPromptContext(
-            room, agent, agent.provider === 'antigravity' ? 1800 : 2800,
+            room,
+            agent,
+            agent.provider === 'antigravity' ? 1800 : 2800,
           );
           memoryContext = ctx.memoryContext;
           skillContext = ctx.skillContext;
@@ -831,39 +1002,43 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       }
 
       const beforeRun = this.stateStore.getTask(task.id);
-      if (beforeRun?.status === 'cancelled' || beforeRun?.status === 'stalled') return { finalTask: beforeRun, rawOutput: '' };
-      const scratchDir = !task.reviewOf && task.worktreePath && workingDir === task.worktreePath
-        ? await prepareTaskScratch(workingDir, task.id).catch(() => undefined)
-        : undefined;
-      const result = await adapter.runTask(
-        {
-          taskId: task.id,
-          room,
-          agent,
-          prompt: baseline ? baseline + '\n' + task.prompt : task.prompt,
-          mandate: task.mandate,
-          routeMode: task.routeMode,
-          workingDir,
-          sessionId: task.sessionId,
-          readOnlyReview: Boolean(task.reviewOf),
-          priorSummary,
-          memoryContext,
-          skillContext,
-          scratchDir,
-        },
-        (event) => {
-          this.gateway.broadcast({
-            ...event,
+      if (beforeRun?.status === 'cancelled' || beforeRun?.status === 'stalled')
+        return { finalTask: beforeRun, rawOutput: '' };
+      const scratchDir =
+        !task.reviewOf && task.worktreePath && workingDir === task.worktreePath
+          ? await prepareTaskScratch(workingDir, task.id).catch(() => undefined)
+          : undefined;
+      const result = await adapter
+        .runTask(
+          {
             taskId: task.id,
-            logPath: task.logPath,
-            worktreeBranch: task.worktreeBranch,
-          });
-        },
-        (chunk, stream) => {
-          this.watchdog.observeOutput(task.id, chunk, stream);
-          spill?.write(chunk, stream);
-        },
-      ).finally(() => removeTaskScratch(workingDir, scratchDir));
+            room,
+            agent,
+            prompt: baseline ? baseline + '\n' + task.prompt : task.prompt,
+            mandate: task.mandate,
+            routeMode: task.routeMode,
+            workingDir,
+            sessionId: task.sessionId,
+            readOnlyReview: Boolean(task.reviewOf),
+            priorSummary,
+            memoryContext,
+            skillContext,
+            scratchDir,
+          },
+          (event) => {
+            this.gateway.broadcast({
+              ...event,
+              taskId: task.id,
+              logPath: task.logPath,
+              worktreeBranch: task.worktreeBranch,
+            });
+          },
+          (chunk, stream) => {
+            this.watchdog.observeOutput(task.id, chunk, stream);
+            spill?.write(chunk, stream);
+          },
+        )
+        .finally(() => removeTaskScratch(workingDir, scratchDir));
       // Flush the spill log before any status change can wake a reader (recall, wait_for_tasks).
       await spill?.close();
 
@@ -881,9 +1056,15 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       let notesAdded = 0;
       if (!task.reviewOf) {
         try {
-          const reflection = await this.memory.extractAndPersistPostTaskReflection(
-            room, agent, task.id, result.output, result.success, result.error,
-          );
+          const reflection =
+            await this.memory.extractAndPersistPostTaskReflection(
+              room,
+              agent,
+              task.id,
+              result.output,
+              result.success,
+              result.error,
+            );
           cleanedOutput = reflection.cleanedOutput;
           notesAdded = reflection.notesAdded;
         } catch {
@@ -904,21 +1085,34 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         });
       }
 
-      const baseSummary = (baseline ? baseline + '\n' : '') + this.stateStore.buildInlineSummary(
-        cleanedOutput || result.error || '',
-      );
+      const baseSummary =
+        (baseline ? baseline + '\n' : '') +
+        this.stateStore.buildInlineSummary(cleanedOutput || result.error || '');
       let wtChanges: string | undefined;
       let inspectionError: string | undefined;
       if (task.worktreePath) {
         try {
-          const files = await this.worktreeService.verifiedChanges(room.folderPath, task.worktreePath);
-          if (files.length) wtChanges = '变更文件 (' + files.length + '): ' +
-            files.slice(0, 12).map(f => f.status + ' ' + f.path).join(', ');
+          const files = await this.worktreeService.verifiedChanges(
+            room.folderPath,
+            task.worktreePath,
+          );
+          if (files.length)
+            wtChanges =
+              '变更文件 (' +
+              files.length +
+              '): ' +
+              files
+                .slice(0, 12)
+                .map((f) => f.status + ' ' + f.path)
+                .join(', ');
         } catch (e) {
-          inspectionError = '无法核对工作树，改动已保留：' + (e instanceof Error ? e.message : String(e));
+          inspectionError =
+            '无法核对工作树，改动已保留：' +
+            (e instanceof Error ? e.message : String(e));
         }
       }
-      if (task.reworkOf && !wtChanges && !inspectionError) inspectionError = '返工后没有可供复查的改动。';
+      if (task.reworkOf && !wtChanges && !inspectionError)
+        inspectionError = '返工后没有可供复查的改动。';
 
       // Reclaim zero-change ephemeral Git worktrees & branches created for read-only delegated runs
       let retainedWorktreePath = task.worktreePath;
@@ -930,7 +1124,11 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         !wtChanges
       ) {
         await this.worktreeService
-          .removeWorktree(room.folderPath, task.worktreePath, task.worktreeBranch)
+          .removeWorktree(
+            room.folderPath,
+            task.worktreePath,
+            task.worktreeBranch,
+          )
           .catch(() => {});
         retainedWorktreePath = undefined;
         retainedWorktreeBranch = undefined;
@@ -945,29 +1143,60 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       let finalTask =
         this.stateStore.updateTask(task.id, {
           status: result.success ? 'completed' : 'failed',
-          review: result.success && inspectionError ? this.quality.inspectionFailure(task, inspectionError)
-          : result.success && wtChanges ? {
-            status: 'pending', round: 0, issues: [], checks: [], evidence: [], updatedAt: completedAt,
-          } : undefined,
+          review:
+            result.success && inspectionError
+              ? this.quality.inspectionFailure(task, inspectionError)
+              : result.success && wtChanges
+                ? {
+                    status: 'pending',
+                    round: 0,
+                    issues: [],
+                    checks: [],
+                    evidence: [],
+                    updatedAt: completedAt,
+                  }
+                : undefined,
           summary: inlineSummary,
           // A clean pass-through checkout belongs to the session, not to the merge queue.
-          worktreePath: wtChanges || inspectionError || !result.success ? retainedWorktreePath : undefined,
-          worktreeBranch: wtChanges || inspectionError || !result.success ? retainedWorktreeBranch : undefined,
+          worktreePath:
+            wtChanges || inspectionError || !result.success
+              ? retainedWorktreePath
+              : undefined,
+          worktreeBranch:
+            wtChanges || inspectionError || !result.success
+              ? retainedWorktreeBranch
+              : undefined,
           sessionId: finalSessionId,
           error: result.error,
           heartbeatAt: completedAt,
           completedAt,
         }) ?? task;
 
-      if (finalTask.status === 'completed' && finalTask.review?.status === 'pending' && !task.reworkOf) {
+      if (
+        finalTask.status === 'completed' &&
+        finalTask.review?.status === 'pending' &&
+        !task.reworkOf
+      ) {
         try {
-          finalTask = this.quality.request(this.resolveLatestRoom(room), task.id, true);
+          finalTask = this.quality.request(
+            this.resolveLatestRoom(room),
+            task.id,
+            true,
+          );
         } catch (error) {
-          finalTask = this.quality.block(finalTask, error instanceof Error ? error.message : String(error));
+          finalTask = this.quality.block(
+            finalTask,
+            error instanceof Error ? error.message : String(error),
+          );
         }
       }
 
-      if (!task.reviewOf && !task.reworkOf && room.agents.find(member => member.id === agent.id)?.provider === agent.provider) {
+      if (
+        !task.reviewOf &&
+        !task.reworkOf &&
+        room.agents.find((member) => member.id === agent.id)?.provider ===
+          agent.provider
+      ) {
         this.stateStore.upsertAgentSession({
           roomId: room.id,
           agentId: agent.id,
@@ -1005,7 +1234,9 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
             this.pendingSingleReplies.set(finalTask.id, liveRoom);
           } else {
             this.barriers.markDelivered([finalTask.id]);
-            this.barriers.wakeLeadWithConsolidatedResults(liveRoom, lead, [finalTask]);
+            this.barriers.wakeLeadWithConsolidatedResults(liveRoom, lead, [
+              finalTask,
+            ]);
           }
         }
       }

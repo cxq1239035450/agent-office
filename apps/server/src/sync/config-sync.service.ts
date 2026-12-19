@@ -16,7 +16,10 @@ import {
   resolveOrchestratorEntryScript,
   resolveOrchestratorServerUrl,
 } from '../common/orchestrator-constants';
-import { LEAD_REVIEW_PROTOCOL, ORCHESTRATOR_AUTO_APPROVED_TOOLS } from '../common/orchestrator-tools';
+import {
+  LEAD_REVIEW_PROTOCOL,
+  ORCHESTRATOR_AUTO_APPROVED_TOOLS,
+} from '../common/orchestrator-tools';
 
 /**
  * Non-destructively syncs `.agent-office/room.json` into provider-specific
@@ -41,12 +44,15 @@ export class ConfigSyncService {
     const results = await Promise.allSettled([
       this.syncAntigravityConfig(room, targetDir, isWorkerWorktree, agentId),
       this.syncCodexConfig(room, targetDir, isWorkerWorktree, agentId),
-      ...(room.agents.some(agent => agent.provider === 'factory')
-        ? [this.syncFactoryConfig(room, targetDir, isWorkerWorktree, agentId)] : []),
+      ...(room.agents.some((agent) => agent.provider === 'factory')
+        ? [this.syncFactoryConfig(room, targetDir, isWorkerWorktree, agentId)]
+        : []),
     ]);
     // Finish every write before returning an error, so callers can roll back or
     // remove a failed workspace without racing the other provider synchronizers.
-    const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    const failed = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
     if (failed) throw failed.reason;
   }
 
@@ -70,8 +76,14 @@ export class ConfigSyncService {
         // A shared CLI workspace can run the lead and several workers concurrently.
         // Their launcher supplies the real identity. Unidentified sessions get worker tools.
         ...(provider !== 'codex'
-          ? { AGENT_OFFICE_CONFIG_ROLE: 'worker', AGENT_OFFICE_CONFIG_AGENT_ID: agentId ?? room.leadAgentId }
-          : { AGENT_OFFICE_ROLE: isWorkerWorktree ? 'worker' : 'lead', AGENT_OFFICE_AGENT_ID: agentId ?? room.leadAgentId }),
+          ? {
+              AGENT_OFFICE_CONFIG_ROLE: 'worker',
+              AGENT_OFFICE_CONFIG_AGENT_ID: agentId ?? room.leadAgentId,
+            }
+          : {
+              AGENT_OFFICE_ROLE: isWorkerWorktree ? 'worker' : 'lead',
+              AGENT_OFFICE_AGENT_ID: agentId ?? room.leadAgentId,
+            }),
         ...(process.versions.electron ||
         process.env.AGENT_OFFICE_ELECTRON_HOST === '1'
           ? { ELECTRON_RUN_AS_NODE: '1' }
@@ -131,25 +143,44 @@ export class ConfigSyncService {
   ): Promise<void> {
     const mcpFile = join(targetDir, '.factory', 'mcp.json');
     const managedServers: Record<string, unknown> = {};
-    for (const srv of this.buildEffectiveMcpServers(room, isWorkerWorktree, agentId, 'factory')) {
+    for (const srv of this.buildEffectiveMcpServers(
+      room,
+      isWorkerWorktree,
+      agentId,
+      'factory',
+    )) {
       const env = { ...srv.env };
       if (srv.name === ORCHESTRATOR_SERVER_NAME) {
         // Factory expands env values at launch. Never persist the server token or
         // a seat's privileged identity in a config shared by concurrent members.
         for (const name of [
-          'AGENT_OFFICE_SERVER_URL', 'AGENT_OFFICE_SESSION_TOKEN', 'AGENT_OFFICE_ROOM_ID',
-          'AGENT_OFFICE_AGENT_ID', 'AGENT_OFFICE_ROLE', 'AGENT_OFFICE_TASK_ID',
-        ]) env[name] = '${' + name + '}';
+          'AGENT_OFFICE_SERVER_URL',
+          'AGENT_OFFICE_SESSION_TOKEN',
+          'AGENT_OFFICE_ROOM_ID',
+          'AGENT_OFFICE_AGENT_ID',
+          'AGENT_OFFICE_ROLE',
+          'AGENT_OFFICE_TASK_ID',
+        ])
+          env[name] = '${' + name + '}';
       }
-      managedServers[srv.name] = srv.transport === 'stdio'
-        ? { type: 'stdio', command: srv.command, args: srv.args ?? [], env, disabled: false }
-        : { type: srv.transport, url: srv.url, disabled: false };
+      managedServers[srv.name] =
+        srv.transport === 'stdio'
+          ? {
+              type: 'stdio',
+              command: srv.command,
+              args: srv.args ?? [],
+              env,
+              disabled: false,
+            }
+          : { type: srv.transport, url: srv.url, disabled: false };
     }
     await withFileLock(mcpFile, async () => {
-      const existing = await readFile(mcpFile, 'utf8').catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return '';
-        throw error;
-      });
+      const existing = await readFile(mcpFile, 'utf8').catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return '';
+          throw error;
+        },
+      );
       // A malformed user config must stay recoverable instead of being reset.
       if (existing.trim()) {
         const parsed = JSON.parse(existing);
@@ -158,9 +189,16 @@ export class ConfigSyncService {
         }
       }
       if (!isWorkerWorktree) {
-        await backupOriginalFileOnce(room.folderPath, mcpFile, '_agentOfficeManaged');
+        await backupOriginalFileOnce(
+          room.folderPath,
+          mcpFile,
+          '_agentOfficeManaged',
+        );
       }
-      await atomicWriteFile(mcpFile, mergeManagedMcpConfigJson(existing, managedServers));
+      await atomicWriteFile(
+        mcpFile,
+        mergeManagedMcpConfigJson(existing, managedServers),
+      );
     });
   }
 
@@ -183,7 +221,9 @@ export class ConfigSyncService {
         : []),
       '',
       '### Super-Agent Collaboration & Self-Optimization Protocol',
-      ...(!lead?.instructions?.includes(LEAD_REVIEW_PROTOCOL) ? [`- **主管派单与验收**: ${LEAD_REVIEW_PROTOCOL}`] : []),
+      ...(!lead?.instructions?.includes(LEAD_REVIEW_PROTOCOL)
+        ? [`- **主管派单与验收**: ${LEAD_REVIEW_PROTOCOL}`]
+        : []),
       '- 涉及人工确认或需要跨重启追踪的子任务，优先用 start_workflow 指定专员和审批要求，将运行 ID 交给用户在“工作流”中跟进。等待批准期间不要重复派单。普通并行拆单继续使用 delegate_task 与 wait_for_tasks。',
       '- **任务回执**: 先核对 `wait_for_tasks` 返回的摘要、复查状态和证据；仅在需要排查细节时调用 `recall_task_log` 按行或关键词查阅日志。',
       '- **Folder Long-Term Memory & Self-Optimization**: 工作室公共记忆存放在 `.agent-office/memory/shared.md`，每位员工的专属长期记忆与进化 SOP 存放在 `.agent-office/agents/<agentId>/{playbook.md,memory.md,lessons.jsonl}`。执行过程中探明新路径、踩坑结论或流程改进项时，调用 `record_memory` / `evolve_playbook` 持久化沉淀。',
@@ -257,7 +297,9 @@ export class ConfigSyncService {
       if (srv.transport === 'stdio' && srv.command) {
         tomlLines.push(`command = ${tomlString(srv.command)}`);
         if (srv.args && srv.args.length > 0) {
-          tomlLines.push(`args = [${srv.args.map((a) => tomlString(String(a))).join(',')}]`);
+          tomlLines.push(
+            `args = [${srv.args.map((a) => tomlString(String(a))).join(',')}]`,
+          );
         }
         if (srv.env && Object.keys(srv.env).length > 0) {
           tomlLines.push(`[mcp_servers.${sectionKey}.env]`);
@@ -330,7 +372,8 @@ export function tomlString(value: string): string {
     else if (ch === '\t') out += '\\t';
     else if (ch === '\b') out += '\\b';
     else if (ch === '\f') out += '\\f';
-    else if (cp < 0x20 || cp === 0x7f) out += `\\u${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+    else if (cp < 0x20 || cp === 0x7f)
+      out += `\\u${cp.toString(16).toUpperCase().padStart(4, '0')}`;
     else if (cp >= 0xd800 && cp <= 0xdfff) out += '\\uFFFD';
     else out += ch;
   }

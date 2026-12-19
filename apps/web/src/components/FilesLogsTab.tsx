@@ -63,7 +63,9 @@ function ProjectEnvironmentSetting({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [enabled, setEnabled] = useState(room.projectEnvironment === true);
-  const [syncedEnvironment, setSyncedEnvironment] = useState(room.projectEnvironment);
+  const [syncedEnvironment, setSyncedEnvironment] = useState(
+    room.projectEnvironment,
+  );
   if (syncedEnvironment !== room.projectEnvironment) {
     setSyncedEnvironment(room.projectEnvironment);
     setEnabled(room.projectEnvironment === true);
@@ -74,7 +76,9 @@ function ProjectEnvironmentSetting({
     setError("");
     let saved = false;
     try {
-      const updated = await api.updateRoom(room.id, { projectEnvironment: next });
+      const updated = await api.updateRoom(room.id, {
+        projectEnvironment: next,
+      });
       if (updated.projectEnvironment !== next) {
         throw new Error("服务端未确认开发环境设置，请检查服务版本。");
       }
@@ -104,9 +108,14 @@ function ProjectEnvironmentSetting({
       </label>
       <span id="project-environment-help" className="muted">
         仅为可信的 Node.js 项目开启。工作树将按锁文件选择 pnpm、npm 或 Yarn
-        安装依赖，并在复查前运行项目已定义的 lint、typecheck、test 和 build 脚本。
+        安装依赖，并在复查前运行项目已定义的 lint、typecheck、test 和 build
+        脚本。
       </span>
-      {error && <span className="form-error" role="alert">{error}</span>}
+      {error && (
+        <span className="form-error" role="alert">
+          {error}
+        </span>
+      )}
     </div>
   );
 }
@@ -127,17 +136,17 @@ export function FilesLogsTab({
   const [subPath, setSubPath] = useState("");
   const [showClutter, setShowClutter] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
-  const [previewUrlDraft, setPreviewUrlDraft] = useState(
-    room.previewUrl ?? "",
-  );
+  const [previewUrlDraft, setPreviewUrlDraft] = useState(room.previewUrl ?? "");
   const [files, setFiles] = useState<FileEntry[]>([]);
   const tasks = roomTasks
     .filter((task) => task.roomId === room.id)
     .slice(0, TASK_LIST_LIMIT);
-  const byId = new Map(roomTasks.map(task => [task.id, task]));
-  const taskRows = tasks.map(task => ({
+  const byId = new Map(roomTasks.map((task) => [task.id, task]));
+  const taskRows = tasks.map((task) => ({
     task,
-    label: (task.reviewOf ? "独立复查 · " : task.reworkOf ? "返工 · " : "") + taskGoal(task, byId),
+    label:
+      (task.reviewOf ? "独立复查 · " : task.reworkOf ? "返工 · " : "") +
+      taskGoal(task, byId),
     result: taskResult(task, byId),
   }));
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -251,15 +260,30 @@ export function FilesLogsTab({
               </div>
 
               {onOpenTaskDetail ? (
-                <button type="button" className="task-prompt-line" title={label} onClick={() => onOpenTaskDetail(t.id)}>
+                <button
+                  type="button"
+                  className="task-prompt-line"
+                  title={label}
+                  onClick={() => onOpenTaskDetail(t.id)}
+                >
                   {label}
                 </button>
-              ) : <div className="task-prompt-line" title={label}>{label}</div>}
+              ) : (
+                <div className="task-prompt-line" title={label}>
+                  {label}
+                </div>
+              )}
 
-              <ReviewBadge task={t} onOpen={onOpenTaskDetail && (() => onOpenTaskDetail(t.id))} />
+              <ReviewBadge
+                task={t}
+                onOpen={onOpenTaskDetail && (() => onOpenTaskDetail(t.id))}
+              />
 
               {t.worktreeBranch && (
-                <div className="task-item-top" style={{ flexWrap: "wrap", gap: 6 }}>
+                <div
+                  className="task-item-top"
+                  style={{ flexWrap: "wrap", gap: 6 }}
+                >
                   <span className="badge badge-violet">
                     <Icon name="branch" size={11} />
                     {t.worktreeBranch}
@@ -298,7 +322,11 @@ export function FilesLogsTab({
                       <button
                         type="button"
                         className="btn btn-sm"
-                        disabled={["reviewing", "reworking", "superseded"].includes(t.review?.status ?? "")}
+                        disabled={[
+                          "reviewing",
+                          "reworking",
+                          "superseded",
+                        ].includes(t.review?.status ?? "")}
                         onClick={() => handleCleanupWorktree(t.id)}
                       >
                         清理分支
@@ -392,30 +420,30 @@ export function FilesLogsTab({
                 返回上级
               </button>
             )}
-            {subPath === "" &&
-              files.some((f) => isClutterEntry(f.name)) && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setShowClutter((v) => !v)}
-                  title="切换是否显示 .xxx 隐藏工具目录与临时缓存目录"
-                >
-                  {showClutter
-                    ? "隐藏缓存/配置项"
-                    : `显示隐藏项 (${files.filter((f) => isClutterEntry(f.name)).length})`}
-                </button>
-              )}
-            {typeof window !== "undefined" && window.agentOfficeDesktop?.isDesktop && (
+            {subPath === "" && files.some((f) => isClutterEntry(f.name)) && (
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() =>
-                  void window.agentOfficeDesktop?.openPath(room.folderPath)
-                }
+                onClick={() => setShowClutter((v) => !v)}
+                title="切换是否显示 .xxx 隐藏工具目录与临时缓存目录"
               >
-                打开本地目录
+                {showClutter
+                  ? "隐藏缓存/配置项"
+                  : `显示隐藏项 (${files.filter((f) => isClutterEntry(f.name)).length})`}
               </button>
             )}
+            {typeof window !== "undefined" &&
+              window.agentOfficeDesktop?.isDesktop && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    void window.agentOfficeDesktop?.openPath(room.folderPath)
+                  }
+                >
+                  打开本地目录
+                </button>
+              )}
           </div>
         </div>
 
@@ -453,33 +481,33 @@ export function FilesLogsTab({
               subPath === "" && !showClutter ? !isClutterEntry(f.name) : true,
             )
             .map((f) => {
-            const content = (
-              <>
-                <Icon name={f.type === "dir" ? "folder" : "file"} size={14} />
-                <span>{f.name}</span>
-              </>
-            );
-            return f.type === "dir" ? (
-              <button
-                key={f.path}
-                type="button"
-                className="file-entry-row is-dir"
-                onClick={() => setSubPath(f.path)}
-              >
-                {content}
-              </button>
-            ) : (
-              <button
-                key={f.path}
-                type="button"
-                className="file-entry-row is-file"
-                onClick={() => onOpenFilePreview(f.path)}
-                title={`点击预览 ${f.path}`}
-              >
-                {content}
-              </button>
-            );
-          })}
+              const content = (
+                <>
+                  <Icon name={f.type === "dir" ? "folder" : "file"} size={14} />
+                  <span>{f.name}</span>
+                </>
+              );
+              return f.type === "dir" ? (
+                <button
+                  key={f.path}
+                  type="button"
+                  className="file-entry-row is-dir"
+                  onClick={() => setSubPath(f.path)}
+                >
+                  {content}
+                </button>
+              ) : (
+                <button
+                  key={f.path}
+                  type="button"
+                  className="file-entry-row is-file"
+                  onClick={() => onOpenFilePreview(f.path)}
+                  title={`点击预览 ${f.path}`}
+                >
+                  {content}
+                </button>
+              );
+            })}
         </div>
       </section>
 

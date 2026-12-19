@@ -21,7 +21,10 @@ export function CreateSpecialistForm({ draft, onChange, onSubmit }: Props) {
     const prevPreset = CHARACTER_PRESETS.find((x) => x.id === draft.sprite);
     const nextPreset = CHARACTER_PRESETS.find((x) => x.id === presetId);
     const patch: Partial<SpecialistDraft> = { sprite: presetId };
-    if (nextPreset && (!draft.name.trim() || draft.name === prevPreset?.label)) {
+    if (
+      nextPreset &&
+      (!draft.name.trim() || draft.name === prevPreset?.label)
+    ) {
       patch.name = nextPreset.label;
     }
     if (
@@ -73,7 +76,11 @@ export function CreateSpecialistForm({ draft, onChange, onSubmit }: Props) {
               className="field-input"
               value={draft.provider}
               onChange={(e) =>
-                onChange({ provider: e.target.value as CliProvider, model: "", reasoningEffort: "" })
+                onChange({
+                  provider: e.target.value as CliProvider,
+                  model: "",
+                  reasoningEffort: "",
+                })
               }
             >
               {ENGINE_IDS.map((id) => (

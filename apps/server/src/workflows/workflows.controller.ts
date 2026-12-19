@@ -1,5 +1,8 @@
 import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
-import type { ResumeWorkflowRequest, StartWorkflowRequest } from '@agent-office/shared';
+import type {
+  ResumeWorkflowRequest,
+  StartWorkflowRequest,
+} from '@agent-office/shared';
 import { WorkflowService } from './workflow.service';
 
 @Controller('api/rooms/:roomId/workflows')
@@ -22,13 +25,20 @@ export class WorkflowsController {
   }
 
   @Post()
-  start(@Param('roomId') roomId: string, @Body() request: StartWorkflowRequest) {
+  start(
+    @Param('roomId') roomId: string,
+    @Body() request: StartWorkflowRequest,
+  ) {
     return this.workflows.start(roomId, request);
   }
 
   @Post(':runId/resume')
   @HttpCode(200)
-  resume(@Param('roomId') roomId: string, @Param('runId') id: string, @Body() request: ResumeWorkflowRequest) {
+  resume(
+    @Param('roomId') roomId: string,
+    @Param('runId') id: string,
+    @Body() request: ResumeWorkflowRequest,
+  ) {
     return this.workflows.resume(roomId, id, request);
   }
 }

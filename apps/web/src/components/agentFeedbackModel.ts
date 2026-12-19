@@ -1,12 +1,12 @@
-import type { TaskRecord, TaskStatus } from "@agent-office/shared";
+import type { TaskRecord, TaskStatus } from '@agent-office/shared';
 
 const ACTIVE_STATUSES: ReadonlySet<TaskStatus> = new Set([
-  "queued",
-  "running",
-  "waiting_approval",
+  'queued',
+  'running',
+  'waiting_approval',
 ]);
 
-export const isActiveTask = (task: Pick<TaskRecord, "status">) =>
+export const isActiveTask = (task: Pick<TaskRecord, 'status'>) =>
   ACTIVE_STATUSES.has(task.status);
 
 /** One CLI conversation of an agent: every task that resumed the same CLI session. */
@@ -35,7 +35,9 @@ export function groupAgentConversations(
 ): AgentConversation[] {
   const groups = new Map<string, AgentConversation>();
   for (const task of [...tasks].sort(byCreatedAsc)) {
-    const key = task.sessionId ? `session:${task.sessionId}` : `task:${task.id}`;
+    const key = task.sessionId
+      ? `session:${task.sessionId}`
+      : `task:${task.id}`;
     const group = groups.get(key);
     if (group) {
       group.turns.push(task);
@@ -51,7 +53,8 @@ export function groupAgentConversations(
     }
   }
   return [...groups.values()].sort(
-    (a, b) => b.lastTurnAt.localeCompare(a.lastTurnAt) || b.key.localeCompare(a.key),
+    (a, b) =>
+      b.lastTurnAt.localeCompare(a.lastTurnAt) || b.key.localeCompare(a.key),
   );
 }
 
@@ -67,7 +70,7 @@ export function pickLatestFeedback(tasks: readonly TaskRecord[]): {
   const queued: TaskRecord[] = [];
   const history: TaskRecord[] = [];
   for (const task of tasks) {
-    if (task.status === "queued") queued.push(task);
+    if (task.status === 'queued') queued.push(task);
     else if (isActiveTask(task)) executing = task;
     else if (!lastFinished || byFinishedAsc(task, lastFinished) > 0) {
       if (lastFinished) history.push(lastFinished);
@@ -80,8 +83,11 @@ export function pickLatestFeedback(tasks: readonly TaskRecord[]): {
 }
 
 function byFinishedAsc(a: TaskRecord, b: TaskRecord) {
-  return (a.completedAt ?? a.createdAt).localeCompare(b.completedAt ?? b.createdAt) ||
-    byCreatedAsc(a, b);
+  return (
+    (a.completedAt ?? a.createdAt).localeCompare(
+      b.completedAt ?? b.createdAt,
+    ) || byCreatedAsc(a, b)
+  );
 }
 
 /**

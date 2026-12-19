@@ -9,7 +9,11 @@ import type {
 import type { OfficeGateway } from '../gateway/office.gateway';
 import type { StateStoreService } from '../store/state-store.service';
 import type { FanInBarrierCoordinator } from './fan-in-barrier';
-import { isTerminalTaskStatus, TERMINAL_SETTLEMENT, type TaskSettlement } from './task-status';
+import {
+  isTerminalTaskStatus,
+  TERMINAL_SETTLEMENT,
+  type TaskSettlement,
+} from './task-status';
 import type { WatchdogService } from './watchdog.service';
 
 function formatWaitResult(
@@ -50,7 +54,10 @@ function formatWaitResult(
  * tracked so room teardown and shutdown can release them immediately.
  */
 export class TaskWaitCoordinator {
-  private readonly activeWaits = new Map<symbol, { roomId: string; release: () => void }>();
+  private readonly activeWaits = new Map<
+    symbol,
+    { roomId: string; release: () => void }
+  >();
 
   constructor(
     private readonly gateway: OfficeGateway,
@@ -100,10 +107,14 @@ export class TaskWaitCoordinator {
       for (const id of deduped) {
         const task = found.get(id);
         if (task?.roomId !== room.id) {
-          throw new NotFoundException(`Task ${id} not found in room ${room.id}`);
+          throw new NotFoundException(
+            `Task ${id} not found in room ${room.id}`,
+          );
         }
         if (id === resolvedWaiterTaskId && !isTerminalTaskStatus(task.status)) {
-          throw new BadRequestException('不能等待当前任务自身，请使用派单返回的专员任务 ID。');
+          throw new BadRequestException(
+            '不能等待当前任务自身，请使用派单返回的专员任务 ID。',
+          );
         }
       }
       targetIds = deduped;
@@ -113,7 +124,8 @@ export class TaskWaitCoordinator {
         .map((t) => t.id);
     }
 
-    if (targetIds.length === 0) return formatWaitResult([], false, this.settlement);
+    if (targetIds.length === 0)
+      return formatWaitResult([], false, this.settlement);
 
     const readTargets = (): { targets: TaskRecord[]; waiter?: TaskRecord } => {
       const records = this.stateStore.getTasksByIds(
@@ -124,13 +136,17 @@ export class TaskWaitCoordinator {
         targets: targetIds
           .map((id) => byId.get(id))
           .filter((t): t is TaskRecord => Boolean(t)),
-        waiter: resolvedWaiterTaskId ? byId.get(resolvedWaiterTaskId) : undefined,
+        waiter: resolvedWaiterTaskId
+          ? byId.get(resolvedWaiterTaskId)
+          : undefined,
       };
     };
 
     const initial = readTargets();
     const seenTerminal = new Set<string>(
-      initial.targets.filter((t) => this.settlement.settled(t)).map((t) => t.id),
+      initial.targets
+        .filter((t) => this.settlement.settled(t))
+        .map((t) => t.id),
     );
 
     if (seenTerminal.size >= targetIds.length) {
@@ -151,7 +167,10 @@ export class TaskWaitCoordinator {
     }
 
     const safeTimeoutMs = Number.isFinite(params.timeoutMs)
-      ? Math.min(1_800_000, Math.max(1_000, Math.floor(Number(params.timeoutMs))))
+      ? Math.min(
+          1_800_000,
+          Math.max(1_000, Math.floor(Number(params.timeoutMs))),
+        )
       : 900_000;
 
     if (resolvedWaiterTaskId) {
@@ -192,7 +211,10 @@ export class TaskWaitCoordinator {
           settled = true;
           resolve(didTimeout);
         };
-        this.activeWaits.set(waitKey, { roomId: room.id, release: () => finish(false) });
+        this.activeWaits.set(waitKey, {
+          roomId: room.id,
+          release: () => finish(false),
+        });
 
         const checkProgress = () => {
           if (settled) return;

@@ -57,7 +57,12 @@ export function toToolResult<T>(
   const message = typeof data?.message === 'string' ? data.message : undefined;
   return textResult(
     result.data !== undefined
-      ? { error: result.message, status: result.status, ...(message === undefined ? {} : { message }), response: result.data }
+      ? {
+          error: result.message,
+          status: result.status,
+          ...(message === undefined ? {} : { message }),
+          response: result.data,
+        }
       : { error: result.message, status: result.status },
     true,
   );

@@ -16,7 +16,10 @@ function scratchRoot(workingDir: string): string {
 }
 
 /** Short names keep nested clones and caches under the Windows MAX_PATH budget. */
-export async function prepareTaskScratch(workingDir: string, taskId: string): Promise<string> {
+export async function prepareTaskScratch(
+  workingDir: string,
+  taskId: string,
+): Promise<string> {
   const name = taskId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8);
   if (!name) throw new Error('无效的任务编号，无法创建临时目录');
   const dir = join(scratchRoot(workingDir), name);
@@ -26,11 +29,19 @@ export async function prepareTaskScratch(workingDir: string, taskId: string): Pr
 }
 
 /** Child processes such as Jest workers may still hold handles briefly, so retry and never throw. */
-export async function removeTaskScratch(workingDir: string, dir: string | undefined): Promise<void> {
+export async function removeTaskScratch(
+  workingDir: string,
+  dir: string | undefined,
+): Promise<void> {
   if (!dir) return;
   const rel = relative(scratchRoot(workingDir), dir);
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) return;
-  await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+  await rm(dir, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 200,
+  }).catch(() => {});
 }
 
 export function scratchEnv(dir: string | undefined): Record<string, string> {

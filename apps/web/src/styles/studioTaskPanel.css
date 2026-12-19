@@ -26,12 +26,26 @@
   font-size: 13.5px;
 }
 
-.role-progress summary::-webkit-details-marker { display: none; }
-.role-progress[open] summary svg { transform: rotate(90deg); }
-.role-progress summary span { margin-left: auto; }
-.role-progress summary:focus-visible { outline: 2px solid var(--accent); }
-.role-progress ul { list-style: none; margin: 0; padding: 0; }
-.role-progress li { border-top: 1px solid var(--border-subtle); }
+.role-progress summary::-webkit-details-marker {
+  display: none;
+}
+.role-progress[open] summary svg {
+  transform: rotate(90deg);
+}
+.role-progress summary span {
+  margin-left: auto;
+}
+.role-progress summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.role-progress ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.role-progress li {
+  border-top: 1px solid var(--border-subtle);
+}
 
 .role-progress li > :is(button, div) {
   width: 100%;
@@ -43,12 +57,26 @@
   line-height: 1.45;
 }
 
-.role-progress button:hover { background: var(--bg-card); }
-.role-progress svg { color: var(--text-muted); }
-.role-progress-text { flex: 1; min-width: 0; }
-.role-progress-head strong { flex: 1; }
-.role-progress-head > span { max-width: 48%; font-weight: 600; }
-.role-progress-head > small { flex-shrink: 0; }
+.role-progress button:hover {
+  background: var(--bg-card);
+}
+.role-progress svg {
+  color: var(--text-muted);
+}
+.role-progress-text {
+  flex: 1;
+  min-width: 0;
+}
+.role-progress-head strong {
+  flex: 1;
+}
+.role-progress-head > span {
+  max-width: 48%;
+  font-weight: 600;
+}
+.role-progress-head > small {
+  flex-shrink: 0;
+}
 .role-progress-head > span,
 .role-progress summary span,
 .role-progress small,
@@ -57,8 +85,13 @@
   font-size: 11.5px;
 }
 
-.role-progress small { font-weight: 400; }
-.role-progress-step { font-size: 12px; color: var(--text-secondary); }
+.role-progress small {
+  font-weight: 400;
+}
+.role-progress-step {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
 .role-progress-head strong,
 .role-progress-head > span,
 .role-progress-goal,
@@ -69,7 +102,9 @@
   text-overflow: ellipsis;
 }
 
-.role-progress-goal { color: var(--text-secondary); }
+.role-progress-goal {
+  color: var(--text-secondary);
+}
 .role-progress :is(.is-busy, .is-attention) .role-progress-goal {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -78,8 +113,12 @@
   overflow-wrap: anywhere;
   color: var(--text-main);
 }
-.role-progress .is-busy .role-progress-head > span { color: var(--accent); }
-.role-progress .is-attention .role-progress-head > span { color: var(--danger); }
+.role-progress .is-busy .role-progress-head > span {
+  color: var(--accent);
+}
+.role-progress .is-attention .role-progress-head > span {
+  color: var(--danger);
+}
 
 .tl-header {
   display: flex;
@@ -120,7 +159,7 @@
   font-weight: 500;
 }
 
-.tl-filter button[aria-pressed="true"] {
+.tl-filter button[aria-pressed='true'] {
   background: #ffffff;
   color: var(--text-main);
   font-weight: 600;
@@ -257,8 +296,15 @@
   gap: 6px;
 }
 
-.tl-heading h3 { min-width: 0; flex: 1; }
-.tl-heading time { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.tl-heading h3 {
+  min-width: 0;
+  flex: 1;
+}
+.tl-heading time {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
 
 .tl-title {
   width: 100%;
@@ -302,7 +348,9 @@ button.tl-title:hover {
   color: #334155;
   font-size: 11.5px;
   font-weight: 500;
-  transition: background 130ms ease, border-color 130ms ease;
+  transition:
+    background 130ms ease,
+    border-color 130ms ease;
 }
 
 .tl-file-chip svg {

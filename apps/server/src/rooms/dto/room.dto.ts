@@ -8,7 +8,11 @@ import {
   IsString,
   ValidateNested,
 } from 'class-validator';
-import type { CliProvider, QuickPromptPreset, RoomConfig } from '@agent-office/shared';
+import type {
+  CliProvider,
+  QuickPromptPreset,
+  RoomConfig,
+} from '@agent-office/shared';
 import { CLI_PROVIDERS, ROOM_THEMES } from './constants';
 
 export class QuickPromptPresetDto implements QuickPromptPreset {

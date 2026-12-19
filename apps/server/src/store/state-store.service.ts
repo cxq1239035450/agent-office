@@ -6,7 +6,12 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
-import { createReadStream, createWriteStream, existsSync, mkdirSync } from 'node:fs';
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+} from 'node:fs';
 import { appendFile, mkdir, open, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -67,14 +72,20 @@ interface TaskDetailParseState {
 
 const stripReflectionComments = (txt: string) =>
   txt
-    .replace(/<!--\s*(?:MEMORY_NOTE|SHARED_MEMORY|PLAYBOOK_RULE):[\s\S]*?-->/gi, '')
+    .replace(
+      /<!--\s*(?:MEMORY_NOTE|SHARED_MEMORY|PLAYBOOK_RULE):[\s\S]*?-->/gi,
+      '',
+    )
     .trim();
 
 @Injectable()
 export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   private db!: DatabaseSync;
   /** Prepared statements keyed by SQL text; `DatabaseSync.prepare` recompiles on every call. */
-  private readonly statements = new Map<string, ReturnType<DatabaseSync['prepare']>>();
+  private readonly statements = new Map<
+    string,
+    ReturnType<DatabaseSync['prepare']>
+  >();
   private stmt(sql: string): ReturnType<DatabaseSync['prepare']> {
     let statement = this.statements.get(sql);
     if (!statement) {
@@ -87,13 +98,22 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   revision = 0;
   onStateChange(listener: () => void): () => void {
     this.stateEvents.on('change', listener);
-    return () => { this.stateEvents.off('change', listener); };
+    return () => {
+      this.stateEvents.off('change', listener);
+    };
   }
-  notifyStateChange(): void { this.changed(); }
-  private changed(): void { this.revision++; this.stateEvents.emit('change'); }
+  notifyStateChange(): void {
+    this.changed();
+  }
+  private changed(): void {
+    this.revision++;
+    this.stateEvents.emit('change');
+  }
   snapshotTasks(): TaskRecord[] {
     // Keep long prompts, responses and reports out of both window sorts.
-    return (this.stmt(`WITH ranked AS (SELECT rowid AS task_row,
+    return (
+      this.stmt(
+        `WITH ranked AS (SELECT rowid AS task_row,
       ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC, rowid DESC) AS room_rank,
       ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC, rowid DESC) AS agent_rank,
       status IN ('queued','running','waiting_approval') OR
@@ -101,8 +121,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       FROM tasks)
       SELECT * FROM tasks WHERE rowid IN (
         SELECT task_row FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR active
-      ) ORDER BY created_at DESC, rowid DESC`).all() as Record<string, unknown>[])
-      .map(row => this.mapTaskRow(row));
+      ) ORDER BY created_at DESC, rowid DESC`,
+      ).all() as Record<string, unknown>[]
+    ).map((row) => this.mapTaskRow(row));
   }
   private readonly approvalEvents = new EventEmitter();
   private static readonly TASK_DETAIL_CACHE_LIMIT = 64;
@@ -206,9 +227,22 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         ON approvals(room_id, status, created_at DESC);
     `);
 
-    const columns = new Set(this.db.prepare('PRAGMA table_info(tasks)').all().map(row => row.name));
-    for (const column of ['merged_at', 'model', 'reasoning_effort', 'review_of', 'rework_of', 'review_json']) {
-      if (!columns.has(column)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
+    const columns = new Set(
+      this.db
+        .prepare('PRAGMA table_info(tasks)')
+        .all()
+        .map((row) => row.name),
+    );
+    for (const column of [
+      'merged_at',
+      'model',
+      'reasoning_effort',
+      'review_of',
+      'rework_of',
+      'review_json',
+    ]) {
+      if (!columns.has(column))
+        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
     }
   }
 
@@ -226,39 +260,40 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     `);
     const res = stmt.run(now);
     // Never replay a write after a crash. Keep the checkout and let the user recheck it.
-    this.stmt(`UPDATE tasks SET review_json = json_set(review_json,
+    this.stmt(
+      `UPDATE tasks SET review_json = json_set(review_json,
       '$.status', 'blocked', '$.decisionBy', 'user', '$.updatedAt', ?,
       '$.issues', json_array('服务重启中断了复查或返工，请核对当前改动后重新复查。'))
-      WHERE json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')`).run(now);
+      WHERE json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')`,
+    ).run(now);
     this.stmt(
-        `UPDATE approvals
+      `UPDATE approvals
          SET status = 'rejected',
              response_text = COALESCE(response_text, '服务重启自动关闭'),
              resolved_at = ?
          WHERE status = 'pending'`,
-      )
-      .run(now);
+    ).run(now);
     return Number(res.changes ?? 0);
   }
 
   // -------------------- Room Registry --------------------
 
   listRegisteredFolders(): string[] {
-    const rows = this.stmt('SELECT folder_path FROM room_registry ORDER BY updated_at ASC')
-      .all() as Array<{ folder_path: string }>;
+    const rows = this.stmt(
+      'SELECT folder_path FROM room_registry ORDER BY updated_at ASC',
+    ).all() as Array<{ folder_path: string }>;
     return rows.map((r) => r.folder_path);
   }
 
   upsertRegisteredRoom(roomId: string, folderPath: string): void {
     const now = new Date().toISOString();
     this.stmt(
-        `INSERT INTO room_registry (room_id, folder_path, updated_at)
+      `INSERT INTO room_registry (room_id, folder_path, updated_at)
          VALUES (?, ?, ?)
          ON CONFLICT(room_id) DO UPDATE SET
            folder_path = excluded.folder_path,
            updated_at = excluded.updated_at`,
-      )
-      .run(roomId, folderPath, now);
+    ).run(roomId, folderPath, now);
   }
 
   removeRegisteredRoom(roomId: string): void {
@@ -266,8 +301,20 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   }
 
   clearAllData(): void {
-    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_workflow_runs'").get()) {
-      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_workflow_inputs'").get()) {
+    if (
+      this.db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_workflow_runs'",
+        )
+        .get()
+    ) {
+      if (
+        this.db
+          .prepare(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_workflow_inputs'",
+          )
+          .get()
+      ) {
         this.db.exec('DELETE FROM office_workflow_inputs');
       }
       this.db.exec('DELETE FROM office_workflow_runs');
@@ -284,39 +331,38 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   createTask(task: TaskRecord): TaskRecord {
     this.stmt(
-        `INSERT INTO tasks (
+      `INSERT INTO tasks (
           id, room_id, agent_id, agent_name, provider, route_mode,
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
           heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        task.id,
-        task.roomId,
-        task.agentId,
-        task.agentName,
-        task.provider,
-        task.routeMode,
-        task.parentTaskId ?? null,
-        task.mandate ?? null,
-        task.prompt,
-        task.status,
-        task.summary ?? null,
-        task.logPath ?? null,
-        task.worktreePath ?? null,
-        task.worktreeBranch ?? null,
-        task.sessionId ?? null,
-        task.error ?? null,
-        task.heartbeatAt,
-        task.createdAt,
-        task.completedAt ?? null,
-        task.model ?? null,
-        task.reasoningEffort ?? null,
-        task.reviewOf ?? null,
-        task.reworkOf ?? null,
-        task.review ? JSON.stringify(task.review) : null,
-      );
+    ).run(
+      task.id,
+      task.roomId,
+      task.agentId,
+      task.agentName,
+      task.provider,
+      task.routeMode,
+      task.parentTaskId ?? null,
+      task.mandate ?? null,
+      task.prompt,
+      task.status,
+      task.summary ?? null,
+      task.logPath ?? null,
+      task.worktreePath ?? null,
+      task.worktreeBranch ?? null,
+      task.sessionId ?? null,
+      task.error ?? null,
+      task.heartbeatAt,
+      task.createdAt,
+      task.completedAt ?? null,
+      task.model ?? null,
+      task.reasoningEffort ?? null,
+      task.reviewOf ?? null,
+      task.reworkOf ?? null,
+      task.review ? JSON.stringify(task.review) : null,
+    );
     this.changed();
     return task;
   }
@@ -343,10 +389,15 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const existing = this.getTask(taskId);
     if (!existing) return undefined;
     const terminal = ['completed', 'failed', 'cancelled', 'stalled'];
-    if (patch.status && patch.status !== existing.status && terminal.includes(existing.status)) return existing;
+    if (
+      patch.status &&
+      patch.status !== existing.status &&
+      terminal.includes(existing.status)
+    )
+      return existing;
     const next: TaskRecord = { ...existing, ...patch };
     this.stmt(
-        `UPDATE tasks SET
+      `UPDATE tasks SET
           status = ?,
           summary = ?,
           log_path = ?,
@@ -359,34 +410,35 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           heartbeat_at = ?,
           completed_at = ?
          WHERE id = ?`,
-      )
-      .run(
-        next.status,
-        next.summary ?? null,
-        next.logPath ?? null,
-        next.worktreePath ?? null,
-        next.worktreeBranch ?? null,
-        next.sessionId ?? null,
-        next.mergedAt ?? null,
-        next.review ? JSON.stringify(next.review) : null,
-        next.error ?? null,
-        next.heartbeatAt,
-        next.completedAt ?? null,
-        taskId,
-      );
+    ).run(
+      next.status,
+      next.summary ?? null,
+      next.logPath ?? null,
+      next.worktreePath ?? null,
+      next.worktreeBranch ?? null,
+      next.sessionId ?? null,
+      next.mergedAt ?? null,
+      next.review ? JSON.stringify(next.review) : null,
+      next.error ?? null,
+      next.heartbeatAt,
+      next.completedAt ?? null,
+      taskId,
+    );
     this.changed();
     return next;
   }
 
   touchTaskHeartbeat(taskId: string): void {
     const now = new Date().toISOString();
-    this.stmt('UPDATE tasks SET heartbeat_at = ? WHERE id = ?')
-      .run(now, taskId);
+    this.stmt('UPDATE tasks SET heartbeat_at = ? WHERE id = ?').run(
+      now,
+      taskId,
+    );
   }
 
   getTask(taskId: string): TaskRecord | undefined {
-    const row = this.stmt('SELECT * FROM tasks WHERE id = ?')
-      .get(taskId) as Record<string, unknown> | undefined;
+    const row = this.stmt('SELECT * FROM tasks WHERE id = ?').get(taskId) as
+      Record<string, unknown> | undefined;
     return row ? this.mapTaskRow(row) : undefined;
   }
 
@@ -405,15 +457,15 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   listChildTasks(roomId: string, parentTaskId: string): TaskRecord[] {
     const rows = this.stmt(
-        'SELECT * FROM tasks WHERE room_id = ? AND parent_task_id = ? ORDER BY created_at ASC',
-      )
-      .all(roomId, parentTaskId) as Array<Record<string, unknown>>;
+      'SELECT * FROM tasks WHERE room_id = ? AND parent_task_id = ? ORDER BY created_at ASC',
+    ).all(roomId, parentTaskId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapTaskRow(r));
   }
 
   listActiveTasks(): TaskRecord[] {
-    const rows = this.stmt(`SELECT * FROM tasks WHERE status IN ('queued', 'running', 'waiting_approval')`)
-      .all() as Array<Record<string, unknown>>;
+    const rows = this.stmt(
+      `SELECT * FROM tasks WHERE status IN ('queued', 'running', 'waiting_approval')`,
+    ).all() as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapTaskRow(r));
   }
 
@@ -424,9 +476,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     agentId: string,
   ): AgentSessionRecord | undefined {
     const row = this.stmt(
-        'SELECT * FROM agent_sessions WHERE room_id = ? AND agent_id = ?',
-      )
-      .get(roomId, agentId) as Record<string, unknown> | undefined;
+      'SELECT * FROM agent_sessions WHERE room_id = ? AND agent_id = ?',
+    ).get(roomId, agentId) as Record<string, unknown> | undefined;
     if (!row) return undefined;
     return {
       roomId: String(row.room_id),
@@ -443,7 +494,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   upsertAgentSession(record: AgentSessionRecord): void {
     this.stmt(
-        `INSERT INTO agent_sessions (
+      `INSERT INTO agent_sessions (
           room_id, agent_id, session_id, last_summary,
           worktree_path, worktree_branch, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -453,21 +504,21 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           worktree_path = COALESCE(excluded.worktree_path, agent_sessions.worktree_path),
           worktree_branch = COALESCE(excluded.worktree_branch, agent_sessions.worktree_branch),
           updated_at = excluded.updated_at`,
-      )
-      .run(
-        record.roomId,
-        record.agentId,
-        record.sessionId ?? null,
-        record.lastSummary ?? null,
-        record.worktreePath ?? null,
-        record.worktreeBranch ?? null,
-        record.updatedAt,
-      );
+    ).run(
+      record.roomId,
+      record.agentId,
+      record.sessionId ?? null,
+      record.lastSummary ?? null,
+      record.worktreePath ?? null,
+      record.worktreeBranch ?? null,
+      record.updatedAt,
+    );
   }
 
   clearAgentSession(roomId: string, agentId: string): void {
-    this.stmt('DELETE FROM agent_sessions WHERE room_id = ? AND agent_id = ?')
-      .run(roomId, agentId);
+    this.stmt(
+      'DELETE FROM agent_sessions WHERE room_id = ? AND agent_id = ?',
+    ).run(roomId, agentId);
   }
 
   clearAgentSessionWorktree(roomId: string, agentId: string): void {
@@ -484,23 +535,22 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   createApproval(req: ApprovalRequest): ApprovalRequest {
     this.stmt(
-        `INSERT INTO approvals (
+      `INSERT INTO approvals (
           id, room_id, agent_id, agent_name, task_id,
           question, status, response_text, created_at, resolved_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        req.id,
-        req.roomId,
-        req.agentId,
-        req.agentName,
-        req.taskId ?? null,
-        req.question,
-        req.status,
-        req.responseText ?? null,
-        req.createdAt,
-        req.resolvedAt ?? null,
-      );
+    ).run(
+      req.id,
+      req.roomId,
+      req.agentId,
+      req.agentName,
+      req.taskId ?? null,
+      req.question,
+      req.status,
+      req.responseText ?? null,
+      req.createdAt,
+      req.resolvedAt ?? null,
+    );
     this.changed();
     return req;
   }
@@ -531,8 +581,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     return updated;
   }
   getApproval(approvalId: string): ApprovalRequest | undefined {
-    const row = this.stmt('SELECT * FROM approvals WHERE id = ?')
-      .get(approvalId) as Record<string, unknown> | undefined;
+    const row = this.stmt('SELECT * FROM approvals WHERE id = ?').get(
+      approvalId,
+    ) as Record<string, unknown> | undefined;
     return row ? this.mapApprovalRow(row) : undefined;
   }
 
@@ -553,16 +604,11 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     return closed;
   }
 
-  listRoomApprovals(
-    roomId: string,
-    onlyPending = false,
-  ): ApprovalRequest[] {
+  listRoomApprovals(roomId: string, onlyPending = false): ApprovalRequest[] {
     const sql = onlyPending
       ? `SELECT * FROM approvals WHERE room_id = ? AND status = 'pending' ORDER BY created_at DESC`
       : `SELECT * FROM approvals WHERE room_id = ? ORDER BY created_at DESC LIMIT 30`;
-    const rows = this.stmt(sql).all(roomId) as Array<
-      Record<string, unknown>
-    >;
+    const rows = this.stmt(sql).all(roomId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapApprovalRow(r));
   }
 
@@ -604,7 +650,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       `agent: ${task.agentName} (${task.agentId}) [${task.provider}${agentModel ? ` / ${agentModel}` : ''}]`,
       `route_mode: ${task.routeMode}`,
       ...(task.mandate ? [`mandate: ${task.mandate}`] : []),
-      ...(task.worktreeBranch ? [`worktree_branch: ${task.worktreeBranch}`] : []),
+      ...(task.worktreeBranch
+        ? [`worktree_branch: ${task.worktreeBranch}`]
+        : []),
       `created_at: ${task.createdAt}`,
       `--- PROMPT ---`,
       task.prompt,
@@ -630,7 +678,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const out = createWriteStream(logPath, { flags: 'a', encoding: 'utf-8' });
     // Spill logging is best-effort; a disk error must not crash the task run.
     out.on('error', () => {});
-    const partial: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' };
+    const partial: Record<'stdout' | 'stderr', string> = {
+      stdout: '',
+      stderr: '',
+    };
     let closing: Promise<void> | undefined;
 
     const writeFormatted = (text: string, stream: 'stdout' | 'stderr') => {
@@ -748,7 +799,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
     // Strip large fenced code blocks from inline card preview; full code stays in spill log
     const concise = combined
-      .replace(/```[\s\S]*?```/g, '[完整代码已生成，点击「查看日志」或查看工作区文件]')
+      .replace(
+        /```[\s\S]*?```/g,
+        '[完整代码已生成，点击「查看日志」或查看工作区文件]',
+      )
       .trim();
     const finalText = concise || combined;
 
@@ -765,7 +819,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   ): Promise<TaskLogRecallResult> {
     const rawOffset = Number(opts?.offsetLines ?? 0);
     const rawLimit = Number(opts?.limitLines ?? 80);
-    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+    const offset = Number.isFinite(rawOffset)
+      ? Math.max(0, Math.floor(rawOffset))
+      : 0;
     const limit = Number.isFinite(rawLimit)
       ? Math.min(400, Math.max(1, Math.floor(rawLimit)))
       : 80;
@@ -798,7 +854,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         }
         if (matchedLines >= offset && lines.length < limit) {
           lines.push(
-            formatted.length > 2000 ? `${formatted.slice(0, 2000)}…` : formatted,
+            formatted.length > 2000
+              ? `${formatted.slice(0, 2000)}…`
+              : formatted,
           );
         }
         matchedLines += 1;
@@ -858,7 +916,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     }
     this.taskDetailCache.delete(cacheKey);
     this.taskDetailCache.set(cacheKey, state);
-    while (this.taskDetailCache.size > StateStoreService.TASK_DETAIL_CACHE_LIMIT) {
+    while (
+      this.taskDetailCache.size > StateStoreService.TASK_DETAIL_CACHE_LIMIT
+    ) {
       const oldest = this.taskDetailCache.keys().next().value;
       if (oldest === undefined) break;
       this.taskDetailCache.delete(oldest);
@@ -885,7 +945,11 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
             carry = data;
             continue;
           }
-          this.consumeTaskDetailLines(state, task.provider, data.subarray(0, newline).toString('utf-8'));
+          this.consumeTaskDetailLines(
+            state,
+            task.provider,
+            data.subarray(0, newline).toString('utf-8'),
+          );
           carry = Buffer.from(data.subarray(newline + 1));
           state.offset = pos - carry.length;
         }
@@ -975,7 +1039,11 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     text: string,
   ): void {
     for (const line of text.split('\n')) {
-      this.consumeTaskDetailLine(state, provider, line.endsWith('\r') ? line.slice(0, -1) : line);
+      this.consumeTaskDetailLine(
+        state,
+        provider,
+        line.endsWith('\r') ? line.slice(0, -1) : line,
+      );
     }
   }
 
@@ -999,23 +1067,39 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         const obj = JSON.parse(trimmed) as Record<string, unknown>;
         const evType = String(obj.type ?? '');
 
-        if (provider === 'factory' && (evType === 'tool_call' || evType === 'tool_result')) {
+        if (
+          provider === 'factory' &&
+          (evType === 'tool_call' || evType === 'tool_result')
+        ) {
           const id = `factory-${String(obj.id ?? stepMap.size + 1)}`;
           const previous = stepMap.get(id);
           const name = String(obj.toolName ?? obj.toolId ?? 'tool');
-          const parameters = obj.parameters as Record<string, unknown> | undefined;
+          const parameters = obj.parameters as
+            Record<string, unknown> | undefined;
           const isCommand = /^execute$/i.test(name);
           stepMap.set(id, {
             id,
             kind: previous?.kind ?? (isCommand ? 'command' : 'mcp'),
-            title: previous?.title ?? (isCommand && typeof parameters?.command === 'string'
-              ? parameters.command : name),
-            status: evType === 'tool_call' ? 'running' : obj.isError === true ? 'failed' : 'done',
+            title:
+              previous?.title ??
+              (isCommand && typeof parameters?.command === 'string'
+                ? parameters.command
+                : name),
+            status:
+              evType === 'tool_call'
+                ? 'running'
+                : obj.isError === true
+                  ? 'failed'
+                  : 'done',
           });
           return;
         }
 
-        if (evType === 'turn.completed' && obj.usage && typeof obj.usage === 'object') {
+        if (
+          evType === 'turn.completed' &&
+          obj.usage &&
+          typeof obj.usage === 'object'
+        ) {
           const u = obj.usage as Record<string, unknown>;
           state.usage = {
             inputTokens:
@@ -1066,12 +1150,21 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         }
 
         // Factory's completion carries the full report, beyond the inline summary limit.
-        if (evType === 'completion' && obj.usage && typeof obj.usage === 'object') {
+        if (
+          evType === 'completion' &&
+          obj.usage &&
+          typeof obj.usage === 'object'
+        ) {
           const u = obj.usage as Record<string, unknown>;
           state.usage = {
-            inputTokens: typeof u.input_tokens === 'number' ? u.input_tokens : undefined,
-            cachedInputTokens: typeof u.cache_read_input_tokens === 'number' ? u.cache_read_input_tokens : undefined,
-            outputTokens: typeof u.output_tokens === 'number' ? u.output_tokens : undefined,
+            inputTokens:
+              typeof u.input_tokens === 'number' ? u.input_tokens : undefined,
+            cachedInputTokens:
+              typeof u.cache_read_input_tokens === 'number'
+                ? u.cache_read_input_tokens
+                : undefined,
+            outputTokens:
+              typeof u.output_tokens === 'number' ? u.output_tokens : undefined,
           };
         }
         // Antigravity / Factory / generic stream-json message fallback
@@ -1112,7 +1205,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       agentName: String(row.agent_name),
       provider: row.provider as TaskRecord['provider'],
       model: row.model ? String(row.model) : undefined,
-      reasoningEffort: row.reasoning_effort ? String(row.reasoning_effort) as TaskRecord['reasoningEffort'] : undefined,
+      reasoningEffort: row.reasoning_effort
+        ? (String(row.reasoning_effort) as TaskRecord['reasoningEffort'])
+        : undefined,
       reviewOf: row.review_of ? String(row.review_of) : undefined,
       reworkOf: row.rework_of ? String(row.rework_of) : undefined,
       review: row.review_json ? JSON.parse(String(row.review_json)) : undefined,

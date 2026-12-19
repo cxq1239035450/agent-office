@@ -1,6 +1,15 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { AgentProfile, ApprovalRequest, ApprovalStatus, RoomConfig } from '@agent-office/shared';
+import type {
+  AgentProfile,
+  ApprovalRequest,
+  ApprovalStatus,
+  RoomConfig,
+} from '@agent-office/shared';
 import { OfficeGateway } from '../gateway/office.gateway';
 import { MemoryService } from '../memory/memory.service';
 import { StateStoreService } from '../store/state-store.service';
@@ -12,8 +21,12 @@ import { WatchdogService } from './watchdog.service';
  */
 @Injectable()
 export class ApprovalService {
- constructor(private readonly gateway: OfficeGateway, private readonly stateStore: StateStoreService,
- private readonly watchdog: WatchdogService, private readonly memory: MemoryService) {}
+  constructor(
+    private readonly gateway: OfficeGateway,
+    private readonly stateStore: StateStoreService,
+    private readonly watchdog: WatchdogService,
+    private readonly memory: MemoryService,
+  ) {}
   async requestApproval(
     room: RoomConfig,
     agent: AgentProfile,
@@ -37,8 +50,15 @@ export class ApprovalService {
     };
     if (params.taskId) {
       const task = this.stateStore.getTask(params.taskId);
-      if (!task || task.roomId !== room.id || task.agentId !== agent.id || task.status !== 'running') {
-        throw new BadRequestException('Approval requires a running task owned by this agent');
+      if (
+        !task ||
+        task.roomId !== room.id ||
+        task.agentId !== agent.id ||
+        task.status !== 'running'
+      ) {
+        throw new BadRequestException(
+          'Approval requires a running task owned by this agent',
+        );
       }
     }
     this.stateStore.createApproval(approval);
@@ -82,9 +102,15 @@ export class ApprovalService {
     );
 
     if (resolved?.status === 'pending') {
-      return this.closeApproval(room, approval.id, 'rejected', 'Approval timed out', {
-        humanDecision: false,
-      });
+      return this.closeApproval(
+        room,
+        approval.id,
+        'rejected',
+        'Approval timed out',
+        {
+          humanDecision: false,
+        },
+      );
     }
     return resolved ?? approval;
   }
@@ -116,7 +142,11 @@ export class ApprovalService {
     const closed: ApprovalRequest[] = [];
     for (const pending of this.stateStore.listRoomApprovals(roomId, true)) {
       if (filter && (!pending.taskId || !filter.has(pending.taskId))) continue;
-      const updated = this.stateStore.resolveApproval(pending.id, 'rejected', reason);
+      const updated = this.stateStore.resolveApproval(
+        pending.id,
+        'rejected',
+        reason,
+      );
       if (updated) closed.push(updated);
     }
     return closed;
@@ -142,10 +172,14 @@ export class ApprovalService {
     if (!updated) return current;
     if (updated.taskId) {
       const task = this.stateStore.getTask(updated.taskId);
-      const stillPending = this.stateStore.listRoomApprovals(room.id, true)
-        .some(a => a.taskId === updated.taskId);
+      const stillPending = this.stateStore
+        .listRoomApprovals(room.id, true)
+        .some((a) => a.taskId === updated.taskId);
       if (task?.status === 'waiting_approval' && !stillPending) {
-        this.stateStore.updateTask(task.id, { status: 'running', heartbeatAt: new Date().toISOString() });
+        this.stateStore.updateTask(task.id, {
+          status: 'running',
+          heartbeatAt: new Date().toISOString(),
+        });
         this.watchdog.setApprovalPause(task.id, false);
       }
     }
@@ -189,5 +223,4 @@ export class ApprovalService {
   listRoomApprovals(roomId: string, onlyPending = false): ApprovalRequest[] {
     return this.stateStore.listRoomApprovals(roomId, onlyPending);
   }
-
 }

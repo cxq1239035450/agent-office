@@ -98,7 +98,9 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
 }
 
 .memory-agent-pill em {
@@ -138,7 +140,7 @@
   cursor: pointer;
 }
 
-.memory-subtabs button[aria-selected="true"] {
+.memory-subtabs button[aria-selected='true'] {
   color: var(--accent);
   border-bottom-color: var(--accent);
   font-weight: 600;
@@ -632,10 +634,12 @@
   border: 1px solid var(--border-subtle);
   background: #f8fafc;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
 }
 
-.ability-check-card input[type="checkbox"] {
+.ability-check-card input[type='checkbox'] {
   margin-top: 3px;
   accent-color: var(--accent);
 }

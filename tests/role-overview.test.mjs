@@ -4,7 +4,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../apps/web/node_modules/vite/dist/node/index.js';
 
-const webRequire = createRequire(new URL('../apps/web/package.json', import.meta.url));
+const webRequire = createRequire(
+  new URL('../apps/web/package.json', import.meta.url),
+);
 const { createElement } = webRequire('react');
 const { renderToStaticMarkup } = webRequire('react-dom/server');
 const vite = await createServer({
@@ -16,11 +18,17 @@ const vite = await createServer({
   logLevel: 'silent',
 });
 after(() => vite.close());
-const { roleOverview } = await vite.ssrLoadModule('/src/components/roleOverview.ts');
-const { StudioTaskPanel } = await vite.ssrLoadModule('/src/components/StudioTaskPanel.tsx');
+const { roleOverview } = await vite.ssrLoadModule(
+  '/src/components/roleOverview.ts',
+);
+const { StudioTaskPanel } = await vite.ssrLoadModule(
+  '/src/components/StudioTaskPanel.tsx',
+);
 
 const room = {
-  id: 'r', leadAgentId: 'lead', createdAt: '2026-01-01T00:00:00Z',
+  id: 'r',
+  leadAgentId: 'lead',
+  createdAt: '2026-01-01T00:00:00Z',
   agents: [
     { id: 'lead', name: '主管', roleType: 'lead' },
     { id: 'dev', name: '小陈', title: '前端开发' },
@@ -28,25 +36,52 @@ const room = {
   ],
 };
 const task = (id, changes = {}) => ({
-  id, roomId: room.id, agentId: 'dev', agentName: '小陈', createdAt: '2026-01-01T12:00:00Z',
-  status: 'completed', routeMode: 'delegated', prompt: '修复登录跳转', ...changes,
+  id,
+  roomId: room.id,
+  agentId: 'dev',
+  agentName: '小陈',
+  createdAt: '2026-01-01T12:00:00Z',
+  status: 'completed',
+  routeMode: 'delegated',
+  prompt: '修复登录跳转',
+  ...changes,
 });
 const event = (taskId, changes = {}) => ({
-  taskId, roomId: room.id, agentId: 'dev', timestamp: '2026-01-01T12:01:00Z',
-  status: 'running_cmd', bubbleText: '运行登录测试', ...changes,
+  taskId,
+  roomId: room.id,
+  agentId: 'dev',
+  timestamp: '2026-01-01T12:01:00Z',
+  status: 'running_cmd',
+  bubbleText: '运行登录测试',
+  ...changes,
 });
-const overview = (tasks, events = []) => roleOverview(room, new Map(tasks.map(t => [t.id, t])), events);
-const render = (tasks, changes = {}) => renderToStaticMarkup(createElement(StudioTaskPanel, {
-  room, tasks, events: [], onOpenTaskDetail() {}, ...changes,
-}));
+const overview = (tasks, events = []) =>
+  roleOverview(room, new Map(tasks.map((t) => [t.id, t])), events);
+const render = (tasks, changes = {}) =>
+  renderToStaticMarkup(
+    createElement(StudioTaskPanel, {
+      room,
+      tasks,
+      events: [],
+      onOpenTaskDetail() {},
+      ...changes,
+    }),
+  );
 
 test('each seat shows its own running assignment before queued work, with only the newest matching step', () => {
-  const running = task('run', { status: 'running', parentTaskId: 'supervisor' });
+  const running = task('run', {
+    status: 'running',
+    parentTaskId: 'supervisor',
+  });
   const tasks = [
     task('other', { roomId: 'other', agentId: 'qa' }),
     task('next', { status: 'queued', createdAt: '2026-01-01T12:01:00Z' }),
     running,
-    task('supervisor', { routeMode: 'router', agentId: 'lead', summary: '已分配任务' }),
+    task('supervisor', {
+      routeMode: 'router',
+      agentId: 'lead',
+      summary: '已分配任务',
+    }),
   ];
   const events = [
     event('run', { roomId: 'other', bubbleText: '其他工作室' }),
@@ -54,7 +89,10 @@ test('each seat shows its own running assignment before queued work, with only t
     event('next', { bubbleText: '正在排队' }),
     event(undefined, { bubbleText: '缺少任务 ID' }),
     event('run'),
-    event('run', { timestamp: '2026-01-01T12:00:32Z', bubbleText: '较早的步骤' }),
+    event('run', {
+      timestamp: '2026-01-01T12:00:32Z',
+      bubbleText: '较早的步骤',
+    }),
   ];
   const [lead, dev, qa] = overview(tasks, events);
   assert.equal(lead.status, '1 项协作中');
@@ -70,25 +108,50 @@ test('each seat shows its own running assignment before queued work, with only t
 });
 
 test('approval, resume and completion take precedence over stale live messages', () => {
-  const approval = event('work', { status: 'waiting_approval', bubbleText: '确认部署' });
-  const view = (status, frames) => overview([task('work', { status, summary: '已完成验证' })], frames)[1];
+  const approval = event('work', {
+    status: 'waiting_approval',
+    bubbleText: '确认部署',
+  });
+  const view = (status, frames) =>
+    overview([task('work', { status, summary: '已完成验证' })], frames)[1];
   assert.equal(view('waiting_approval', [approval]).detail, '确认部署');
   assert.equal(view('waiting_approval', [event('work')]).detail, undefined);
   assert.equal(view('running', [approval]).detail, undefined);
   assert.equal(view('completed', [event('work')]).detail, '已完成验证');
-  assert.equal(view('running', [event('work', { timestamp: room.createdAt })]).detail, undefined);
-  const [first, second] = ['12:01', '12:02'].map(time =>
-    task(time, { status: 'queued', createdAt: '2026-01-01T' + time + ':00Z' }));
+  assert.equal(
+    view('running', [event('work', { timestamp: room.createdAt })]).detail,
+    undefined,
+  );
+  const [first, second] = ['12:01', '12:02'].map((time) =>
+    task(time, { status: 'queued', createdAt: '2026-01-01T' + time + ':00Z' }),
+  );
   assert.equal(overview([second, first])[1].task.id, first.id);
 });
 
 test('repair, retest and escalation display the original goal and the correct round instead of protocol data', () => {
   const lead = task('lead', { routeMode: 'router', agentId: 'lead' });
-  const source = task('original', { parentTaskId: lead.id, review: {
-    status: 'reworking', round: 1, issues: ['Safari 丢失参数'], reviewTaskId: 'qa1', reworkTaskId: 'fix',
-  } });
-  const fix = task('fix', { status: 'running', reworkOf: source.id, parentTaskId: source.id, prompt: '内部返工指令' });
-  const qa = task('qa1', { agentId: 'qa', reviewOf: source.id, prompt: '内部复查指令', summary: '<office-review>' });
+  const source = task('original', {
+    parentTaskId: lead.id,
+    review: {
+      status: 'reworking',
+      round: 1,
+      issues: ['Safari 丢失参数'],
+      reviewTaskId: 'qa1',
+      reworkTaskId: 'fix',
+    },
+  });
+  const fix = task('fix', {
+    status: 'running',
+    reworkOf: source.id,
+    parentTaskId: source.id,
+    prompt: '内部返工指令',
+  });
+  const qa = task('qa1', {
+    agentId: 'qa',
+    reviewOf: source.id,
+    prompt: '内部复查指令',
+    summary: '<office-review>',
+  });
   const [, repairing, firstResult] = overview([source, fix, qa]);
   assert.equal(repairing.goal, source.prompt);
   assert.equal(repairing.status, '返工中');
@@ -96,21 +159,47 @@ test('repair, retest and escalation display the original goal and the correct ro
   assert.match(firstResult.detail, /需要返工.*Safari/);
   assert.equal(firstResult.status, '已退回小陈修复');
 
-  const superseded = { ...source, review: { ...source.review, status: 'superseded' } };
-  const repaired = { ...fix, status: 'completed', createdAt: '2026-01-01T12:02:00Z',
-    review: { status: 'reviewing', reviewerName: '测试人员', reviewTaskId: 'qa2', round: 2, issues: [] } };
+  const superseded = {
+    ...source,
+    review: { ...source.review, status: 'superseded' },
+  };
+  const repaired = {
+    ...fix,
+    status: 'completed',
+    createdAt: '2026-01-01T12:02:00Z',
+    review: {
+      status: 'reviewing',
+      reviewerName: '测试人员',
+      reviewTaskId: 'qa2',
+      round: 2,
+      issues: [],
+    },
+  };
   const retest = { ...qa, id: 'qa2', status: 'running', reviewOf: repaired.id };
-  const [supervisor, developer, tester] = overview([lead, superseded, repaired, retest], [
-    event('qa2', { agentId: 'qa', bubbleText: '<office-review>{"verdict":' }),
-  ]);
+  const [supervisor, developer, tester] = overview(
+    [lead, superseded, repaired, retest],
+    [event('qa2', { agentId: 'qa', bubbleText: '<office-review>{"verdict":' })],
+  );
   assert.equal(supervisor.status, '1 项协作中');
   assert.match(developer.status, /测试人员.*复查中/);
   assert.equal(tester.goal, source.prompt);
   assert.equal(tester.status, '复查中');
   assert.doesNotMatch(tester.detail, /office-review|verdict/);
-  const failed = { ...repaired, review: { ...repaired.review, decisionBy: 'lead',
-    status: 'changes_requested', issues: ['返回按钮异常'] } };
-  const html = render([lead, superseded, failed, { ...retest, status: 'completed' }]);
+  const failed = {
+    ...repaired,
+    review: {
+      ...repaired.review,
+      decisionBy: 'lead',
+      status: 'changes_requested',
+      issues: ['返回按钮异常'],
+    },
+  };
+  const html = render([
+    lead,
+    superseded,
+    failed,
+    { ...retest, status: 'completed' },
+  ]);
   assert.match(html, /待主管处理/);
   assert.match(html, /返回按钮异常/);
   assert.doesNotMatch(html, /内部返工指令|内部复查指令|office-review/);
@@ -123,7 +212,10 @@ test('default overview and timeline have keyboard-accessible task entries and is
   assert.match(html, /<button type="button" title="查看小陈的任务详情"/);
   assert.match(html, /<button type="button" class="tl-title">当前真实任务/);
   const preview = render(tasks, { preview: true, events: [event('work')] });
-  assert.doesNotMatch(preview, /当前真实任务|运行登录测试|的任务详情|刷新团队任务|合并到主目录/);
+  assert.doesNotMatch(
+    preview,
+    /当前真实任务|运行登录测试|的任务详情|刷新团队任务|合并到主目录/,
+  );
   assert.doesNotMatch(render([], { loading: true }), /近期无任务/);
   assert.match(render([], { error: '连接已断开' }), /连接已断开.*重试/);
   assert.match(render([]), /近期无任务/);

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from 'react';
 
 /**
  * Returns a callback with a permanent identity that always invokes the latest `fn`, so handlers

@@ -94,7 +94,9 @@ export function WorkspaceSidebar({
           <RoomRecovery
             collapsed={collapsed}
             selectedId={selectedRoom?.id}
-            revision={rooms.map(room => room.id + ":" + room.updatedAt).join("|")}
+            revision={rooms
+              .map((room) => room.id + ":" + room.updatedAt)
+              .join("|")}
           />
         )}
         <button
@@ -104,10 +106,7 @@ export function WorkspaceSidebar({
           aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
           title={collapsed ? "展开侧边栏" : "收起侧边栏"}
         >
-          <Icon
-            name={collapsed ? "chevron-right" : "chevron-left"}
-            size={15}
-          />
+          <Icon name={collapsed ? "chevron-right" : "chevron-left"} size={15} />
           {!collapsed && <span>收起</span>}
         </button>
       </div>

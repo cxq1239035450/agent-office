@@ -81,7 +81,10 @@ type DevBackendState = 'agent-office' | 'foreign' | 'down';
  * `fast=1` returns cached provider state instead of launching model CLIs.
  */
 async function probeDevBackend(): Promise<DevBackendState> {
-  const res = await fetchWithTimeout(`${DEV_BACKEND_URL}/api/health?fast=1`, 6000);
+  const res = await fetchWithTimeout(
+    `${DEV_BACKEND_URL}/api/health?fast=1`,
+    6000,
+  );
   if (!res) return 'down';
   try {
     const body = (await res.json()) as { ok?: unknown; providers?: unknown };

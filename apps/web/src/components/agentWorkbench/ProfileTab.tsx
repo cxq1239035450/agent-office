@@ -46,7 +46,11 @@ export function ProfileTab({ agentId, draft, onChange, onSubmit }: Props) {
               className="field-input"
               value={draft.provider}
               onChange={(e) =>
-                onChange({ provider: e.target.value as CliProvider, model: "", reasoningEffort: "" })
+                onChange({
+                  provider: e.target.value as CliProvider,
+                  model: "",
+                  reasoningEffort: "",
+                })
               }
             >
               {ENGINE_IDS.map((id) => (

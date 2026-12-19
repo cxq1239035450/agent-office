@@ -12,8 +12,17 @@ import { Character } from "./Character";
 import { FormattedMarkdown } from "./FormattedMarkdown";
 import { intermediateMessages } from "./agentFeedbackModel";
 import { Icon } from "./Icon";
-import { mergeBlockReason, reviewReport, TaskReviewPanel } from "./TaskReviewPanel";
-import { getSourceReview, isLeadCallback, reviewHandoff, taskGoal } from "./taskPresentation";
+import {
+  mergeBlockReason,
+  reviewReport,
+  TaskReviewPanel,
+} from "./TaskReviewPanel";
+import {
+  getSourceReview,
+  isLeadCallback,
+  reviewHandoff,
+  taskGoal,
+} from "./taskPresentation";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import "../styles/memoryModal.css";
 
@@ -70,7 +79,7 @@ export function TaskDetailModal({
   onRollbackMerge,
   onOpen,
 }: Props) {
-  const currentTask = tasks.find(task => task.id === taskId);
+  const currentTask = tasks.find((task) => task.id === taskId);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<DetailTab>("report");
   const [detail, setDetail] = useState<TaskDetailResponse | null>(null);
@@ -104,7 +113,11 @@ export function TaskDetailModal({
         setError("");
       }
       try {
-        const data = await api.getTaskDetail(room.id, taskId, controller.signal);
+        const data = await api.getTaskDetail(
+          room.id,
+          taskId,
+          controller.signal,
+        );
         if (!controller.signal.aborted) setDetail(data);
       } catch (err) {
         if (!background && !isAbortError(err) && !controller.signal.aborted) {
@@ -123,10 +136,7 @@ export function TaskDetailModal({
     return () => detailAbort.current?.abort();
   }, [fetchDetail]);
 
-  useEffect(
-    () => () => window.clearTimeout(copyTimer.current),
-    [],
-  );
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const latestTaskEventId = useOfficeStore(
     (s) =>
@@ -168,7 +178,9 @@ export function TaskDetailModal({
     return () => window.clearInterval(timer);
   }, [fetchDetail, taskActive, submitting]);
 
-  const submitReview = async (kind: "review" | "rework" | "stopVerification") => {
+  const submitReview = async (
+    kind: "review" | "rework" | "stopVerification",
+  ) => {
     if (submitting) return;
     setSubmitting(true);
     setError("");
@@ -209,9 +221,10 @@ export function TaskDetailModal({
   };
 
   const task = detail?.task;
-  const internal = task && (task.reviewOf || task.reworkOf || isLeadCallback(task));
+  const internal =
+    task && (task.reviewOf || task.reworkOf || isLeadCallback(task));
   const sourceReview = task && getSourceReview(task, tasks);
-  const source = sourceReview && tasks.find(t => t.id === task?.reviewOf);
+  const source = sourceReview && tasks.find((t) => t.id === task?.reviewOf);
   const mergeReason = mergeBlockReason(task);
   const processMessages = detail
     ? intermediateMessages(detail.messages, detail.fullResponse)
@@ -241,7 +254,9 @@ export function TaskDetailModal({
       "# 任务指令\n" + detail.task.prompt,
       "# 执行结果\n" + detail.fullResponse,
       detail.task.review && reviewReport(detail.task.review),
-    ].filter(Boolean).join("\n\n");
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -264,10 +279,28 @@ export function TaskDetailModal({
     >
       <div className="memory-modal-shell">
         <header className="memory-modal-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
-            <Character id={spriteKey} label={task?.agentName ?? "成员"} size={42} />
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              minWidth: 0,
+            }}
+          >
+            <Character
+              id={spriteKey}
+              label={task?.agentName ?? "成员"}
+              size={42}
+            />
             <div className="memory-modal-title-wrap">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
                 <h2 id="task-detail-title">
                   {task?.agentName ?? "任务详情"}
                   {agent?.title ? ` · ${agent.title}` : ""}
@@ -279,8 +312,13 @@ export function TaskDetailModal({
                 )}
                 {task?.routeMode && (
                   <span className="tl-meta-tag">
-                    {task.reviewOf ? "独立复查" : task.reworkOf ? "退回修复" : isLeadCallback(task)
-                      ? "汇总回执" : ROUTE_TEXT[task.routeMode] ?? task.routeMode}
+                    {task.reviewOf
+                      ? "独立复查"
+                      : task.reworkOf
+                        ? "退回修复"
+                        : isLeadCallback(task)
+                          ? "汇总回执"
+                          : (ROUTE_TEXT[task.routeMode] ?? task.routeMode)}
                   </span>
                 )}
               </div>
@@ -288,7 +326,9 @@ export function TaskDetailModal({
                 <div className="memory-folder-line">
                   {(task.model || task.reasoningEffort) && (
                     <span className="muted">
-                      {task.model || "默认模型"}{task.reasoningEffort && ` · 思考程度 ${task.reasoningEffort}`}
+                      {task.model || "默认模型"}
+                      {task.reasoningEffort &&
+                        ` · 思考程度 ${task.reasoningEffort}`}
                     </span>
                   )}
                   <span className="muted">
@@ -312,7 +352,11 @@ export function TaskDetailModal({
 
           <div className="memory-modal-head-actions">
             {detail && (
-              <button type="button" className="btn btn-sm" onClick={handleCopyReport}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleCopyReport}
+              >
                 {copied ? "已复制 ✓" : "复制全文"}
               </button>
             )}
@@ -327,7 +371,11 @@ export function TaskDetailModal({
           </div>
         </header>
 
-        <div className="memory-subtabs" role="tablist" aria-label="任务详情视图">
+        <div
+          className="memory-subtabs"
+          role="tablist"
+          aria-label="任务详情视图"
+        >
           <button
             type="button"
             role="tab"
@@ -385,7 +433,9 @@ export function TaskDetailModal({
               />
               <section className="task-detail-box is-prompt">
                 <div className="task-detail-box-label">任务目标</div>
-                <pre className="task-prompt-full">{taskGoal(detail.task, tasks)}</pre>
+                <pre className="task-prompt-full">
+                  {taskGoal(detail.task, tasks)}
+                </pre>
                 {internal && (
                   <details className="task-detail-original">
                     <summary>查看完整调度指令</summary>
@@ -408,35 +458,52 @@ export function TaskDetailModal({
               )}
 
               <section className="task-detail-box">
-                <div className="task-detail-box-label">
-                  执行结论与详细报告
-                </div>
+                <div className="task-detail-box-label">执行结论与详细报告</div>
                 {detail.task.reviewOf ? (
                   <>
                     {source && sourceReview && (
                       <div className="task-review">
                         <strong>{reviewHandoff(source)}</strong>
-                        {sourceReview.issues.length > 0 && <ul className="task-review-issues">
-                          {sourceReview.issues.map((issue, index) => <li key={index}>{issue}</li>)}
-                        </ul>}
-                        {sourceReview.evidence.length > 0 && <div>验证依据<ul>
-                          {sourceReview.evidence.map((line, index) => <li key={index}>{line}</li>)}
-                        </ul></div>}
+                        {sourceReview.issues.length > 0 && (
+                          <ul className="task-review-issues">
+                            {sourceReview.issues.map((issue, index) => (
+                              <li key={index}>{issue}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {sourceReview.evidence.length > 0 && (
+                          <div>
+                            验证依据
+                            <ul>
+                              {sourceReview.evidence.map((line, index) => (
+                                <li key={index}>{line}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                       </div>
                     )}
                     {!sourceReview && <p>请在原任务中核对最新复查结论。</p>}
-                    {detail.fullResponse && <details className="task-detail-original">
-                      <summary>查看复查原文</summary>
-                      <pre className="task-prompt-full">{detail.fullResponse}</pre>
-                    </details>}
+                    {detail.fullResponse && (
+                      <details className="task-detail-original">
+                        <summary>查看复查原文</summary>
+                        <pre className="task-prompt-full">
+                          {detail.fullResponse}
+                        </pre>
+                      </details>
+                    )}
                   </>
-                ) : <FormattedMarkdown content={detail.fullResponse} />}
+                ) : (
+                  <FormattedMarkdown content={detail.fullResponse} />
+                )}
               </section>
             </div>
           ) : tab === "messages" && detail ? (
             <div className="task-detail-sections">
               {processMessages.length === 0 ? (
-                <p className="memory-empty">该任务在最终回复之前没有输出其他消息。</p>
+                <p className="memory-empty">
+                  该任务在最终回复之前没有输出其他消息。
+                </p>
               ) : (
                 processMessages.map((msg, idx) => (
                   <section key={idx} className="task-detail-box">
@@ -449,7 +516,9 @@ export function TaskDetailModal({
           ) : tab === "steps" && detail ? (
             <div className="lessons-feed">
               {detail.steps.length === 0 ? (
-                <p className="memory-empty">该任务未调用外部终端命令或 MCP 工具。</p>
+                <p className="memory-empty">
+                  该任务未调用外部终端命令或 MCP 工具。
+                </p>
               ) : (
                 detail.steps.map((st, idx) => (
                   <div key={st.id} className="lesson-row">
@@ -457,9 +526,16 @@ export function TaskDetailModal({
                       <span
                         className={`lesson-kind ${st.kind === "mcp" ? "kind-insight" : "kind-playbook"}`}
                       >
-                        #{idx + 1} · {st.kind === "mcp" ? "MCP 工具调用" : "终端命令"}
+                        #{idx + 1} ·{" "}
+                        {st.kind === "mcp" ? "MCP 工具调用" : "终端命令"}
                       </span>
-                      <span>{st.status === "done" ? "已完成" : st.status === "failed" ? "失败" : "执行中"}</span>
+                      <span>
+                        {st.status === "done"
+                          ? "已完成"
+                          : st.status === "failed"
+                            ? "失败"
+                            : "执行中"}
+                      </span>
                     </div>
                     <code className="step-cmd-code">{st.title}</code>
                   </div>
@@ -481,7 +557,11 @@ export function TaskDetailModal({
                   value={logKeyword}
                   onChange={(e) => setLogKeyword(e.target.value)}
                 />
-                <button type="submit" className="btn btn-primary" disabled={loadingLog}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={loadingLog}
+                >
                   <Icon name="search" size={14} />
                   检索
                 </button>
@@ -515,36 +595,34 @@ export function TaskDetailModal({
                     查看分支 Diff
                   </button>
                 )}
-                {task.mergedAt ? (
-                  onRollbackMerge && (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={async () => {
-                        await onRollbackMerge(task.id);
-                        await fetchDetail();
-                      }}
-                    >
-                      撤销合并
-                    </button>
-                  )
-                ) : (
-                  onMergeWorktree && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={Boolean(mergeReason) || loading || submitting}
-                      title={mergeReason}
-                      onClick={async () => {
-                        await onMergeWorktree(task.id);
-                        await fetchDetail();
-                      }}
-                    >
-                      <Icon name="check" size={14} />
-                      合并到主目录
-                    </button>
-                  )
-                )}
+                {task.mergedAt
+                  ? onRollbackMerge && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={async () => {
+                          await onRollbackMerge(task.id);
+                          await fetchDetail();
+                        }}
+                      >
+                        撤销合并
+                      </button>
+                    )
+                  : onMergeWorktree && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={Boolean(mergeReason) || loading || submitting}
+                        title={mergeReason}
+                        onClick={async () => {
+                          await onMergeWorktree(task.id);
+                          await fetchDetail();
+                        }}
+                      >
+                        <Icon name="check" size={14} />
+                        合并到主目录
+                      </button>
+                    )}
               </>
             )}
             <button type="button" className="btn" onClick={onClose}>

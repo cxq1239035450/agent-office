@@ -66,7 +66,7 @@
   background: var(--bg-card-hover);
 }
 
-.fb-agent-chip[aria-pressed="true"] {
+.fb-agent-chip[aria-pressed='true'] {
   border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);

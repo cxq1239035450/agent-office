@@ -6,7 +6,12 @@ import { Icon } from "./Icon";
 import { useRoomEvents } from "../store/officeStore";
 import { isActiveTask } from "./agentFeedbackModel";
 import { roleOverview, taskResult, TASK_LABELS } from "./roleOverview";
-import { getSourceReview, reviewHandoff, reviewVerdict, taskGoal } from "./taskPresentation";
+import {
+  getSourceReview,
+  reviewHandoff,
+  reviewVerdict,
+  taskGoal,
+} from "./taskPresentation";
 import { mergeBlockReason, ReviewBadge, reviewStatus } from "./TaskReviewPanel";
 import "../styles/studioTaskPanel.css";
 
@@ -28,9 +33,17 @@ interface Props {
 
 type TaskRow = TaskRecord & { artifactHint?: string };
 
-const REVIEW_FILTERS = { pending: "待复查", processing: "复查或返工中", attention: "需处理", passed: "已通过" };
+const REVIEW_FILTERS = {
+  pending: "待复查",
+  processing: "复查或返工中",
+  attention: "需处理",
+  passed: "已通过",
+};
 const taskTime = new Intl.DateTimeFormat("zh-CN", {
-  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
 });
 
 function reviewGroup(task: TaskRow): keyof typeof REVIEW_FILTERS | undefined {
@@ -61,7 +74,8 @@ function sampleTasks(room: RoomConfig): TaskRow[] {
     },
   ];
   return presets.map((item, index) => {
-    const owner = workers[index % Math.max(workers.length, 1)] ?? room.agents[0];
+    const owner =
+      workers[index % Math.max(workers.length, 1)] ?? room.agents[0];
     return {
       id: `preview-task-${index}`,
       roomId: room.id,
@@ -78,7 +92,10 @@ function sampleTasks(room: RoomConfig): TaskRow[] {
   });
 }
 
-function MemberProgress({ rows, onOpen }: {
+function MemberProgress({
+  rows,
+  onOpen,
+}: {
   rows: ReturnType<typeof roleOverview>;
   onOpen?: (id: string) => void;
 }) {
@@ -87,37 +104,72 @@ function MemberProgress({ rows, onOpen }: {
     <details className="role-progress" open>
       <summary>
         <strong>成员进度</strong>
-        <span>{active ? `${active} 人有任务进行中` : `${rows.length} 名成员`}</span>
+        <span>
+          {active ? `${active} 人有任务进行中` : `${rows.length} 名成员`}
+        </span>
         <Icon name="chevron-right" size={14} />
       </summary>
       <ul>
         {rows.map(({ agent, task, queued, status, goal, detail }) => {
           const group = task && reviewGroup(task);
-          const attention = task && (group === "attention" || ["waiting_approval", "failed", "stalled"].includes(task.status));
+          const attention =
+            task &&
+            (group === "attention" ||
+              ["waiting_approval", "failed", "stalled"].includes(task.status));
           const busy = task && (isActiveTask(task) || group === "processing");
-          const label = agent.title && agent.title !== agent.name ? `${agent.name} · ${agent.title}` : agent.name;
+          const label =
+            agent.title && agent.title !== agent.name
+              ? `${agent.name} · ${agent.title}`
+              : agent.name;
           const content = (
             <>
-              <Character size={25} id={resolveSpriteKey(agent.avatar?.sprite, agent.roleType, agent.provider)} />
+              <Character
+                size={25}
+                id={resolveSpriteKey(
+                  agent.avatar?.sprite,
+                  agent.roleType,
+                  agent.provider,
+                )}
+              />
               <span className="role-progress-text">
                 <span className="role-progress-head">
-                  <strong title={label}>{agent.name}{label !== agent.name && <small> · {agent.title}</small>}</strong>
+                  <strong title={label}>
+                    {agent.name}
+                    {label !== agent.name && <small> · {agent.title}</small>}
+                  </strong>
                   <span title={status}>{status}</span>
                   {queued > 0 && <small>另有 {queued} 项排队</small>}
                 </span>
-                {goal && <span className="role-progress-goal" title={goal}>{goal}</span>}
-                {detail && <span className="role-progress-step" title={detail}>{detail}</span>}
+                {goal && (
+                  <span className="role-progress-goal" title={goal}>
+                    {goal}
+                  </span>
+                )}
+                {detail && (
+                  <span className="role-progress-step" title={detail}>
+                    {detail}
+                  </span>
+                )}
               </span>
             </>
           );
           return (
-            <li key={agent.id} className={attention ? "is-attention" : busy ? "is-busy" : ""}>
+            <li
+              key={agent.id}
+              className={attention ? "is-attention" : busy ? "is-busy" : ""}
+            >
               {task && onOpen ? (
-                <button type="button" onClick={() => onOpen(task.id)} title={`查看${agent.name}的任务详情`}>
+                <button
+                  type="button"
+                  onClick={() => onOpen(task.id)}
+                  title={`查看${agent.name}的任务详情`}
+                >
                   {content}
                   <Icon name="chevron-right" size={13} />
                 </button>
-              ) : <div>{content}</div>}
+              ) : (
+                <div>{content}</div>
+              )}
             </li>
           );
         })}
@@ -141,7 +193,9 @@ export function StudioTaskPanel({
   onOpenTaskDetail,
   children,
 }: Props) {
-  const [filter, setFilter] = useState<"active" | "all" | keyof typeof REVIEW_FILTERS>("all");
+  const [filter, setFilter] = useState<
+    "active" | "all" | keyof typeof REVIEW_FILTERS
+  >("all");
   const events = useRoomEvents(preview ? null : room.id);
 
   const roomTasks: TaskRow[] = preview
@@ -169,12 +223,18 @@ export function StudioTaskPanel({
       {!preview && error && (
         <div className="studio-task-error" role="alert">
           <span>加载失败：{error}</span>
-          <button type="button" onClick={onRetry} disabled={loading}>重试</button>
+          <button type="button" onClick={onRetry} disabled={loading}>
+            重试
+          </button>
         </div>
       )}
-      {members.length > 0 && (preview || roomTasks.length > 0 || (!loading && !error)) && (
-        <MemberProgress rows={members} onOpen={preview ? undefined : onOpenTaskDetail} />
-      )}
+      {members.length > 0 &&
+        (preview || roomTasks.length > 0 || (!loading && !error)) && (
+          <MemberProgress
+            rows={members}
+            onOpen={preview ? undefined : onOpenTaskDetail}
+          />
+        )}
 
       <div className="tl-header">
         <h2>任务时间线</h2>
@@ -211,8 +271,14 @@ export function StudioTaskPanel({
       </div>
 
       {!preview && (byReview || Object.values(counts).some(Boolean)) && (
-        <div className="review-filters" role="group" aria-label="当前工作室已加载任务的独立复查统计">
-          {(Object.keys(REVIEW_FILTERS) as Array<keyof typeof REVIEW_FILTERS>).map((group) => (
+        <div
+          className="review-filters"
+          role="group"
+          aria-label="当前工作室已加载任务的独立复查统计"
+        >
+          {(
+            Object.keys(REVIEW_FILTERS) as Array<keyof typeof REVIEW_FILTERS>
+          ).map((group) => (
             <button
               type="button"
               key={group}
@@ -241,18 +307,30 @@ export function StudioTaskPanel({
             const group = reviewGroup(task);
             const originalReview = getSourceReview(task, tasksById);
             const verdict = originalReview && reviewVerdict(originalReview);
-            const isDone = task.status === "completed" && (!group || group === "passed") &&
-              task.review?.status !== "superseded" && (!task.reviewOf || verdict === "passed");
+            const isDone =
+              task.status === "completed" &&
+              (!group || group === "passed") &&
+              task.review?.status !== "superseded" &&
+              (!task.reviewOf || verdict === "passed");
             const isActive =
-              task.status === "running" || task.status === "waiting_approval" || group === "processing";
-            const isFail = task.status === "failed" || task.status === "stalled" || group === "attention" ||
-              (verdict && !["passed", "reviewing", "pending"].includes(verdict));
+              task.status === "running" ||
+              task.status === "waiting_approval" ||
+              group === "processing";
+            const isFail =
+              task.status === "failed" ||
+              task.status === "stalled" ||
+              group === "attention" ||
+              (verdict &&
+                !["passed", "reviewing", "pending"].includes(verdict));
             const mergeReason = mergeBlockReason(task);
             const sourceId = task.reviewOf ?? task.reworkOf;
             const prompt = taskGoal(task, tasksById);
             const createdAt = Date.parse(task.createdAt);
-            const handoff = group === "attention" ? reviewHandoff(task) : undefined;
-            const summary = [handoff, taskResult(task, tasksById)].filter(Boolean).join(" · ");
+            const handoff =
+              group === "attention" ? reviewHandoff(task) : undefined;
+            const summary = [handoff, taskResult(task, tasksById)]
+              .filter(Boolean)
+              .join(" · ");
 
             return (
               <article
@@ -273,13 +351,21 @@ export function StudioTaskPanel({
                   <div className="tl-heading">
                     <h3 title={prompt}>
                       {!preview && onOpenTaskDetail ? (
-                        <button type="button" className="tl-title" onClick={() => onOpenTaskDetail(task.id)}>
+                        <button
+                          type="button"
+                          className="tl-title"
+                          onClick={() => onOpenTaskDetail(task.id)}
+                        >
                           {prompt}
                         </button>
-                      ) : <span className="tl-title">{prompt}</span>}
+                      ) : (
+                        <span className="tl-title">{prompt}</span>
+                      )}
                     </h3>
                     {!preview && Number.isFinite(createdAt) && (
-                      <time dateTime={task.createdAt}>{taskTime.format(createdAt)}</time>
+                      <time dateTime={task.createdAt}>
+                        {taskTime.format(createdAt)}
+                      </time>
                     )}
                   </div>
 
@@ -298,18 +384,35 @@ export function StudioTaskPanel({
                       </span>
                     </button>
                     {sourceId && onOpenTaskDetail && !preview ? (
-                      <button type="button" className="tl-file-chip" onClick={() => onOpenTaskDetail(sourceId)}>
+                      <button
+                        type="button"
+                        className="tl-file-chip"
+                        onClick={() => onOpenTaskDetail(sourceId)}
+                      >
                         {task.reviewOf ? "复查" : "返工"} · 查看原任务
                       </button>
                     ) : sourceId ? (
-                      <span className="tl-meta-tag">{task.reviewOf ? "复查任务" : "返工任务"}</span>
-                    ) : !preview && task.routeMode === "delegated" && (
-                      <span className="tl-meta-tag">主管拆单</span>
+                      <span className="tl-meta-tag">
+                        {task.reviewOf ? "复查任务" : "返工任务"}
+                      </span>
+                    ) : (
+                      !preview &&
+                      task.routeMode === "delegated" && (
+                        <span className="tl-meta-tag">主管拆单</span>
+                      )
                     )}
-                    {!preview && <ReviewBadge task={task} onOpen={onOpenTaskDetail && (() => onOpenTaskDetail(task.id))} />}
+                    {!preview && (
+                      <ReviewBadge
+                        task={task}
+                        onOpen={
+                          onOpenTaskDetail && (() => onOpenTaskDetail(task.id))
+                        }
+                      />
+                    )}
                     {!preview &&
                       task.worktreePath &&
-                      !task.reviewOf && !isActiveTask(task) && (
+                      !task.reviewOf &&
+                      !isActiveTask(task) && (
                         <>
                           {onInspectDiff && (
                             <button
@@ -344,7 +447,10 @@ export function StudioTaskPanel({
                                 className="tl-file-chip is-action"
                                 onClick={() => onMergeWorktree(task.id)}
                                 disabled={Boolean(mergeReason)}
-                                title={mergeReason ?? "将该专员分支的新增/修改文件直接同步回主目录触发热更新"}
+                                title={
+                                  mergeReason ??
+                                  "将该专员分支的新增/修改文件直接同步回主目录触发热更新"
+                                }
                               >
                                 <Icon name="check" size={11} />
                                 <span>合并到主目录</span>
@@ -369,7 +475,11 @@ export function StudioTaskPanel({
           })
         ) : (
           <p className="tl-empty" role="status">
-            {byReview ? "暂无符合此复查状态的任务" : filter === "active" ? "暂无进行中任务" : "暂无任务记录"}
+            {byReview
+              ? "暂无符合此复查状态的任务"
+              : filter === "active"
+                ? "暂无进行中任务"
+                : "暂无任务记录"}
           </p>
         )}
       </div>

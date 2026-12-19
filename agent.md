@@ -151,14 +151,14 @@ agent-office/
 
 ### 2.2 现有表字典速查
 
-| 表名 | 主键 | 职责说明 | 核心索引 |
-| :--- | :--- | :--- | :--- |
-| `room_registry` | `room_id` (`folder_path` UNIQUE) | 记录已注册工作区的本地绝对路径（房间详细配置存放在各目录 `.agent-office/room.json`） | `UNIQUE(folder_path)` |
-| `tasks` | `id` | Super-Agent 任务全生命周期记录（状态、Inline 摘要、溢写日志路径、Worktree 分支与合并状态） | `idx_tasks_room_created`, `idx_tasks_status` |
-| `agent_sessions` | `(room_id, agent_id)` | 员工短期 CLI 会话句柄（`session_id`）、最近活跃分支与摘要缓存（可随时轻装清空而不影响文件夹长期记忆） | 复合主键索引 |
-| `approvals` | `id` | `ask_user` 发起的人工审批单（问题、状态 `pending/approved/rejected`、人工批注） | `idx_approvals_room_status` |
-| `office_workflow_runs` | `id` | 按房间查询工作流历史、执行目标、审批状态与关联任务，并以原子更新防止重复派单 | `idx_office_workflows_room` |
-| `office_workflow_inputs` | `id` | 与工作流记录在同一事务写入的派发输入，供后续审批使用 | 主键索引 |
+| 表名                     | 主键                             | 职责说明                                                                                              | 核心索引                                     |
+| :----------------------- | :------------------------------- | :---------------------------------------------------------------------------------------------------- | :------------------------------------------- |
+| `room_registry`          | `room_id` (`folder_path` UNIQUE) | 记录已注册工作区的本地绝对路径（房间详细配置存放在各目录 `.agent-office/room.json`）                  | `UNIQUE(folder_path)`                        |
+| `tasks`                  | `id`                             | Super-Agent 任务全生命周期记录（状态、Inline 摘要、溢写日志路径、Worktree 分支与合并状态）            | `idx_tasks_room_created`, `idx_tasks_status` |
+| `agent_sessions`         | `(room_id, agent_id)`            | 员工短期 CLI 会话句柄（`session_id`）、最近活跃分支与摘要缓存（可随时轻装清空而不影响文件夹长期记忆） | 复合主键索引                                 |
+| `approvals`              | `id`                             | `ask_user` 发起的人工审批单（问题、状态 `pending/approved/rejected`、人工批注）                       | `idx_approvals_room_status`                  |
+| `office_workflow_runs`   | `id`                             | 按房间查询工作流历史、执行目标、审批状态与关联任务，并以原子更新防止重复派单                          | `idx_office_workflows_room`                  |
+| `office_workflow_inputs` | `id`                             | 与工作流记录在同一事务写入的派发输入，供后续审批使用                                                  | 主键索引                                     |
 
 内置工作流使用 `agent-office.sqlite`，不依赖 Mastra。工作流定义及运行记录位于 `apps/server/src/workflows/`，通过 `RuntimeService.dispatchTask` 接入任务队列。任务的 `model`、`review_of`、`rework_of` 和 `review_json` 记录执行模型、版本关系及独立验收；`status=completed` 仅表明执行成功。工作流、主管等待和合并入口均需核对最新返工版本。可选 Mastra 示例只通过 Office API 使用已有复查结果。Factory 通过本地 Droid CLI 接入；Mastra Agent HTTP 连接已移除。
 
@@ -262,21 +262,20 @@ agent-office/
 
 ## 7. 文档索引（Documentation Index）
 
-| 文档 / 关键入口文件 | 适用场景与内容说明 |
-| :--- | :--- |
-| [README.md](./README.md) | 项目架构概览、Web 与桌面端启动打包命令、SQLite 与 `.agent-office` 存储说明、备份与恢复指南 |
-| [agent.md](./agent.md) | 工程研发规范总纲（目录拓扑、表命名约定、前后端与安全红线、注释规范、新模块 Checklist） |
-| [docs/design/README.md](./docs/design/README.md) | 早期办公楼视觉设定、`team-atlas.webp` 13 角色精灵图集排列顺序说明 |
-| [packages/shared/src/types/workspace.ts](./packages/shared/src/types/workspace.ts) | 房间配置 `RoomConfig`、员工画像 `AgentProfile`、记忆快照与 Worktree Diff/Merge 核心数据结构 |
-| [packages/shared/src/types/runtime.ts](./packages/shared/src/types/runtime.ts) | 任务记录 `TaskRecord`、审批单 `ApprovalRequest` 与双 CLI 运行时适配器统一接口 `CliRuntimeAdapter` |
-| [packages/orchestrator-mcp/src/index.ts](./packages/orchestrator-mcp/src/index.ts) | 注入给主管与专员的 10 个内置 MCP 工具定义与参数协议（HTTP 封装见 `src/api.ts`） |
-| [apps/server/src/common/fs-safety.ts](./apps/server/src/common/fs-safety.ts) | 目录防越界、文件互斥锁、原子写入、受管区块无损合并与 CLI 参数安全校验工具集 |
-| [apps/server/src/memory/memory.service.ts](./apps/server/src/memory/memory.service.ts) | `.agent-office/memory/shared.md` 与 `agents/<id>/` 长期记忆读写、压缩与后置自反思沉淀实现 |
-| [apps/server/src/runtime/runtime.service.ts](./apps/server/src/runtime/runtime.service.ts) | 任务队列串行/并行调度、Watchdog 生命周期、审批挂起唤醒与统一异常收尾主干 |
-| [apps/server/src/runtime/worktree.service.ts](./apps/server/src/runtime/worktree.service.ts) | Git Worktree 分支分配、`baseCommit + -z` 变更扫描、`git merge-file` 三方合并与快照回滚实现 |
-| [apps/desktop/src/main.ts](./apps/desktop/src/main.ts) | Electron 桌面端内嵌服务拉起、沙箱窗口配置、导航安全白名单与系统级 IPC 实现 |
-| [tests/security-hardening.test.mjs](./tests/security-hardening.test.mjs) | 安全边界、并发锁、单员工串行队列、受管配置同步与合并回滚的端到端验收参考示例 |
-
+| 文档 / 关键入口文件                                                                          | 适用场景与内容说明                                                                                |
+| :------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
+| [README.md](./README.md)                                                                     | 项目架构概览、Web 与桌面端启动打包命令、SQLite 与 `.agent-office` 存储说明、备份与恢复指南        |
+| [agent.md](./agent.md)                                                                       | 工程研发规范总纲（目录拓扑、表命名约定、前后端与安全红线、注释规范、新模块 Checklist）            |
+| [docs/design/README.md](./docs/design/README.md)                                             | 早期办公楼视觉设定、`team-atlas.webp` 13 角色精灵图集排列顺序说明                                 |
+| [packages/shared/src/types/workspace.ts](./packages/shared/src/types/workspace.ts)           | 房间配置 `RoomConfig`、员工画像 `AgentProfile`、记忆快照与 Worktree Diff/Merge 核心数据结构       |
+| [packages/shared/src/types/runtime.ts](./packages/shared/src/types/runtime.ts)               | 任务记录 `TaskRecord`、审批单 `ApprovalRequest` 与双 CLI 运行时适配器统一接口 `CliRuntimeAdapter` |
+| [packages/orchestrator-mcp/src/index.ts](./packages/orchestrator-mcp/src/index.ts)           | 注入给主管与专员的 10 个内置 MCP 工具定义与参数协议（HTTP 封装见 `src/api.ts`）                   |
+| [apps/server/src/common/fs-safety.ts](./apps/server/src/common/fs-safety.ts)                 | 目录防越界、文件互斥锁、原子写入、受管区块无损合并与 CLI 参数安全校验工具集                       |
+| [apps/server/src/memory/memory.service.ts](./apps/server/src/memory/memory.service.ts)       | `.agent-office/memory/shared.md` 与 `agents/<id>/` 长期记忆读写、压缩与后置自反思沉淀实现         |
+| [apps/server/src/runtime/runtime.service.ts](./apps/server/src/runtime/runtime.service.ts)   | 任务队列串行/并行调度、Watchdog 生命周期、审批挂起唤醒与统一异常收尾主干                          |
+| [apps/server/src/runtime/worktree.service.ts](./apps/server/src/runtime/worktree.service.ts) | Git Worktree 分支分配、`baseCommit + -z` 变更扫描、`git merge-file` 三方合并与快照回滚实现        |
+| [apps/desktop/src/main.ts](./apps/desktop/src/main.ts)                                       | Electron 桌面端内嵌服务拉起、沙箱窗口配置、导航安全白名单与系统级 IPC 实现                        |
+| [tests/security-hardening.test.mjs](./tests/security-hardening.test.mjs)                     | 安全边界、并发锁、单员工串行队列、受管配置同步与合并回滚的端到端验收参考示例                      |
 
 ## Lifecycle modules (2026-11-29)
 

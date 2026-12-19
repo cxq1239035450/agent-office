@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   FileContentPreview,
   RoomConfig,
   TaskRecord,
   WorktreeDiffResult,
-} from "@agent-office/shared";
-import { api, isAbortError } from "../api/client";
-import { useEventCallback } from "./useEventCallback";
+} from '@agent-office/shared';
+import { api, isAbortError } from '../api/client';
+import { useEventCallback } from './useEventCallback';
 
 export interface FileModalState {
   path: string;
@@ -67,7 +67,11 @@ export function useWorktreeActions({
     fileAbort.current = controller;
     setFileModal({ path: filePath, preview: null, loading: true });
     try {
-      const data = await api.readFileContent(room.id, filePath, controller.signal);
+      const data = await api.readFileContent(
+        room.id,
+        filePath,
+        controller.signal,
+      );
       if (!controller.signal.aborted) {
         setFileModal({ path: filePath, preview: data, loading: false });
       }
@@ -90,7 +94,11 @@ export function useWorktreeActions({
     const merged = Boolean(tasks.find((t) => t.id === taskId)?.mergedAt);
     setDiffModal({ taskId, diff: null, loading: true, merged });
     try {
-      const diff = await api.getTaskWorktreeDiff(room.id, taskId, controller.signal);
+      const diff = await api.getTaskWorktreeDiff(
+        room.id,
+        taskId,
+        controller.signal,
+      );
       if (!controller.signal.aborted) {
         setDiffModal({ taskId, diff, loading: false, merged });
       }
@@ -105,17 +113,27 @@ export function useWorktreeActions({
     try {
       const res = await api.mergeTaskWorktree(room.id, taskId);
       if (!res.merged && res.conflicts?.length) {
-        setDiffModal((prev) => prev?.taskId === taskId ? { ...prev, error: res.message } : prev);
+        setDiffModal((prev) =>
+          prev?.taskId === taskId ? { ...prev, error: res.message } : prev,
+        );
         onError(res.message);
         return;
       }
-      setDiffModal((prev) => prev?.taskId === taskId
-        ? { ...prev, merged: res.merged, error: res.merged ? undefined : res.message }
-        : prev);
-      onReport(`${res.message}\n${res.appliedFiles.slice(0, 8).join("\n")}`);
+      setDiffModal((prev) =>
+        prev?.taskId === taskId
+          ? {
+              ...prev,
+              merged: res.merged,
+              error: res.merged ? undefined : res.message,
+            }
+          : prev,
+      );
+      onReport(`${res.message}\n${res.appliedFiles.slice(0, 8).join('\n')}`);
     } catch (e) {
       const error = `合并失败：${message(e)}`;
-      setDiffModal((prev) => prev?.taskId === taskId ? { ...prev, error } : prev);
+      setDiffModal((prev) =>
+        prev?.taskId === taskId ? { ...prev, error } : prev,
+      );
       onError(error);
     } finally {
       onTasksChanged();
@@ -131,7 +149,7 @@ export function useWorktreeActions({
         onError(res.message);
         return;
       }
-      onReport(`${res.message}\n${res.restoredFiles.slice(0, 8).join("\n")}`);
+      onReport(`${res.message}\n${res.restoredFiles.slice(0, 8).join('\n')}`);
     } catch (e) {
       onError(`撤销合并失败：${message(e)}`);
     }

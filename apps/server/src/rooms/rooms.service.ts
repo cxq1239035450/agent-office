@@ -7,7 +7,14 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, join, resolve } from 'node:path';
@@ -66,7 +73,12 @@ import {
   STANDALONE_SITE_DESCRIPTION,
   STANDALONE_SITE_SKILL_IDS,
 } from './presets/standalone-site.preset';
-import { folderKey, parseRoom, RoomHistory, type RoomBackup } from './room-history';
+import {
+  folderKey,
+  parseRoom,
+  RoomHistory,
+  type RoomBackup,
+} from './room-history';
 export interface FileEntry {
   name: string;
   type: 'file' | 'dir';
@@ -98,7 +110,9 @@ async function readOptional(file: string): Promise<string | undefined> {
 }
 
 /** MCP server as submitted by clients; `enabled` defaults to true. */
-export type McpServerInput = Omit<McpServerConfig, 'enabled'> & { enabled?: boolean };
+export type McpServerInput = Omit<McpServerConfig, 'enabled'> & {
+  enabled?: boolean;
+};
 
 /** Trims string input; anything else (missing field, number, object) becomes ''. */
 function trimmedString(value: unknown): string {
@@ -138,7 +152,10 @@ export class RoomsService implements OnModuleInit {
   ) {
     this.memory = memoryService ?? new MemoryService();
     this.history = new RoomHistory(this.stateStore.dataDir);
-    this.legacyRegistryPath = join(this.stateStore.dataDir, 'rooms-registry.json');
+    this.legacyRegistryPath = join(
+      this.stateStore.dataDir,
+      'rooms-registry.json',
+    );
   }
 
   async onModuleInit(): Promise<void> {
@@ -157,7 +174,10 @@ export class RoomsService implements OnModuleInit {
     return room;
   }
 
-  async createRoom(dto: CreateRoomDto, catalog?: ProviderAvailability): Promise<RoomConfig> {
+  async createRoom(
+    dto: CreateRoomDto,
+    catalog?: ProviderAvailability,
+  ): Promise<RoomConfig> {
     const name = trimmedString(dto?.name);
     const folderInput = trimmedString(dto?.folderPath);
     if (!name || !folderInput) {
@@ -176,7 +196,7 @@ export class RoomsService implements OnModuleInit {
     const key = folderKey(absPath);
     const path = await this.roomPath(absPath);
     // Only ENOENT on a previously unknown folder means a new workspace.
-    if (this.folders.has(key) || await readOptional(path) !== undefined) {
+    if (this.folders.has(key) || (await readOptional(path)) !== undefined) {
       return this.reopen(absPath);
     }
 
@@ -198,7 +218,12 @@ export class RoomsService implements OnModuleInit {
           title: `${name}主管`,
           roleType: 'lead',
           provider: dto.leadProvider ?? 'antigravity',
-          ...modelSettings(dto.leadProvider ?? 'antigravity', leadModel, dto.leadReasoningEffort, catalog),
+          ...modelSettings(
+            dto.leadProvider ?? 'antigravity',
+            leadModel,
+            dto.leadReasoningEffort,
+            catalog,
+          ),
           instructions:
             '你是当前工作目录的常驻轻量主管（Thin Router）。理解需求后将独立子任务并行派给专员。' +
             LEAD_REVIEW_PROTOCOL +
@@ -219,24 +244,31 @@ export class RoomsService implements OnModuleInit {
 
   // A checked-out room.json cannot grant permission to run install hooks on a new machine.
   private environmentGrant(room: RoomConfig) {
-    const key = createHash('sha256').update(JSON.stringify([room.id, folderKey(room.folderPath)])).digest('hex');
+    const key = createHash('sha256')
+      .update(JSON.stringify([room.id, folderKey(room.folderPath)]))
+      .digest('hex');
     return join(this.stateStore.dataDir, 'project-environments', key);
   }
 
   async updateRoom(roomId: string, dto: UpdateRoomDto): Promise<RoomConfig> {
-    return this.editRoom(roomId, async room => {
+    return this.editRoom(roomId, async (room) => {
       if (dto.projectEnvironment !== undefined) {
-        if (typeof dto.projectEnvironment !== 'boolean') throw new BadRequestException('开发环境设置必须为布尔值');
+        if (typeof dto.projectEnvironment !== 'boolean')
+          throw new BadRequestException('开发环境设置必须为布尔值');
         this.assertIdle(room.id);
         const grant = this.environmentGrant(room);
         if (dto.projectEnvironment) {
-          await mkdir(join(this.stateStore.dataDir, 'project-environments'), { recursive: true });
+          await mkdir(join(this.stateStore.dataDir, 'project-environments'), {
+            recursive: true,
+          });
           await atomicWriteFile(grant, 'enabled');
         } else await rm(grant, { force: true });
         room.projectEnvironment = dto.projectEnvironment;
       }
-      if (typeof dto.name === 'string') room.name = dto.name.trim() || room.name;
-      if (typeof dto.description === 'string') room.description = dto.description;
+      if (typeof dto.name === 'string')
+        room.name = dto.name.trim() || room.name;
+      if (typeof dto.description === 'string')
+        room.description = dto.description;
       if (typeof dto.previewUrl === 'string') {
         room.previewUrl = dto.previewUrl.trim() || undefined;
       }
@@ -277,7 +309,10 @@ export class RoomsService implements OnModuleInit {
 
   async listRoomFiles(roomId: string, subPath = ''): Promise<FileEntry[]> {
     const room = this.getRoom(roomId);
-    const targetDir = await assertPathInsideRoot(room.folderPath, subPath || '.');
+    const targetDir = await assertPathInsideRoot(
+      room.folderPath,
+      subPath || '.',
+    );
 
     const entries = await readdir(targetDir, { withFileTypes: true });
     return entries
@@ -305,12 +340,16 @@ export class RoomsService implements OnModuleInit {
     const targetFile = await assertPathInsideRoot(room.folderPath, cleaned);
 
     const base = basename(targetFile).toLowerCase();
-    if (base === '.env' || (base.startsWith('.env.') && base !== '.env.example')) {
+    if (
+      base === '.env' ||
+      (base.startsWith('.env.') && base !== '.env.example')
+    ) {
       return {
         path: cleaned,
         size: 0,
         truncated: false,
-        content: '# 安全保护提示\n出于密钥安全考虑，已屏蔽 .env 敏感环境变量文件的明文预览。',
+        content:
+          '# 安全保护提示\n出于密钥安全考虑，已屏蔽 .env 敏感环境变量文件的明文预览。',
       };
     }
 
@@ -323,7 +362,11 @@ export class RoomsService implements OnModuleInit {
     };
   }
 
-  async addAgent(roomId: string, dto: AddAgentDto, catalog?: ProviderAvailability): Promise<AgentProfile> {
+  async addAgent(
+    roomId: string,
+    dto: AddAgentDto,
+    catalog?: ProviderAvailability,
+  ): Promise<AgentProfile> {
     const name = trimmedString(dto?.name);
     if (!name) {
       throw new BadRequestException('Agent name is required');
@@ -333,9 +376,12 @@ export class RoomsService implements OnModuleInit {
         `provider must be one of: ${CLI_PROVIDERS.join(', ')}`,
       );
     }
-    const model = sanitizeCliIdentifier(trimmedString(dto.model) || undefined, 'model');
+    const model = sanitizeCliIdentifier(
+      trimmedString(dto.model) || undefined,
+      'model',
+    );
     const skills = this.assertSkillIdList(dto.skills);
-    return this.editRoom(roomId, room => {
+    return this.editRoom(roomId, (room) => {
       const agent: AgentProfile = {
         id: randomUUID().slice(0, 8),
         name,
@@ -376,22 +422,46 @@ export class RoomsService implements OnModuleInit {
         : undefined;
     const nextSkills =
       dto.skills !== undefined ? this.assertSkillIdList(dto.skills) : undefined;
-    return this.editRoom(roomId, room => {
+    return this.editRoom(roomId, (room) => {
       const agent = room.agents.find((a) => a.id === agentId);
       if (!agent) {
         throw new NotFoundException(`Agent ${agentId} not found`);
       }
-      if (typeof dto.name === 'string') agent.name = dto.name.trim() || agent.name;
-      if (typeof dto.title === 'string') agent.title = dto.title.trim() || agent.title;
-      if (dto.provider !== undefined || dto.model !== undefined || dto.reasoningEffort !== undefined) {
+      if (typeof dto.name === 'string')
+        agent.name = dto.name.trim() || agent.name;
+      if (typeof dto.title === 'string')
+        agent.title = dto.title.trim() || agent.title;
+      if (
+        dto.provider !== undefined ||
+        dto.model !== undefined ||
+        dto.reasoningEffort !== undefined
+      ) {
         const provider = dto.provider ?? agent.provider;
         const changed = provider !== agent.provider;
-        const model = dto.model !== undefined ? nextModel : changed ? undefined : agent.model;
-        const reset = changed || (dto.model !== undefined && (nextModel ?? '') !== (agent.model ?? ''));
-        const effort = dto.reasoningEffort !== undefined ? dto.reasoningEffort : reset ? undefined : agent.reasoningEffort;
-        Object.assign(agent, { provider }, modelSettings(provider, model, effort, catalogs?.[provider]));
+        const model =
+          dto.model !== undefined
+            ? nextModel
+            : changed
+              ? undefined
+              : agent.model;
+        const reset =
+          changed ||
+          (dto.model !== undefined &&
+            (nextModel ?? '') !== (agent.model ?? ''));
+        const effort =
+          dto.reasoningEffort !== undefined
+            ? dto.reasoningEffort
+            : reset
+              ? undefined
+              : agent.reasoningEffort;
+        Object.assign(
+          agent,
+          { provider },
+          modelSettings(provider, model, effort, catalogs?.[provider]),
+        );
       }
-      if (typeof dto.instructions === 'string') agent.instructions = dto.instructions;
+      if (typeof dto.instructions === 'string')
+        agent.instructions = dto.instructions;
       if (typeof dto.sprite === 'string') agent.avatar.sprite = dto.sprite;
       if (nextSkills !== undefined) agent.skills = nextSkills;
       if (dto.mcpServers !== undefined) agent.mcpServers = dto.mcpServers;
@@ -404,7 +474,7 @@ export class RoomsService implements OnModuleInit {
     roomId: string,
     agentId: string,
   ): Promise<{ removed: boolean }> {
-    return this.editRoom(roomId, room => {
+    return this.editRoom(roomId, (room) => {
       if (agentId === room.leadAgentId) {
         throw new BadRequestException('Cannot delete the room lead agent');
       }
@@ -434,8 +504,11 @@ export class RoomsService implements OnModuleInit {
     // Front-matter is line based, so a multi-line description would inject extra YAML keys.
     const description =
       trimmedString(dto.description).replace(/\s+/g, ' ') || safeId;
-    return this.editRoom(roomId, async room => {
-      const skillDir = await assertPathInsideRoot(room.folderPath, join('.agents', 'skills', safeId));
+    return this.editRoom(roomId, async (room) => {
+      const skillDir = await assertPathInsideRoot(
+        room.folderPath,
+        join('.agents', 'skills', safeId),
+      );
       await mkdir(skillDir, { recursive: true });
       const skillFile = await assertPathInsideRoot(skillDir, 'SKILL.md');
 
@@ -477,7 +550,7 @@ export class RoomsService implements OnModuleInit {
     if (typeof enabled !== 'boolean') {
       throw new BadRequestException('enabled must be a boolean');
     }
-    return this.editRoom(roomId, room => {
+    return this.editRoom(roomId, (room) => {
       const skill = room.skills.find((s) => s.id === skillId);
       if (!skill) {
         throw new NotFoundException(`Skill ${skillId} not found`);
@@ -494,7 +567,7 @@ export class RoomsService implements OnModuleInit {
     if (!isSafeSkillId(skillId)) {
       throw new BadRequestException('Invalid skill id');
     }
-    return this.editRoom(roomId, async room => {
+    return this.editRoom(roomId, async (room) => {
       const idx = room.skills.findIndex((s) => s.id === skillId);
       if (idx === -1) {
         throw new NotFoundException(`Skill ${skillId} not found`);
@@ -524,7 +597,7 @@ export class RoomsService implements OnModuleInit {
     roomId: string,
     config: McpServerInput,
   ): Promise<McpServerConfig> {
-    return this.editRoom(roomId, room => {
+    return this.editRoom(roomId, (room) => {
       const normalized = this.normalizeMcpServer(room, config);
 
       const idx = room.mcpServers.findIndex((s) => s.name === normalized.name);
@@ -546,7 +619,7 @@ export class RoomsService implements OnModuleInit {
     if (typeof enabled !== 'boolean') {
       throw new BadRequestException('enabled must be a boolean');
     }
-    return this.editRoom(roomId, room => {
+    return this.editRoom(roomId, (room) => {
       const srv = room.mcpServers.find((s) => s.name === serverName);
       if (!srv) {
         throw new NotFoundException(`MCP server ${serverName} not found`);
@@ -560,7 +633,7 @@ export class RoomsService implements OnModuleInit {
     roomId: string,
     serverName: string,
   ): Promise<{ removed: boolean }> {
-    return this.editRoom(roomId, room => {
+    return this.editRoom(roomId, (room) => {
       const idx = room.mcpServers.findIndex((s) => s.name === serverName);
       if (idx === -1) {
         throw new NotFoundException(`MCP server ${serverName} not found`);
@@ -574,7 +647,10 @@ export class RoomsService implements OnModuleInit {
   }
 
   /** Read and validate an existing configuration without replacing it on failure. */
-  async loadRoomFromDisk(folderPath: string, sync = false): Promise<RoomConfig> {
+  async loadRoomFromDisk(
+    folderPath: string,
+    sync = false,
+  ): Promise<RoomConfig> {
     const folder = resolve(folderPath);
     const key = folderKey(folder);
     this.folders.set(key, folder);
@@ -582,12 +658,17 @@ export class RoomsService implements OnModuleInit {
       const path = await this.roomPath(folder);
       return await withFileLock(path, async () => {
         let raw = await readOptional(path);
-        if (raw === undefined) throw new BadRequestException('未找到 room.json，请检查目录是否可访问，或选择备份恢复。');
+        if (raw === undefined)
+          throw new BadRequestException(
+            '未找到 room.json，请检查目录是否可访问，或选择备份恢复。',
+          );
         const room = this.sanitizeLoadedRoom(parseRoom(raw, folder));
         this.assertIdentity(room);
         if (sync) this.assertIdle(room.id);
         this.issues.delete(key);
-        const migrated = room.agents.filter(agent => String(agent.provider) === 'mastra');
+        const migrated = room.agents.filter(
+          (agent) => String(agent.provider) === 'mastra',
+        );
         if (migrated.length) {
           for (const agent of migrated) {
             agent.provider = 'factory';
@@ -597,8 +678,14 @@ export class RoomsService implements OnModuleInit {
           }
           room.updatedAt = new Date().toISOString();
           try {
-            const backup = await assertPathInsideRoot(folder, path + '.before-factory.json');
-            await writeFile(backup, raw, { encoding: 'utf-8', flag: 'wx' }).catch(error => {
+            const backup = await assertPathInsideRoot(
+              folder,
+              path + '.before-factory.json',
+            );
+            await writeFile(backup, raw, {
+              encoding: 'utf-8',
+              flag: 'wx',
+            }).catch((error) => {
               if (error.code !== 'EEXIST') throw error;
             });
             const migratedRaw = JSON.stringify(room, null, 2);
@@ -673,7 +760,11 @@ export class RoomsService implements OnModuleInit {
       updatedAt: now,
     };
 
-    const sharedMemory = buildStandaloneSiteSharedMemory(roomName, folderPath, previewUrl);
+    const sharedMemory = buildStandaloneSiteSharedMemory(
+      roomName,
+      folderPath,
+      previewUrl,
+    );
     const created = await this.createConfig(room, sharedMemory);
     if (dto?.overwriteMemory) {
       await this.memory.ensureRoomMemoryInitialized(created, {
@@ -690,7 +781,10 @@ export class RoomsService implements OnModuleInit {
       const raw = await readOptional(this.legacyRegistryPath);
       if (raw !== undefined) {
         const data = JSON.parse(raw) as RegistryFile;
-        if (!Array.isArray(data.roomFolders) || !Array.isArray(data.removedFolders ?? [])) {
+        if (
+          !Array.isArray(data.roomFolders) ||
+          !Array.isArray(data.removedFolders ?? [])
+        ) {
           throw new Error('Invalid workspace registry');
         }
         for (const folder of data.removedFolders ?? []) {
@@ -723,7 +817,6 @@ export class RoomsService implements OnModuleInit {
       await writeFile(initMarker, new Date().toISOString(), 'utf-8');
     }
   }
-
 
   /**
    * Clears existing registered rooms and seeds clean, structured starter workspaces.
@@ -764,9 +857,14 @@ export class RoomsService implements OnModuleInit {
       await mkdir(folderPath, { recursive: true });
       const room = buildBlueprintRoom(bp, folderPath);
 
-      if (!reset && await readOptional(await this.roomPath(folderPath)) !== undefined) {
+      if (
+        !reset &&
+        (await readOptional(await this.roomPath(folderPath))) !== undefined
+      ) {
         // A lost registry does not mean a default project is empty.
-        const loaded = await this.loadRoomFromDisk(folderPath, true).catch(() => undefined);
+        const loaded = await this.loadRoomFromDisk(folderPath, true).catch(
+          () => undefined,
+        );
         if (loaded) createdRooms.push(loaded);
       } else {
         createdRooms.push(await this.createConfig(room, undefined, reset));
@@ -779,19 +877,31 @@ export class RoomsService implements OnModuleInit {
 
   private async saveLegacyMirror(): Promise<void> {
     await withFileLock(this.legacyRegistryPath, async () => {
-      const payload = { roomFolders: [] as string[], removedFolders: [] as string[] };
+      const payload = {
+        roomFolders: [] as string[],
+        removedFolders: [] as string[],
+      };
       for (const [key, folder] of this.folders) {
-        (this.removed.has(key) ? payload.removedFolders : payload.roomFolders).push(folder);
+        (this.removed.has(key)
+          ? payload.removedFolders
+          : payload.roomFolders
+        ).push(folder);
       }
       if (this.damagedRegistry) {
         const raw = await readOptional(this.legacyRegistryPath);
         if (raw !== undefined) {
-          const backup = await assertPathInsideRoot(this.stateStore.dataDir, 'rooms-registry-' + randomUUID() + '.damaged');
+          const backup = await assertPathInsideRoot(
+            this.stateStore.dataDir,
+            'rooms-registry-' + randomUUID() + '.damaged',
+          );
           await atomicWriteFile(backup, raw);
         }
         this.damagedRegistry = false;
       }
-      await atomicWriteFile(this.legacyRegistryPath, JSON.stringify(payload, null, 2));
+      await atomicWriteFile(
+        this.legacyRegistryPath,
+        JSON.stringify(payload, null, 2),
+      );
     });
   }
 
@@ -800,10 +910,21 @@ export class RoomsService implements OnModuleInit {
   }
 
   private assertIdle(roomId: string): void {
-    if (this.stateStore.snapshotTasks().some(task =>
-      task.roomId === roomId && (['queued', 'running', 'waiting_approval'].includes(task.status) ||
-        ['pending', 'reviewing', 'reworking'].includes(task.review?.status ?? '')))) {
-      throw new ConflictException('工作室还有进行中的任务，请等待任务结束后再操作。');
+    if (
+      this.stateStore
+        .snapshotTasks()
+        .some(
+          (task) =>
+            task.roomId === roomId &&
+            (['queued', 'running', 'waiting_approval'].includes(task.status) ||
+              ['pending', 'reviewing', 'reworking'].includes(
+                task.review?.status ?? '',
+              )),
+        )
+    ) {
+      throw new ConflictException(
+        '工作室还有进行中的任务，请等待任务结束后再操作。',
+      );
     }
   }
 
@@ -813,8 +934,14 @@ export class RoomsService implements OnModuleInit {
     if (previous && folderKey(previous.folderPath) !== key) {
       throw new ConflictException('工作室 ID 与其他目录冲突，已保留原工作室。');
     }
-    if (this.listRooms().some(other => folderKey(other.folderPath) === key && other.id !== room.id)) {
-      throw new ConflictException('此目录的工作室 ID 已变化，无法覆盖已有工作室。');
+    if (
+      this.listRooms().some(
+        (other) => folderKey(other.folderPath) === key && other.id !== room.id,
+      )
+    ) {
+      throw new ConflictException(
+        '此目录的工作室 ID 已变化，无法覆盖已有工作室。',
+      );
     }
   }
 
@@ -849,17 +976,27 @@ export class RoomsService implements OnModuleInit {
   }
 
   /** Commit only after reading or writing a valid file. Secondary failures stay recoverable. */
-  private async activate(room: RoomConfig, raw: string, sync: boolean, sharedMemory?: string): Promise<void> {
+  private async activate(
+    room: RoomConfig,
+    raw: string,
+    sync: boolean,
+    sharedMemory?: string,
+  ): Promise<void> {
     const key = folderKey(room.folderPath);
     this.assertIdentity(room);
     if (room.projectEnvironment !== undefined) {
-      room.projectEnvironment = room.projectEnvironment === true &&
+      room.projectEnvironment =
+        room.projectEnvironment === true &&
         (await readOptional(this.environmentGrant(room))) === 'enabled';
     }
     const previous = this.rooms.get(room.id);
-    if (!previous) this.stateStore.upsertRegisteredRoom(room.id, room.folderPath);
+    if (!previous)
+      this.stateStore.upsertRegisteredRoom(room.id, room.folderPath);
     for (const agent of previous?.agents ?? []) {
-      if (room.agents.find(next => next.id === agent.id)?.provider !== agent.provider) {
+      if (
+        room.agents.find((next) => next.id === agent.id)?.provider !==
+        agent.provider
+      ) {
         this.stateStore.clearAgentSession(room.id, agent.id);
       }
     }
@@ -869,7 +1006,8 @@ export class RoomsService implements OnModuleInit {
     if (previous) {
       // Preserve references held by callers, but also remove settings absent in an older version.
       for (const field of Object.keys(previous)) {
-        if (!Object.hasOwn(room, field)) Reflect.deleteProperty(previous, field);
+        if (!Object.hasOwn(room, field))
+          Reflect.deleteProperty(previous, field);
       }
       Object.defineProperties(previous, Object.getOwnPropertyDescriptors(room));
     } else {
@@ -891,7 +1029,11 @@ export class RoomsService implements OnModuleInit {
     }
   }
 
-  private async writeConfig(room: RoomConfig, path: string, sharedMemory?: string): Promise<void> {
+  private async writeConfig(
+    room: RoomConfig,
+    path: string,
+    sharedMemory?: string,
+  ): Promise<void> {
     const raw = JSON.stringify(room, null, 2);
     parseRoom(raw, room.folderPath);
     await atomicWriteFile(path, raw);
@@ -899,18 +1041,34 @@ export class RoomsService implements OnModuleInit {
     await this.activate(room, raw, true, sharedMemory);
   }
 
-  private async createConfig(room: RoomConfig, sharedMemory?: string, reset = false): Promise<RoomConfig> {
+  private async createConfig(
+    room: RoomConfig,
+    sharedMemory?: string,
+    reset = false,
+  ): Promise<RoomConfig> {
     const folder = room.folderPath;
     const path = await this.roomPath(folder);
     await withFileLock(path, async () => {
       const existing = await readOptional(path);
-      if (!reset && (this.folders.has(folderKey(folder)) || existing !== undefined)) {
-        throw new ConflictException('目录已有工作室，请使用“新建工作区”打开原配置，或从“工作室恢复”找回。');
+      if (
+        !reset &&
+        (this.folders.has(folderKey(folder)) || existing !== undefined)
+      ) {
+        throw new ConflictException(
+          '目录已有工作室，请使用“新建工作区”打开原配置，或从“工作室恢复”找回。',
+        );
       }
-      if (existing !== undefined) await this.backupSource(folder, existing, room.id);
-      const ignore = await assertPathInsideRoot(folder, join('.agent-office', '.gitignore'));
-      if (await readOptional(ignore) === undefined) {
-        await atomicWriteFile(ignore, '# Ephemeral Super-Agent runtime artifacts\nruns/\nworktrees/\nbackups/\n');
+      if (existing !== undefined)
+        await this.backupSource(folder, existing, room.id);
+      const ignore = await assertPathInsideRoot(
+        folder,
+        join('.agent-office', '.gitignore'),
+      );
+      if ((await readOptional(ignore)) === undefined) {
+        await atomicWriteFile(
+          ignore,
+          '# Ephemeral Super-Agent runtime artifacts\nruns/\nworktrees/\nbackups/\n',
+        );
       }
       await this.writeConfig(room, path, sharedMemory);
     });
@@ -919,7 +1077,10 @@ export class RoomsService implements OnModuleInit {
   }
 
   /** Serialize read, draft mutation, backup and atomic replacement as one folder operation. */
-  private async editRoom<T>(id: string, change: (draft: RoomConfig) => T | Promise<T>): Promise<T> {
+  private async editRoom<T>(
+    id: string,
+    change: (draft: RoomConfig) => T | Promise<T>,
+  ): Promise<T> {
     const folder = this.getRoom(id).folderPath;
     const path = await this.roomPath(folder);
     const key = folderKey(folder);
@@ -927,7 +1088,9 @@ export class RoomsService implements OnModuleInit {
       const current = this.getRoom(id);
       const raw = await readOptional(path);
       if (raw === undefined || raw !== this.diskVersions.get(key)) {
-        const error = new ConflictException('磁盘上的配置已更改或丢失，请在“工作室恢复”中重新加载或恢复备份。');
+        const error = new ConflictException(
+          '磁盘上的配置已更改或丢失，请在“工作室恢复”中重新加载或恢复备份。',
+        );
         this.report(folder, '未覆盖配置', error);
         throw error;
       }
@@ -942,17 +1105,24 @@ export class RoomsService implements OnModuleInit {
 
   /** Return only recovery metadata; raw MCP credentials never enter the version list. */
   async listRoomRecovery(): Promise<RoomRecoveryEntry[]> {
-    const rooms = new Map(this.listRooms().map(room => [folderKey(room.folderPath), room]));
+    const rooms = new Map(
+      this.listRooms().map((room) => [folderKey(room.folderPath), room]),
+    );
     const entries: RoomRecoveryEntry[] = [];
     for (const [key, folderPath] of this.folders) {
       const room = rooms.get(key);
-      const backups = await this.history.list(folderPath).catch(error => {
+      const backups = await this.history.list(folderPath).catch((error) => {
         this.report(folderPath, '无法读取备份列表', error);
         return [];
       });
       entries.push({
-        key, folderPath, roomId: room?.id, name: room?.name ?? backups[0]?.name,
-        issue: this.issues.get(key), removed: this.removed.has(key), backups,
+        key,
+        folderPath,
+        roomId: room?.id,
+        name: room?.name ?? backups[0]?.name,
+        issue: this.issues.get(key),
+        removed: this.removed.has(key),
+        backups,
       });
     }
     return entries;
@@ -978,14 +1148,19 @@ export class RoomsService implements OnModuleInit {
     return this.reopen(this.knownFolder(key));
   }
 
-  private async backupSource(folder: string, raw: string, expectedId: string): Promise<void> {
+  private async backupSource(
+    folder: string,
+    raw: string,
+    expectedId: string,
+  ): Promise<void> {
     let source: RoomConfig;
     try {
       source = parseRoom(raw, folder);
     } catch {
       return this.history.keepDamaged(folder, raw);
     }
-    if (source.id !== expectedId) throw new ConflictException('当前目录已有其他工作室，不能覆盖。');
+    if (source.id !== expectedId)
+      throw new ConflictException('当前目录已有其他工作室，不能覆盖。');
     await this.history.remember(source);
   }
 
@@ -1031,7 +1206,9 @@ export class RoomsService implements OnModuleInit {
       agent.skills = Array.isArray(agent.skills)
         ? agent.skills.filter((id) => isSafeSkillId(id))
         : [];
-      agent.mcpServers = Array.isArray(agent.mcpServers) ? agent.mcpServers : [];
+      agent.mcpServers = Array.isArray(agent.mcpServers)
+        ? agent.mcpServers
+        : [];
     }
     return room;
   }
@@ -1084,7 +1261,8 @@ export class RoomsService implements OnModuleInit {
     }
     if (
       config.args !== undefined &&
-      (!Array.isArray(config.args) || !config.args.every((a) => typeof a === 'string'))
+      (!Array.isArray(config.args) ||
+        !config.args.every((a) => typeof a === 'string'))
     ) {
       throw new BadRequestException('args must be an array of strings');
     }
@@ -1093,7 +1271,9 @@ export class RoomsService implements OnModuleInit {
       throw new BadRequestException('url must be a string');
     }
     if (config.transport !== 'stdio' && !/^https?:\/\//i.test(url)) {
-      throw new BadRequestException('http/sse MCP servers require an http(s) url');
+      throw new BadRequestException(
+        'http/sse MCP servers require an http(s) url',
+      );
     }
     let env: Record<string, string> | undefined;
     if (config.env !== undefined && config.env !== null) {
@@ -1108,7 +1288,9 @@ export class RoomsService implements OnModuleInit {
           );
         }
         if (typeof value !== 'string') {
-          throw new BadRequestException(`env value for "${key}" must be a string`);
+          throw new BadRequestException(
+            `env value for "${key}" must be a string`,
+          );
         }
         env[key] = value;
       }
@@ -1151,4 +1333,5 @@ export class RoomsService implements OnModuleInit {
       room.mcpServers,
       room.skills,
     ]);
-  }}
+  }
+}

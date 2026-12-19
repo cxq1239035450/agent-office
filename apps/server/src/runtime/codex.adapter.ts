@@ -22,7 +22,10 @@ import {
   resolveOrchestratorServerUrl,
 } from '../common/orchestrator-constants';
 import { cliEffort, supportedEfforts } from '../common/cli-effort';
-import { LEAD_REVIEW_PROTOCOL, ORCHESTRATOR_AUTO_APPROVED_TOOLS } from '../common/orchestrator-tools';
+import {
+  LEAD_REVIEW_PROTOCOL,
+  ORCHESTRATOR_AUTO_APPROVED_TOOLS,
+} from '../common/orchestrator-tools';
 import { BaseCliAdapter, type CoalescingEmitter } from './base-cli.adapter';
 
 const FALLBACK_CODEX_MODELS: ProviderModelOption[] = [
@@ -114,7 +117,10 @@ function discoverLocalCodexModels(): {
           id: item.slug,
           label: item.display_name || item.slug,
           reasoningEfforts: Array.isArray(item.supported_reasoning_levels)
-            ? supportedEfforts('codex', item.supported_reasoning_levels.map(level => level?.effort))
+            ? supportedEfforts(
+                'codex',
+                item.supported_reasoning_levels.map((level) => level?.effort),
+              )
             : undefined,
         });
       }
@@ -235,7 +241,8 @@ function handleCodexJsonLine(
     emitter.emit('writing', '写入工作区文件...', trimmed);
   } else if (itemType === 'agent_message') {
     if (review && eventType === 'item.completed') {
-      state.reviewResponse = typeof item?.text === 'string' ? item.text.trim() : '';
+      state.reviewResponse =
+        typeof item?.text === 'string' ? item.text.trim() : '';
     }
     if (typeof item?.text === 'string' && item.text.trim()) {
       emitter.emit('writing', summarizeFirstLine(item.text), trimmed);
@@ -295,7 +302,8 @@ export class CodexAdapter extends BaseCliAdapter {
             request.sessionId
               ? [
                   `[长期记忆提醒]\n你的专属长期记忆位于 \`.agent-office/agents/${request.agent.id}/\`。若本轮发现新的项目规律或流程改进，请调用 \`record_memory(agentId="${request.agent.id}", ...)\` / \`evolve_playbook(agentId="${request.agent.id}", ...)\`，或在回复末尾附带 \`<!-- MEMORY_NOTE: ... -->\`。`,
-                  ...(request.agent.roleType === 'lead' && !request.agent.instructions?.includes(LEAD_REVIEW_PROTOCOL)
+                  ...(request.agent.roleType === 'lead' &&
+                  !request.agent.instructions?.includes(LEAD_REVIEW_PROTOCOL)
                     ? [LEAD_REVIEW_PROTOCOL]
                     : []),
                 ].join('\n\n')
@@ -314,7 +322,9 @@ export class CodexAdapter extends BaseCliAdapter {
     const emitter = this.createEmitter(request, onEvent);
     const selectedModel = sanitizeCliIdentifier(request.agent.model, 'model');
     const effort = cliEffort(this.provider, request.agent.reasoningEffort);
-    const safeSessionId = review ? undefined : sanitizeCliIdentifier(request.sessionId, 'sessionId');
+    const safeSessionId = review
+      ? undefined
+      : sanitizeCliIdentifier(request.sessionId, 'sessionId');
     const modelTag = selectedModel ? ` (${selectedModel})` : '';
 
     emitter.emit(
@@ -334,7 +344,10 @@ export class CodexAdapter extends BaseCliAdapter {
       : buildOrchestratorMcpOverrides(request, cwd);
     // Headless workers must eventually return a connection failure to their supervisor.
     // Keep the CLI's bounded retry/fallback behavior instead of retrying forever.
-    const connectionOverrides = ['-c', 'features.unbounded_connection_retries=false'];
+    const connectionOverrides = [
+      '-c',
+      'features.unbounded_connection_retries=false',
+    ];
     const args = safeSessionId
       ? [
           'exec',
@@ -351,7 +364,9 @@ export class CodexAdapter extends BaseCliAdapter {
           '-',
         ]
       : [
-          ...(review ? ['-a', 'never', 'exec', '--ephemeral'] : ['exec', '--trust']),
+          ...(review
+            ? ['-a', 'never', 'exec', '--ephemeral']
+            : ['exec', '--trust']),
           '--skip-git-repo-check',
           '-s',
           review ? 'read-only' : 'workspace-write',
@@ -370,7 +385,9 @@ export class CodexAdapter extends BaseCliAdapter {
       args,
       cwd,
       env: buildEnvWithGit({
-        AGENT_OFFICE_SESSION_TOKEN: review ? undefined : getServerSessionToken(),
+        AGENT_OFFICE_SESSION_TOKEN: review
+          ? undefined
+          : getServerSessionToken(),
         AGENT_OFFICE_ROOM_ID: request.room.id,
         AGENT_OFFICE_AGENT_ID: request.agent.id,
         ...(request.taskId ? { AGENT_OFFICE_TASK_ID: request.taskId } : {}),
@@ -387,7 +404,11 @@ export class CodexAdapter extends BaseCliAdapter {
       launchErrorBubble: 'codex 启动失败',
       finalize: (code) => {
         // A tool result or an unfinished turn containing a verdict is not a review.
-        if (review && code === 0 && (!turn.turnCompleted || !turn.reviewResponse)) {
+        if (
+          review &&
+          code === 0 &&
+          (!turn.turnCompleted || !turn.reviewResponse)
+        ) {
           turn.turnFailure ??= 'Codex 未返回完整的复查结论。';
         }
         return {

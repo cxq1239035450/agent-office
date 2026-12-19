@@ -2,7 +2,13 @@ import './fixtures/local-only.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -17,17 +23,31 @@ test('Super-Agent end-to-end: async dispatch, Git worktrees, Inline/Spill recall
   process.env.AGENT_OFFICE_DATA_DIR = dataDir;
   process.env.AGENT_OFFICE_WATCHDOG_TIMEOUT_MS = '5000';
 
-  const { StateStoreService } = require('../apps/server/dist/store/state-store.service.js');
-  const { ConfigSyncService } = require('../apps/server/dist/sync/config-sync.service.js');
-  const { RoomsService } = require('../apps/server/dist/rooms/rooms.service.js');
-  const { WorktreeService } = require('../apps/server/dist/runtime/worktree.service.js');
-  const { WatchdogService } = require('../apps/server/dist/runtime/watchdog.service.js');
-  const { RuntimeService } = require('../apps/server/dist/runtime/runtime.service.js');
+  const {
+    StateStoreService,
+  } = require('../apps/server/dist/store/state-store.service.js');
+  const {
+    ConfigSyncService,
+  } = require('../apps/server/dist/sync/config-sync.service.js');
+  const {
+    RoomsService,
+  } = require('../apps/server/dist/rooms/rooms.service.js');
+  const {
+    WorktreeService,
+  } = require('../apps/server/dist/runtime/worktree.service.js');
+  const {
+    WatchdogService,
+  } = require('../apps/server/dist/runtime/watchdog.service.js');
+  const {
+    RuntimeService,
+  } = require('../apps/server/dist/runtime/runtime.service.js');
 
   try {
     // Initialize a real local Git repository with an initial commit so git worktree works
     execFileSync('git', ['init', repoDir], { stdio: 'ignore' });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repoDir,
+    });
     execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir });
     writeFileSync(join(repoDir, 'README.md'), '# Demo Workspace\n', 'utf-8');
     execFileSync('git', ['add', 'README.md'], { cwd: repoDir });
@@ -159,8 +179,14 @@ test('Super-Agent end-to-end: async dispatch, Git worktrees, Inline/Spill recall
 
     assert.equal(dispatchA.task.status, 'running');
     assert.equal(dispatchB.task.status, 'running');
-    assert.ok(dispatchA.task.worktreePath, 'Worker A should get an isolated worktree');
-    assert.ok(dispatchB.task.worktreePath, 'Worker B should get an isolated worktree');
+    assert.ok(
+      dispatchA.task.worktreePath,
+      'Worker A should get an isolated worktree',
+    );
+    assert.ok(
+      dispatchB.task.worktreePath,
+      'Worker B should get an isolated worktree',
+    );
     assert.notEqual(
       dispatchA.task.worktreePath,
       dispatchB.task.worktreePath,
@@ -235,7 +261,12 @@ test('Super-Agent end-to-end: async dispatch, Git worktrees, Inline/Spill recall
     const stalledDuringApproval = await watchdog.scanOnce(Date.now() + 60_000);
     assert.equal(stalledDuringApproval.length, 0);
 
-    runtime.resolveApproval(room, pendingList[0].id, 'approved', '仅限测试环境');
+    runtime.resolveApproval(
+      room,
+      pendingList[0].id,
+      'approved',
+      '仅限测试环境',
+    );
     const resolvedApproval = await approvalPromise;
     assert.equal(resolvedApproval.status, 'approved');
     assert.equal(resolvedApproval.responseText, '仅限测试环境');
@@ -254,7 +285,10 @@ test('Super-Agent end-to-end: async dispatch, Git worktrees, Inline/Spill recall
     await worktreeService.removeWorktree(repoDir, completedA.worktreePath);
     await worktreeService.removeWorktree(repoDir, completedB.worktreePath);
     if (hungDispatch.task.worktreePath) {
-      await worktreeService.removeWorktree(repoDir, hungDispatch.task.worktreePath);
+      await worktreeService.removeWorktree(
+        repoDir,
+        hungDispatch.task.worktreePath,
+      );
     }
     runtime.onModuleDestroy();
     stateStore.onModuleDestroy();
@@ -275,15 +309,30 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
 
   function mkdirSyncCompat(p) {
     writeFileSync(join(tempRoot, '.keep'), '');
-    execFileSync(process.execPath, ['-e', `require('fs').mkdirSync(${JSON.stringify(p)}, { recursive: true })`]);
+    execFileSync(process.execPath, [
+      '-e',
+      `require('fs').mkdirSync(${JSON.stringify(p)}, { recursive: true })`,
+    ]);
   }
 
-  const { StateStoreService } = require('../apps/server/dist/store/state-store.service.js');
-  const { ConfigSyncService } = require('../apps/server/dist/sync/config-sync.service.js');
-  const { RoomsService } = require('../apps/server/dist/rooms/rooms.service.js');
-  const { WorktreeService } = require('../apps/server/dist/runtime/worktree.service.js');
-  const { WatchdogService } = require('../apps/server/dist/runtime/watchdog.service.js');
-  const { RuntimeService } = require('../apps/server/dist/runtime/runtime.service.js');
+  const {
+    StateStoreService,
+  } = require('../apps/server/dist/store/state-store.service.js');
+  const {
+    ConfigSyncService,
+  } = require('../apps/server/dist/sync/config-sync.service.js');
+  const {
+    RoomsService,
+  } = require('../apps/server/dist/rooms/rooms.service.js');
+  const {
+    WorktreeService,
+  } = require('../apps/server/dist/runtime/worktree.service.js');
+  const {
+    WatchdogService,
+  } = require('../apps/server/dist/runtime/watchdog.service.js');
+  const {
+    RuntimeService,
+  } = require('../apps/server/dist/runtime/runtime.service.js');
 
   try {
     const broadcastedEvents = [];
@@ -389,8 +438,11 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
             const barrierRes = await waitPromise;
             const msg = JSON.stringify({
               type: 'message',
-              text: `汇总完成(${barrierRes.completedCount}/${barrierRes.total}): ` +
-                barrierRes.tasks.map((t) => `${t.agentName}=${t.status}`).join(', '),
+              text:
+                `汇总完成(${barrierRes.completedCount}/${barrierRes.total}): ` +
+                barrierRes.tasks
+                  .map((t) => `${t.agentName}=${t.status}`)
+                  .join(', '),
             });
             onOutput?.(msg + '\n', 'stdout');
             return {
@@ -425,7 +477,10 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
                 async: true,
               }),
             ]);
-            const msg = JSON.stringify({ type: 'message', text: '已派单，提前退出等待唤醒' });
+            const msg = JSON.stringify({
+              type: 'message',
+              text: '已派单，提前退出等待唤醒',
+            });
             return {
               success: true,
               output: msg,
@@ -434,7 +489,10 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
           }
 
           // Auto-woken Lead synthesis turn in Mode B
-          const msg = JSON.stringify({ type: 'message', text: '收到3人汇聚回执，完成最终报告' });
+          const msg = JSON.stringify({
+            type: 'message',
+            text: '收到3人汇聚回执，完成最终报告',
+          });
           return {
             success: true,
             output: msg,
@@ -478,24 +536,38 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
       async: false,
     });
     assert.equal(modeARes.task.status, 'completed');
-    assert.equal(barrierCheckDuringWait, true, 'Watchdog must not kill Lead while suspended in waitForTasks');
+    assert.equal(
+      barrierCheckDuringWait,
+      true,
+      'Watchdog must not kill Lead while suspended in waitForTasks',
+    );
     assert.match(modeARes.task.summary ?? '', /汇总完成\(3\/3\)/);
     assert.match(modeARes.task.summary ?? '', /后端工程师=failed/);
     assert.ok(
-      broadcastedEvents.some((e) => e.agentId === lead.id && e.bubbleText?.includes('(1/3)')),
+      broadcastedEvents.some(
+        (e) => e.agentId === lead.id && e.bubbleText?.includes('(1/3)'),
+      ),
       'Should broadcast (1/3) progress notification on Lead',
     );
     assert.ok(
-      broadcastedEvents.some((e) => e.agentId === lead.id && e.bubbleText?.includes('(2/3)')),
+      broadcastedEvents.some(
+        (e) => e.agentId === lead.id && e.bubbleText?.includes('(2/3)'),
+      ),
       'Should broadcast (2/3) progress notification on Lead',
     );
     assert.ok(
-      broadcastedEvents.some((e) => e.agentId === lead.id && e.bubbleText?.includes('(3/3)')),
+      broadcastedEvents.some(
+        (e) => e.agentId === lead.id && e.bubbleText?.includes('(3/3)'),
+      ),
       'Should broadcast (3/3) wakeup notification on Lead',
     );
     // Ensure Mode B did NOT double-wake Lead since Mode A already consumed 3/3!
     await new Promise((r) => setTimeout(r, 60));
-    assert.equal(leadInvocations.length, 1, 'Mode A must complete in a single Lead invocation without duplicate wakeup');
+    assert.equal(
+      leadInvocations.length,
+      1,
+      'Mode A must complete in a single Lead invocation without duplicate wakeup',
+    );
 
     // --- Verify Mode B (Premature-exit CountDownLatch wakeup) ---
     const modeBRes = await runtime.dispatchTask(room, lead, {
@@ -504,20 +576,36 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
       async: false,
     });
     assert.equal(modeBRes.task.status, 'completed');
-    assert.equal(leadInvocations.length, 2, 'Lead just exited early; workers still running');
+    assert.equal(
+      leadInvocations.length,
+      2,
+      'Lead just exited early; workers still running',
+    );
 
     // At +85ms: W3 (30ms) and W2 (70ms) finished (2/3), W1 (130ms) still running -> Lead MUST NOT be woken yet!
     await new Promise((r) => setTimeout(r, 85));
-    assert.equal(leadInvocations.length, 2, 'Lead must NOT wake at 2/3 before slowest worker finishes');
+    assert.equal(
+      leadInvocations.length,
+      2,
+      'Lead must NOT wake at 2/3 before slowest worker finishes',
+    );
 
     // Wait until W1 (130ms) finishes and triggers the 3/3 consolidated wakeup
     const deadline = Date.now() + 3000;
     while (leadInvocations.length < 3 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 25));
     }
-    assert.equal(leadInvocations.length, 3, 'Lead must wake ONCE after 3/3 workers finish');
+    assert.equal(
+      leadInvocations.length,
+      3,
+      'Lead must wake ONCE after 3/3 workers finish',
+    );
     const wakeCall = leadInvocations[2];
-    assert.equal(wakeCall.sessionId, 'sess-lead-mode-b', 'Auto-wakeup must resume Lead sessionId');
+    assert.equal(
+      wakeCall.sessionId,
+      'sess-lead-mode-b',
+      'Auto-wakeup must resume Lead sessionId',
+    );
     assert.match(wakeCall.prompt, /团队任务全部回执汇总 \(3\/3\)/);
     assert.match(wakeCall.prompt, /前端工程师结论: OK/);
     assert.match(wakeCall.prompt, /后端工程师结论: OK/);

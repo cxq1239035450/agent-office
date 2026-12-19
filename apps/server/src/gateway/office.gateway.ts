@@ -27,7 +27,8 @@ const DEFAULT_INVALIDATE_COALESCE_MS = 200;
  */
 @WebSocketGateway({
   path: '/ws/office',
-  verifyClient: (info: { origin?: string }) => isAllowedLocalOrigin(info.origin),
+  verifyClient: (info: { origin?: string }) =>
+    isAllowedLocalOrigin(info.origin),
 })
 export class OfficeGateway implements OnGatewayConnection, OnModuleDestroy {
   @WebSocketServer()
@@ -74,9 +75,14 @@ export class OfficeGateway implements OnGatewayConnection, OnModuleDestroy {
    */
   invalidate(revision: number): void {
     this.pendingRevision =
-      this.pendingRevision === undefined ? revision : Math.max(this.pendingRevision, revision);
+      this.pendingRevision === undefined
+        ? revision
+        : Math.max(this.pendingRevision, revision);
     if (this.invalidateTimer) return;
-    this.invalidateTimer = setTimeout(() => this.flushInvalidation(), this.invalidateCoalesceMs);
+    this.invalidateTimer = setTimeout(
+      () => this.flushInvalidation(),
+      this.invalidateCoalesceMs,
+    );
     this.invalidateTimer.unref?.();
   }
 

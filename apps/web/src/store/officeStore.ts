@@ -128,7 +128,8 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
           ? state.selectedAgentId
           : null,
       };
-    }),  rooms: [],
+    }),
+  rooms: [],
   selectedRoomId: null,
   selectedAgentId: null,
   agentStates: {},
@@ -140,7 +141,9 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
       const stillExists = rooms.some((r) => r.id === state.selectedRoomId);
       return {
         rooms: reuseRooms(state.rooms, rooms),
-        selectedRoomId: stillExists ? state.selectedRoomId : (rooms[0]?.id ?? null),
+        selectedRoomId: stillExists
+          ? state.selectedRoomId
+          : (rooms[0]?.id ?? null),
       };
     }),
   upsertRoom: (room) =>
@@ -211,13 +214,18 @@ const NO_EVENTS: OfficeEvent[] = [];
 export function useRoomEvents(roomId: string | null): OfficeEvent[] {
   return useOfficeStore(
     useShallow((state) =>
-      roomId ? state.recentEvents.filter((e) => e.roomId === roomId) : NO_EVENTS,
+      roomId
+        ? state.recentEvents.filter((e) => e.roomId === roomId)
+        : NO_EVENTS,
     ),
   );
 }
 
 /** Live runtime state of one seat; `undefined` key (no seat) never subscribes to a real entry. */
-export function useAgentRuntime(roomId: string | undefined, agentId: string | undefined) {
+export function useAgentRuntime(
+  roomId: string | undefined,
+  agentId: string | undefined,
+) {
   return useOfficeStore((state) =>
     roomId && agentId ? state.agentStates[`${roomId}:${agentId}`] : undefined,
   );

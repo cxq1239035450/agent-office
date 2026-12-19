@@ -1,5 +1,12 @@
 import { useOfficeConnection } from "./hooks/useOfficeConnection";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import type { QuickPromptPreset, TaskRecord } from "@agent-office/shared";
 import { api } from "./api/client";
 import type { AgentWorkbenchTab } from "./components/AgentConfigModal";
@@ -28,16 +35,24 @@ import { getDraftPrompt, setDraftPrompt } from "./store/draftStore";
 import { useOfficeStore } from "./store/officeStore";
 
 const AgentConfigModal = lazy(() =>
-  import("./components/AgentConfigModal").then((m) => ({ default: m.AgentConfigModal })),
+  import("./components/AgentConfigModal").then((m) => ({
+    default: m.AgentConfigModal,
+  })),
 );
 const TaskDetailModal = lazy(() =>
-  import("./components/TaskDetailModal").then((m) => ({ default: m.TaskDetailModal })),
+  import("./components/TaskDetailModal").then((m) => ({
+    default: m.TaskDetailModal,
+  })),
 );
 const CodePreviewModal = lazy(() =>
-  import("./components/CodePreviewModal").then((m) => ({ default: m.CodePreviewModal })),
+  import("./components/CodePreviewModal").then((m) => ({
+    default: m.CodePreviewModal,
+  })),
 );
 const AbilityCenter = lazy(() =>
-  import("./components/AbilityCenter").then((m) => ({ default: m.AbilityCenter })),
+  import("./components/AbilityCenter").then((m) => ({
+    default: m.AbilityCenter,
+  })),
 );
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -351,7 +366,8 @@ export function App() {
     for (const task of visibleTasks) {
       if (!isActiveTask(task)) continue;
       const previous = current.get(task.agentId);
-      if (!previous || previous.status === "queued") current.set(task.agentId, task);
+      if (!previous || previous.status === "queued")
+        current.set(task.agentId, task);
     }
     return [...current.values()];
   }, [visibleTasks]);
@@ -443,7 +459,9 @@ export function App() {
             tasks={visibleTasks}
             onConfigure={(id) =>
               setWorkbenchModal({
-                agentId: selectedRoom.agents.find((agent) => agent.id === id)?.id ?? null,
+                agentId:
+                  selectedRoom.agents.find((agent) => agent.id === id)?.id ??
+                  null,
                 tab: "profile",
               })
             }

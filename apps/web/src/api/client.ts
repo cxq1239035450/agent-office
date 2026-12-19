@@ -33,12 +33,24 @@ export interface RoomRecoveryEntry {
   name?: string;
   issue?: string;
   removed: boolean;
-  backups: Array<{ id: string; createdAt: string; name: string; agentCount: number }>;
+  backups: Array<{
+    id: string;
+    createdAt: string;
+    name: string;
+    agentCount: number;
+  }>;
 }
 
 export interface ProviderHealth {
   checkedAt?: string;
-  diagnostic?: 'detected' | 'unavailable' | 'login_required' | 'timeout' | 'models_unverified' | 'incompatible' | 'error';
+  diagnostic?:
+    | 'detected'
+    | 'unavailable'
+    | 'login_required'
+    | 'timeout'
+    | 'models_unverified'
+    | 'incompatible'
+    | 'error';
   available: boolean;
   reason?: string;
   version?: string;
@@ -94,7 +106,12 @@ export async function ensureSessionToken(): Promise<string> {
 }
 
 class HttpResponseError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 function responseErrorText(body: string, status: number) {
@@ -103,10 +120,14 @@ function responseErrorText(body: string, status: number) {
     const message: unknown = data?.message ?? data?.error;
     if (typeof message === 'string' && message.trim()) return message.trim();
     if (Array.isArray(message)) {
-      const lines = message.filter((line) => typeof line === 'string' && line.trim());
+      const lines = message.filter(
+        (line) => typeof line === 'string' && line.trim(),
+      );
       if (lines.length) return lines.join('；');
     }
-  } catch { /* Responses from older servers may be plain text. */ }
+  } catch {
+    /* Responses from older servers may be plain text. */
+  }
   return body.trim() || `HTTP ${status}`;
 }
 
@@ -142,7 +163,10 @@ async function request<T>(
   }
   if (!res.ok) {
     const text = await res.text();
-    throw new HttpResponseError(res.status, responseErrorText(text, res.status));
+    throw new HttpResponseError(
+      res.status,
+      responseErrorText(text, res.status),
+    );
   }
   const json = (await res.json()) as T;
   if (
@@ -162,40 +186,87 @@ async function request<T>(
  */
 export const api = {
   listRoomRecovery: () => request<RoomRecoveryEntry[]>('/api/room-recovery'),
-  restoreRoom: (key: string, backupId: string) => request<RoomConfig>(`/api/room-recovery/${encodeURIComponent(key)}/restore`, { method: 'POST', body: JSON.stringify({ backupId }) }),
-  retryRoom: (key: string) => request<RoomConfig>(`/api/room-recovery/${encodeURIComponent(key)}/retry`, { method: 'POST' }),
-  reviewTask: (roomId: string, taskId: string) => request<TaskRecord>(`/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/review`, { method: 'POST' }),
-  reworkTask: (roomId: string, taskId: string) => request<TaskRecord>(`/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/rework`, { method: 'POST' }),
-  getWorkflowAvailability: async (roomId: string, signal?: AbortSignal): Promise<WorkflowAvailability> => {
+  restoreRoom: (key: string, backupId: string) =>
+    request<RoomConfig>(
+      `/api/room-recovery/${encodeURIComponent(key)}/restore`,
+      { method: 'POST', body: JSON.stringify({ backupId }) },
+    ),
+  retryRoom: (key: string) =>
+    request<RoomConfig>(`/api/room-recovery/${encodeURIComponent(key)}/retry`, {
+      method: 'POST',
+    }),
+  reviewTask: (roomId: string, taskId: string) =>
+    request<TaskRecord>(
+      `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/review`,
+      { method: 'POST' },
+    ),
+  reworkTask: (roomId: string, taskId: string) =>
+    request<TaskRecord>(
+      `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/rework`,
+      { method: 'POST' },
+    ),
+  getWorkflowAvailability: async (
+    roomId: string,
+    signal?: AbortSignal,
+  ): Promise<WorkflowAvailability> => {
     try {
       const status = await request<WorkflowAvailability>(
-        `/api/rooms/${encodeURIComponent(roomId)}/workflows/availability`, { signal },
+        `/api/rooms/${encodeURIComponent(roomId)}/workflows/availability`,
+        { signal },
       );
-      if (typeof status?.available !== 'boolean') throw new Error('Invalid workflow availability');
+      if (typeof status?.available !== 'boolean')
+        throw new Error('Invalid workflow availability');
       return status;
     } catch (error) {
       if (signal?.aborted) throw error;
       if (error instanceof HttpResponseError && error.status === 404) {
-        throw new Error('当前后端找不到此工作室的工作流接口，请确认工作室仍在，并重启更新后的后端服务。', { cause: error });
+        throw new Error(
+          '当前后端找不到此工作室的工作流接口，请确认工作室仍在，并重启更新后的后端服务。',
+          { cause: error },
+        );
       }
-      throw new Error('无法检查 内置工作流 运行时，请确认后端服务在线后重试。', { cause: error });
+      throw new Error(
+        '无法检查 内置工作流 运行时，请确认后端服务在线后重试。',
+        { cause: error },
+      );
     }
   },
   listWorkflows: (roomId: string, signal?: AbortSignal) =>
-    request<WorkflowRun[]>(`/api/rooms/${encodeURIComponent(roomId)}/workflows`, { signal }),
+    request<WorkflowRun[]>(
+      `/api/rooms/${encodeURIComponent(roomId)}/workflows`,
+      { signal },
+    ),
   startWorkflow: (roomId: string, body: StartWorkflowRequest) =>
     request<WorkflowRun>(`/api/rooms/${encodeURIComponent(roomId)}/workflows`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  resumeWorkflow: (roomId: string, runId: string, body: ResumeWorkflowRequest) =>
-    request<WorkflowRun>(`/api/rooms/${encodeURIComponent(roomId)}/workflows/${encodeURIComponent(runId)}/resume`, {
-      method: 'POST',
-      body: JSON.stringify(body),
+  resumeWorkflow: (
+    roomId: string,
+    runId: string,
+    body: ResumeWorkflowRequest,
+  ) =>
+    request<WorkflowRun>(
+      `/api/rooms/${encodeURIComponent(roomId)}/workflows/${encodeURIComponent(runId)}/resume`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  getSnapshot: (signal?: AbortSignal) =>
+    request<OfficeSnapshot>('/api/snapshot', {
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+        : AbortSignal.timeout(8000),
     }),
-  getSnapshot: (signal?: AbortSignal) => request<OfficeSnapshot>('/api/snapshot', { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) }),
-  getHealth: (force = false) => request<HealthResponse>(force ? '/api/health?refresh=1' : '/api/health'),
-  listRooms: (signal?: AbortSignal) => request<RoomConfig[]>('/api/rooms', { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) }),
+  getHealth: (force = false) =>
+    request<HealthResponse>(force ? '/api/health?refresh=1' : '/api/health'),
+  listRooms: (signal?: AbortSignal) =>
+    request<RoomConfig[]>('/api/rooms', {
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+        : AbortSignal.timeout(8000),
+    }),
   initDefaultRooms: () =>
     request<RoomConfig[]>('/api/rooms/init-defaults', { method: 'POST' }),
   createStandaloneSiteStudio: (body?: {
@@ -307,7 +378,10 @@ export const api = {
         | 'skills'
         | 'mcpServers'
       >
-    > & { sprite?: string; reasoningEffort?: AgentProfile['reasoningEffort'] | '' },
+    > & {
+      sprite?: string;
+      reasoningEffort?: AgentProfile['reasoningEffort'] | '';
+    },
   ) =>
     request<AgentProfile>(`/api/rooms/${roomId}/agents/${agentId}`, {
       method: 'PATCH',
@@ -322,11 +396,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ prompt }),
     }),
-  dispatchTask: (
-    roomId: string,
-    agentId: string,
-    body: DispatchTaskRequest,
-  ) =>
+  dispatchTask: (roomId: string, agentId: string, body: DispatchTaskRequest) =>
     request<DispatchTaskResponse>(
       `/api/rooms/${roomId}/agents/${agentId}/dispatch`,
       {
@@ -347,10 +417,13 @@ export const api = {
       },
     ),
   stopAgent: (roomId: string, agentId: string, taskId?: string) =>
-    request<{ stopped: boolean }>(`/api/rooms/${roomId}/agents/${agentId}/stop`, {
-      method: 'POST',
-      body: JSON.stringify({ taskId }),
-    }),
+    request<{ stopped: boolean }>(
+      `/api/rooms/${roomId}/agents/${agentId}/stop`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ taskId }),
+      },
+    ),
   resetAgentSession: (roomId: string, agentId: string) =>
     request<{ reset: boolean }>(
       `/api/rooms/${roomId}/agents/${agentId}/reset-session`,
@@ -407,15 +480,13 @@ export const api = {
       },
     ),
   getTaskWorktreeDiff: (roomId: string, taskId: string, signal?: AbortSignal) =>
-    request<WorktreeDiffResult>(
-      `/api/rooms/${roomId}/tasks/${taskId}/diff`,
-      { signal },
-    ),
+    request<WorktreeDiffResult>(`/api/rooms/${roomId}/tasks/${taskId}/diff`, {
+      signal,
+    }),
   mergeTaskWorktree: (roomId: string, taskId: string) =>
-    request<WorktreeMergeResult>(
-      `/api/rooms/${roomId}/tasks/${taskId}/merge`,
-      { method: 'POST' },
-    ),
+    request<WorktreeMergeResult>(`/api/rooms/${roomId}/tasks/${taskId}/merge`, {
+      method: 'POST',
+    }),
   rollbackTaskWorktree: (roomId: string, taskId: string) =>
     request<{ rolledBack: boolean; restoredFiles: string[]; message: string }>(
       `/api/rooms/${roomId}/tasks/${taskId}/rollback`,
@@ -429,10 +500,13 @@ export const api = {
     request<TaskRecord[]>(
       `/api/rooms/${roomId}/tasks?limit=${limit}${opts?.agentId ? `&agentId=${encodeURIComponent(opts.agentId)}` : ''}`,
       { signal: opts?.signal },
-    ),  getTask: (roomId: string, taskId: string) =>
+    ),
+  getTask: (roomId: string, taskId: string) =>
     request<TaskRecord>(`/api/rooms/${roomId}/tasks/${taskId}`),
   getTaskDetail: (roomId: string, taskId: string, signal?: AbortSignal) =>
-    request<TaskDetailResponse>(`/api/rooms/${roomId}/tasks/${taskId}/detail`, { signal }),
+    request<TaskDetailResponse>(`/api/rooms/${roomId}/tasks/${taskId}/detail`, {
+      signal,
+    }),
   recallTaskLog: (
     roomId: string,
     taskId: string,
@@ -473,7 +547,12 @@ export const api = {
     ),
   upsertSkill: (
     roomId: string,
-    body: { id: string; description?: string; content: string; enabled?: boolean },
+    body: {
+      id: string;
+      description?: string;
+      content: string;
+      enabled?: boolean;
+    },
   ) =>
     request<SkillAssignment>(`/api/rooms/${roomId}/skills`, {
       method: 'POST',

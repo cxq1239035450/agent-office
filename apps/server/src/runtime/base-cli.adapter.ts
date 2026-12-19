@@ -48,7 +48,10 @@ export class NdjsonLineBuffer {
     let newlineIdx = chunk.indexOf('\n', start);
     while (newlineIdx !== -1) {
       const piece = chunk.slice(start, newlineIdx);
-      if (!this.discarding && this.pending.length + piece.length <= this.maxLineChars) {
+      if (
+        !this.discarding &&
+        this.pending.length + piece.length <= this.maxLineChars
+      ) {
         lines.push(this.pending + piece);
       }
       this.pending = '';
@@ -177,7 +180,9 @@ export interface StreamingRunOptions {
    * Called once at exit, before success is decided. A `failure` turns a zero exit into a failed
    * run (e.g. a `turn.failed` frame); `output` replaces the raw stdout capture on success.
    */
-  finalize?: (code: number | null) => { failure?: string; output?: string } | void;
+  finalize?: (
+    code: number | null,
+  ) => { failure?: string; output?: string } | void;
 }
 
 export interface CliCaptureResult {
@@ -216,9 +221,15 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
     return this.activeByTask.size;
   }
 
-  async stopTask(roomId: string, agentId: string, taskId?: string): Promise<void> {
+  async stopTask(
+    roomId: string,
+    agentId: string,
+    taskId?: string,
+  ): Promise<void> {
     const agentKey = `${roomId}:${agentId}`;
-    const ids = taskId ? [taskId] : Array.from(this.tasksByAgent.get(agentKey) ?? []);
+    const ids = taskId
+      ? [taskId]
+      : Array.from(this.tasksByAgent.get(agentKey) ?? []);
     const kills: Promise<void>[] = [];
     for (const id of ids) {
       const child = this.activeByTask.get(id);
@@ -271,7 +282,11 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
   protected spawnCli(
     bin: ResolvedCliBinary,
     args: readonly string[],
-    options: { cwd?: string; env?: NodeJS.ProcessEnv; stdinPayload?: string } = {},
+    options: {
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      stdinPayload?: string;
+    } = {},
   ): ChildProcess {
     const plan = prepareCliSpawn(bin, args);
     const child = spawn(plan.command, plan.args, {
@@ -354,7 +369,9 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
     });
   }
 
-  protected runStreamingTask(options: StreamingRunOptions): Promise<RunTaskResult> {
+  protected runStreamingTask(
+    options: StreamingRunOptions,
+  ): Promise<RunTaskResult> {
     const { request, emitter } = options;
     const agentKey = `${request.room.id}:${request.agent.id}`;
     const taskKey = request.taskId ?? randomUUID();
@@ -432,7 +449,9 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
         try {
           verdict = options.finalize?.(code);
         } catch (err) {
-          verdict = { failure: err instanceof Error ? err.message : String(err) };
+          verdict = {
+            failure: err instanceof Error ? err.message : String(err),
+          };
         }
         const failure = runFailure ?? verdict?.failure;
         if (code === 0 && !failure) {
@@ -443,19 +462,28 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
             sessionId: options.getSessionId(),
           });
         } else {
-          emitter.emit('error', `执行异常 (exit ${code})`, failure || stderrBuf.trim());
+          emitter.emit(
+            'error',
+            `执行异常 (exit ${code})`,
+            failure || stderrBuf.trim(),
+          );
           finish({
             success: false,
             output: stdoutBuf.trim(),
             sessionId: options.getSessionId(),
-            error: failure || stderrBuf.trim() || `Process exited with code ${code}`,
+            error:
+              failure || stderrBuf.trim() || `Process exited with code ${code}`,
           });
         }
       });
     });
   }
 
-  private trackProcess(agentKey: string, taskKey: string, child: ChildProcess): void {
+  private trackProcess(
+    agentKey: string,
+    taskKey: string,
+    child: ChildProcess,
+  ): void {
     this.activeByTask.set(taskKey, child);
     let set = this.tasksByAgent.get(agentKey);
     if (!set) {
@@ -465,7 +493,11 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
     set.add(taskKey);
   }
 
-  private untrackProcess(agentKey: string, taskKey: string, child?: ChildProcess): void {
+  private untrackProcess(
+    agentKey: string,
+    taskKey: string,
+    child?: ChildProcess,
+  ): void {
     if (child && this.activeByTask.get(taskKey) !== child) return;
     this.activeByTask.delete(taskKey);
     const set = this.tasksByAgent.get(agentKey);

@@ -61,7 +61,12 @@ export function ModelSelector({
   const [customDraft, setCustomDraft] = useState(trimmed);
 
   // Sync the draft during render when the value, options, provider or mode change.
-  const [synced, setSynced] = useState({ trimmed, options, provider, customMode });
+  const [synced, setSynced] = useState({
+    trimmed,
+    options,
+    provider,
+    customMode,
+  });
   if (
     synced.trimmed !== trimmed ||
     synced.options !== options ||
@@ -132,8 +137,8 @@ export function ModelSelector({
               provider === "factory"
                 ? "输入 Factory 模型 ID，可使用已配置的 custom: 模型"
                 : provider === "codex"
-                ? "输入模型 ID，如 gpt-6.1 / gpt-6"
-                : "输入模型 ID，如 gemini-4-carbon-high"
+                  ? "输入模型 ID，如 gpt-6.1 / gpt-6"
+                  : "输入模型 ID，如 gemini-4-carbon-high"
             }
             aria-label="自定义模型 ID"
             disabled={disabled}
