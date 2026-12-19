@@ -43,6 +43,13 @@ const {
 } = require('../apps/server/dist/common/local-auth.js');
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (predicate, message, timeoutMs = 10_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, message);
+    await delay(10);
+  }
+};
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'agent-office-regression-'));
@@ -338,14 +345,23 @@ test('fresh and restarted ephemeral-port server refreshes persisted MCP URLs and
     const exited = once(child, 'exit');
     let stderr = '';
     child.stderr.on('data', (b) => (stderr += b));
-    const timer = setTimeout(() => child.kill(), 15000);
+    // A cold Nest boot can take well over 15s while the whole suite runs in parallel. The timer
+    // only bounds startup; killing the child after readiness would surface as a bogus "fetch failed".
+    let startupTimer;
+    const startupTimeout = new Promise((_, reject) => {
+      startupTimer = setTimeout(
+        () => reject(Error('server not ready within 60s: ' + stderr)),
+        60_000,
+      );
+    });
     try {
       const ready = await Promise.race([
         once(child, 'message').then(([m]) => m),
         exited.then(() => {
           throw Error('server exited: ' + stderr);
         }),
-      ]);
+        startupTimeout,
+      ]).finally(() => clearTimeout(startupTimer));
       const config = JSON.parse(
         readFileSync(
           join(root, 'workspaces', 'core-hub', '.agents', 'mcp_config.json'),
@@ -379,8 +395,9 @@ test('fresh and restarted ephemeral-port server refreshes persisted MCP URLs and
     } finally {
       if (child.connected) child.send({ type: 'agent-office:shutdown' });
       else child.kill();
+      const forceKill = setTimeout(() => child.kill(), 15_000);
       await exited;
-      clearTimeout(timer);
+      clearTimeout(forceKill);
     }
   }
 });
@@ -588,7 +605,10 @@ test('fork-join barrier wakeup reads updated Lead model from disk room.json', as
     isolateWorktree: false,
     async: true,
   });
-  await delay(15);
+  await waitFor(
+    () => f.store.getTask(parentRes.task.id)?.status === 'completed',
+    'Lead parent task should complete before the child is dispatched',
+  );
   const childPromise = f.runtime.dispatchTask(roomWithLead, f.agent, {
     prompt: 'subtask',
     routeMode: 'delegated',
@@ -597,7 +617,10 @@ test('fork-join barrier wakeup reads updated Lead model from disk room.json', as
     autoWakeLead: true,
     async: false,
   });
-  await delay(30);
+  await waitFor(
+    () => modelsSeen.some((m) => m.agentId === 'worker'),
+    'Worker should start before room.json changes',
+  );
   writeFileSync(
     join(f.root, '.agent-office', 'room.json'),
     JSON.stringify({
@@ -607,7 +630,11 @@ test('fork-join barrier wakeup reads updated Lead model from disk room.json', as
   );
   releaseWorker();
   await childPromise;
-  await delay(60);
+  await waitFor(
+    () => modelsSeen.filter((m) => m.agentId === 'lead').length >= 2,
+    'Lead should be woken after the worker finishes',
+  );
+  await delay(20);
   const leadRuns = modelsSeen.filter((m) => m.agentId === 'lead');
   assert.equal(leadRuns.length, 2);
   assert.equal(leadRuns[0].model, 'gpt-old');

@@ -384,6 +384,29 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
 
     const leadInvocations = [];
     let barrierCheckDuringWait = null;
+    // Workers held by gates finish in an order the test controls, so the N/M progress and
+    // "no wakeup at 2/3" checks never depend on how timers interleave on a loaded machine.
+    const workerGates = new Map(
+      ['W2_FAIL_60', 'W1_SLOW_120', 'W1_B_130'].map((prompt) => {
+        let release;
+        const promise = new Promise((resolve) => {
+          release = resolve;
+        });
+        return [prompt, { promise, release }];
+      }),
+    );
+    let modeBWorkerTaskIds = [];
+    const isSettled = (taskId) =>
+      ['completed', 'failed', 'stalled', 'cancelled'].includes(
+        stateStore.getTask(taskId)?.status,
+      );
+    const waitFor = async (predicate, message, timeoutMs = 10_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate()) {
+        assert.ok(Date.now() < deadline, message);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
 
     runtime.setAdapter('codex', {
       provider: 'codex',
@@ -435,6 +458,16 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
             const stalled = await watchdog.scanOnce(futureMs);
             barrierCheckDuringWait = !stalled.includes(req.taskId);
 
+            const leadBubbleSeen = (progress) => () =>
+              broadcastedEvents.some(
+                (e) =>
+                  e.agentId === lead.id && e.bubbleText?.includes(progress),
+              );
+            await waitFor(leadBubbleSeen('(1/3)'), 'Lead should report 1/3');
+            workerGates.get('W2_FAIL_60').release();
+            await waitFor(leadBubbleSeen('(2/3)'), 'Lead should report 2/3');
+            workerGates.get('W1_SLOW_120').release();
+
             const barrierRes = await waitPromise;
             const msg = JSON.stringify({
               type: 'message',
@@ -454,7 +487,7 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
 
           // Mode B test: Lead dispatches 3 workers and exits IMMEDIATELY without calling waitForTasks
           if (req.prompt === 'MODE_B_EARLY_EXIT') {
-            await Promise.all([
+            const dispatched = await Promise.all([
               runtime.dispatchTask(room, w1, {
                 prompt: 'W1_B_130',
                 routeMode: 'delegated',
@@ -477,6 +510,7 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
                 async: true,
               }),
             ]);
+            modeBWorkerTaskIds = dispatched.map((d) => d.task.id);
             const msg = JSON.stringify({
               type: 'message',
               text: '已派单，提前退出等待唤醒',
@@ -507,6 +541,7 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
         await new Promise((r) => setTimeout(r, step));
         onOutput?.('working...\n', 'stdout');
         await new Promise((r) => setTimeout(r, delayMs - step));
+        await workerGates.get(req.prompt)?.promise;
 
         if (req.prompt.includes('FAIL')) {
           return {
@@ -582,19 +617,28 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
       'Lead just exited early; workers still running',
     );
 
-    // At +85ms: W3 (30ms) and W2 (70ms) finished (2/3), W1 (130ms) still running -> Lead MUST NOT be woken yet!
-    await new Promise((r) => setTimeout(r, 85));
+    // W2 and W3 settle (2/3) while W1 is held at the gate -> Lead MUST NOT be woken yet!
+    assert.equal(modeBWorkerTaskIds.length, 3);
+    const [w1TaskId, w2TaskId, w3TaskId] = modeBWorkerTaskIds;
+    await waitFor(
+      () => isSettled(w2TaskId) && isSettled(w3TaskId),
+      'W2 and W3 should settle while W1 is held',
+    );
+    // Give a premature 2/3 wakeup time to surface before asserting it did not happen.
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(isSettled(w1TaskId), false);
     assert.equal(
       leadInvocations.length,
       2,
       'Lead must NOT wake at 2/3 before slowest worker finishes',
     );
 
-    // Wait until W1 (130ms) finishes and triggers the 3/3 consolidated wakeup
-    const deadline = Date.now() + 3000;
-    while (leadInvocations.length < 3 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    // Release W1 so it triggers the 3/3 consolidated wakeup
+    workerGates.get('W1_B_130').release();
+    await waitFor(
+      () => leadInvocations.length >= 3,
+      'Lead must wake after 3/3 workers finish',
+    );
     assert.equal(
       leadInvocations.length,
       3,
@@ -612,7 +656,12 @@ test('Fork-Join Barrier: in-session waitForTasks (Watchdog paused, N/M progress,
     assert.match(wakeCall.prompt, /测试工程师结论: OK/);
 
     // Wait for async wakeup task to settle cleanly before closing DB
-    await new Promise((r) => setTimeout(r, 80));
+    await waitFor(
+      () => isSettled(wakeCall.taskId),
+      'Lead wakeup task should settle',
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(leadInvocations.length, 3, 'Lead must wake exactly once');
     runtime.onModuleDestroy();
     stateStore.onModuleDestroy();
   } finally {
