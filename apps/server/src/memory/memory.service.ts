@@ -419,7 +419,8 @@ export class MemoryService {
       kind?: LessonEntry['kind'];
     },
   ): Promise<{ savedTo: string; entry: LessonEntry }> {
-    const clean = params.content.trim().replace(/\s+/g, ' ');
+    // Agents often prefix their own date; the stored bullet already carries one.
+    const clean = params.content.trim().replace(/\s+/g, ' ').replace(/^(?:\[\d{4}-\d{2}-\d{2}\]\s*)+/, '');
     if (!clean) {
       throw new Error('Memory content cannot be empty');
     }
