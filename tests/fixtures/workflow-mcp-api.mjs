@@ -4,8 +4,31 @@ globalThis.fetch = async (url, init) => {
   if (request.headers.get('X-Agent-Office-Token') !== 'workflow-test-token') {
     return Response.json({ message: 'Invalid session' }, { status: 401 });
   }
-  const { origin, pathname } = new URL(request.url);
+  const { origin, pathname, searchParams } = new URL(request.url);
   const room = '/api/rooms/room%2Fblue';
+  if (origin === 'http://office.invalid' && request.method === 'GET') {
+    if (pathname === room) return Response.json({ agents: [{ id: 'translator', name: '翻译员' }] });
+    const inspection = {
+      id: 'inspection', agentId: 'qa', agentName: '测试员', status: 'completed',
+      parentTaskId: 'translation', reviewOf: 'translation', prompt: 'internal-review-template',
+      summary: '<office-review>{"verdict":"changes_requested"}</office-review>',
+    };
+    if (pathname === room + '/tasks/inspection') return Response.json(inspection);
+    if (pathname === room + '/tasks' && searchParams.get('limit') === '15') {
+      return Response.json([
+        { id: 'fix', agentId: 'translator', status: 'running', parentTaskId: 'translation',
+          reworkOf: 'translation', prompt: 'internal-repair-template' },
+        inspection,
+        { id: 'translation', agentId: 'translator', agentName: '翻译员', status: 'completed',
+          prompt: 'Update\nfr.json ' + 'x'.repeat(10000), summary: 'French ' + 'x'.repeat(600),
+          logPath: 'private-path', worktreePath: 'private-path', sessionId: 'private-session',
+          review: { status: 'reworking', round: 1, reviewerId: 'qa', reviewTaskId: 'inspection',
+            reworkTaskId: 'fix', evidence: ['private-evidence'], issues: ['private-issue'] } },
+        { id: 'callback', agentId: 'lead', status: 'running', routeMode: 'router',
+          parentTaskId: 'lead-task', prompt: 'internal-callback-template' },
+      ]);
+    }
+  }
   if (origin === 'http://office.invalid' && pathname === room + '/agents/translator/dispatch' && request.method === 'POST') {
     const body = await request.json();
     if (body.isolateWorktree && body.async === true) {

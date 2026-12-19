@@ -102,9 +102,29 @@ function resolveWritableAgent(
   return target;
 }
 
+function brief(text?: string) {
+  const line = text?.trim().replace(/\s+/g, ' ');
+  return line && line.length > 160 ? line.slice(0, 159) + '…' : line;
+}
+
+/** Keep the roster small. Internal prompts and raw review reports belong to the single-task lookup. */
+function taskPreview(task: TaskRecord) {
+  const { id, agentId, agentName, status, createdAt, parentTaskId, reviewOf, reworkOf, review } = task;
+  const prompt = reviewOf ? '独立复查' : reworkOf ? '按复查意见返工'
+    : task.routeMode === 'router' && parentTaskId ? '汇总团队回执' : brief(task.prompt);
+  return {
+    id, agentId, agentName, status, createdAt, parentTaskId, reviewOf, reworkOf, prompt,
+    summary: reviewOf ? undefined : brief(task.summary),
+    review: review && {
+      status: review.status, round: review.round, reviewerId: review.reviewerId, decisionBy: review.decisionBy,
+      reviewTaskId: review.reviewTaskId, reworkTaskId: review.reworkTaskId,
+    },
+  };
+}
+
 server.tool(
   'list_room_agents',
-  'List all agents in the current workspace room along with their responsibilities, CLI providers, and active task states.',
+  'List room agents, responsibilities, CLI providers and a preview of the latest 15 tasks. Use check_task_status with a task ID for the full record.',
   {},
   READ_ONLY_LOCAL_TOOL,
   async () => {
@@ -115,15 +135,15 @@ server.tool(
     if (!room.ok) return toToolResult(room);
     return textResult({
       agents: room.data?.agents ?? [],
-      recentTasks: tasks.ok ? tasks.data : [],
+      recentTasks: tasks.ok ? (tasks.data ?? []).map(taskPreview) : [],
       ...(tasks.ok ? {} : { recentTasksError: tasks.message }),
     });
   },
 );
 
-server.tool(
+if (AGENT_ROLE === 'lead') server.tool(
   'delegate_task',
-  'Assign a scoped task to an isolated worker. Dispatch independent tasks in parallel, then call wait_for_tasks with the returned ids, even for a single assignment. Worktree changes trigger independent review by a different model and at most one automatic rework and re-review. Do not duplicate QA, edit the main folder or merge changes yourself.',
+  'Assign a scoped task to an isolated worker. Dispatch independent tasks in parallel, then call wait_for_tasks with the returned IDs, even for one assignment. A different model reviews changes. Clear first-round defects go directly to the original worker for one repair and another review. The lead handles blockers and repeated failures. Do not duplicate QA or repair tasks, edit the main folder or merge changes yourself.',
   {
     agentId: id().describe('Target worker agent ID'),
     instruction: z
@@ -239,7 +259,7 @@ if (AGENT_ROLE === 'lead') {
   );
 }
 
-server.tool(
+if (AGENT_ROLE === 'lead') server.tool(
   'wait_for_tasks',
   'Wait without polling for all delegated tasks, including automatic review and rework. On timeout wait again only for pending ids. Inspect each task’s effectiveTaskId, status, summary and review (issues, checks, evidence). allCompleted means settled, not accepted: for changes require status=completed and review.status=passed for the effective version. Never interpret this as merged.',
   {
@@ -280,13 +300,12 @@ server.tool(
 
 server.tool(
   'check_task_status',
-  'Inspect a task record, including status, summary and review when available, or list recent tasks. For a superseded version follow review.reworkTaskId. CLI completion alone does not establish that changes passed review. Use wait_for_tasks instead of polling.',
+  'Inspect a full task record, including status, summary and review when available, or list recent tasks. For a superseded version follow review.reworkTaskId. CLI completion alone does not establish that changes passed review.' +
+    (AGENT_ROLE === 'lead' ? ' Use wait_for_tasks instead of polling.' : ''),
   {
     taskId: id()
       .optional()
-      .describe(
-        'Task ID returned by delegate_task (omit to list recent tasks)',
-      ),
+      .describe('Task ID, for example from list_room_agents (omit to list recent tasks)'),
   },
   READ_ONLY_LOCAL_TOOL,
   async ({ taskId }) =>

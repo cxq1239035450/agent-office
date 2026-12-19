@@ -350,7 +350,10 @@ test('MCP tools over stdio return isError results instead of crashing', async ()
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.ok(tools.some((t) => t.name === 'wait_for_tasks'));
+    // Lead-only coordination tools are not advertised to workers.
+    assert.ok(!tools.some((t) => t.name === 'wait_for_tasks'));
+    assert.ok(!tools.some((t) => t.name === 'delegate_task'));
+    assert.ok(tools.some((t) => t.name === 'check_task_status'));
 
     const listed = await client.callTool({
       name: 'check_task_status',
@@ -375,18 +378,6 @@ test('MCP tools over stdio return isError results instead of crashing', async ()
       r.url?.endsWith('/memory/record'),
     );
     assert.equal(recordReq?.url, '/api/rooms/r1/agents/dev/memory/record');
-
-    const barrier = await client.callTool({
-      name: 'wait_for_tasks',
-      arguments: {},
-    });
-    assert.equal(barrier.isError, true);
-
-    const invalid = await client.callTool({
-      name: 'delegate_task',
-      arguments: { agentId: '', instruction: 'x' },
-    });
-    assert.equal(invalid.isError, true);
   } finally {
     await client.close().catch(() => {});
     await backend.close();

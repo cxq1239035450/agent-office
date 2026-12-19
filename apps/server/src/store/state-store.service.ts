@@ -92,12 +92,16 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
   notifyStateChange(): void { this.changed(); }
   private changed(): void { this.revision++; this.stateEvents.emit('change'); }
   snapshotTasks(): TaskRecord[] {
-    return (this.stmt(`WITH ranked AS (SELECT *,
-      ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS room_rank,
-      ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC) AS agent_rank FROM tasks)
-      SELECT * FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR status IN ('queued','running','waiting_approval')
-      OR json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')
-      ORDER BY created_at DESC`).all() as Record<string, unknown>[])
+    // Keep long prompts, responses and reports out of both window sorts.
+    return (this.stmt(`WITH ranked AS (SELECT rowid AS task_row,
+      ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC, rowid DESC) AS room_rank,
+      ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC, rowid DESC) AS agent_rank,
+      status IN ('queued','running','waiting_approval') OR
+        json_extract(review_json, '$.status') IN ('pending','reviewing','reworking') AS active
+      FROM tasks)
+      SELECT * FROM tasks WHERE rowid IN (
+        SELECT task_row FROM ranked WHERE room_rank <= 50 OR agent_rank = 1 OR active
+      ) ORDER BY created_at DESC, rowid DESC`).all() as Record<string, unknown>[])
       .map(row => this.mapTaskRow(row));
   }
   private readonly approvalEvents = new EventEmitter();
@@ -203,7 +207,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     `);
 
     const columns = new Set(this.db.prepare('PRAGMA table_info(tasks)').all().map(row => row.name));
-    for (const column of ['merged_at', 'model', 'review_of', 'rework_of', 'review_json']) {
+    for (const column of ['merged_at', 'model', 'reasoning_effort', 'review_of', 'rework_of', 'review_json']) {
       if (!columns.has(column)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
     }
   }
@@ -223,7 +227,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const res = stmt.run(now);
     // Never replay a write after a crash. Keep the checkout and let the user recheck it.
     this.stmt(`UPDATE tasks SET review_json = json_set(review_json,
-      '$.status', 'blocked', '$.updatedAt', ?, '$.issues', json_array('服务重启中断了复查或返工，请核对当前改动后重新复查。'))
+      '$.status', 'blocked', '$.decisionBy', 'user', '$.updatedAt', ?,
+      '$.issues', json_array('服务重启中断了复查或返工，请核对当前改动后重新复查。'))
       WHERE json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')`).run(now);
     this.stmt(
         `UPDATE approvals
@@ -283,8 +288,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           id, room_id, agent_id, agent_name, provider, route_mode,
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
-          heartbeat_at, created_at, completed_at, model, review_of, rework_of, review_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         task.id,
@@ -307,6 +312,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         task.createdAt,
         task.completedAt ?? null,
         task.model ?? null,
+        task.reasoningEffort ?? null,
         task.reviewOf ?? null,
         task.reworkOf ?? null,
         task.review ? JSON.stringify(task.review) : null,
@@ -1106,6 +1112,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       agentName: String(row.agent_name),
       provider: row.provider as TaskRecord['provider'],
       model: row.model ? String(row.model) : undefined,
+      reasoningEffort: row.reasoning_effort ? String(row.reasoning_effort) as TaskRecord['reasoningEffort'] : undefined,
       reviewOf: row.review_of ? String(row.review_of) : undefined,
       reworkOf: row.rework_of ? String(row.rework_of) : undefined,
       review: row.review_json ? JSON.parse(String(row.review_json)) : undefined,

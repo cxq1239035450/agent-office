@@ -97,14 +97,38 @@ test('MCP returns an API rejection to the lead when session authentication fails
   assert.equal(JSON.parse(result.content[0].text).message, 'Invalid session');
 });
 
-test('worker MCP does not expose supervisor workflow tools', async (t) => {
+test('room roster keeps task links and short previews while individual lookups retain full reports', async t => {
+  const client = await connect(t, 'worker');
+  const roster = await client.callTool({ name: 'list_room_agents', arguments: {} });
+  assert.ok(!roster.isError, roster.content[0].text);
+  const text = roster.content[0].text;
+  assert.doesNotMatch(text, /internal-|private-|office-review/);
+  const { agents, recentTasks: [fix, check, original, callback] } = JSON.parse(text);
+  assert.equal(agents[0].id, 'translator');
+  assert.equal(original.agentName, '翻译员');
+  assert.equal(original.status, 'completed');
+  assert.match(original.prompt, /^Update fr\.json .*…$/);
+  assert.ok(original.prompt.length <= 160 && original.summary.length <= 160);
+  assert.match(original.summary, /^French /);
+  assert.deepEqual(original.review, {
+    status: 'reworking', round: 1, reviewerId: check.agentId, reviewTaskId: check.id, reworkTaskId: fix.id,
+  });
+  assert.equal(fix.parentTaskId, original.id);
+  assert.equal(fix.reworkOf, original.id);
+  assert.equal(check.reviewOf, original.id);
+  assert.equal(callback.parentTaskId, 'lead-task');
+  const detail = await client.callTool({ name: 'check_task_status', arguments: { taskId: check.id } });
+  assert.ok(!detail.isError);
+  assert.match(JSON.parse(detail.content[0].text).summary, /<office-review>/);
+});
+
+test('worker MCP does not expose supervisor dispatch, wait or workflow tools', async (t) => {
   const client = await connect(t, 'worker');
   const { tools } = await client.listTools();
-  assert.ok(!tools.some((tool) => tool.name === 'start_workflow'));
-  assert.ok(!tools.some((tool) => tool.name === 'check_workflow_status'));
-  const attempt = await client.callTool({
-    name: 'start_workflow', arguments: { prompt: 'Reassign work', workerId: 'another' },
-  });
-  assert.equal(attempt.isError, true);
-  assert.match(attempt.content[0].text, /start_workflow not found/);
+  for (const name of ['delegate_task', 'wait_for_tasks', 'start_workflow', 'check_workflow_status']) {
+    assert.ok(!tools.some((tool) => tool.name === name));
+    const attempt = await client.callTool({ name, arguments: {} });
+    assert.equal(attempt.isError, true);
+    assert.ok(attempt.content[0].text.includes(name + ' not found'));
+  }
 });
