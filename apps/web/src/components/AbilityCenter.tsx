@@ -118,8 +118,8 @@ export function AbilityCenter({
             className="muted"
             style={{ marginTop: 14, fontSize: 12, lineHeight: 1.5 }}
           >
-            提示：在此登记的工作区公共 Skill 与
-            MCP，双击画布上的任意成员即可勾选挂载。
+            在办公区右键点击成员，选择「配置与记忆」，即可勾选挂载这里登记的公共
+            Skill 与 MCP。
           </p>
         </nav>
 

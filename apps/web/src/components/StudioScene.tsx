@@ -42,12 +42,6 @@ interface Props {
   onEmptySeat?: (seatNumber: number) => void;
 }
 
-/** Which member's usage hint is showing, and whether it was reached by keyboard focus. */
-interface SeatHint {
-  agentId: string;
-  keyboard: boolean;
-}
-
 function previewState(
   agent: AgentProfile,
   lead: boolean,
@@ -456,9 +450,6 @@ function WhipEffect({
         className="iso-whip-burst"
         points="10,0.2 12.4,5 17.8,4.4 14.2,8.6 16.6,14 11.2,11.6 7,15.8 6.4,10.4 1.6,9.2 6.4,6.2 4.6,1.4 9.4,4.4"
       />
-      <text className="iso-whip-text" x={-2} y={-18} textAnchor="middle">
-        啪！
-      </text>
     </g>
   );
 }
@@ -482,8 +473,6 @@ interface SeatStationProps {
     point: MenuPoint | null,
     trigger: SVGGElement,
   ) => void;
-  onHoverAgent: (update: (prev: SeatHint | null) => SeatHint | null) => void;
-  onConfigureAgent?: (id: string) => void;
   onEmptySeat?: (seatNumber: number) => void;
   onHoverEmptySeat: (update: (prev: number | null) => number | null) => void;
 }
@@ -498,8 +487,6 @@ const SeatStation = memo(function SeatStation({
   menuOpen,
   onWhip,
   onOpenMenu,
-  onHoverAgent,
-  onConfigureAgent,
   onEmptySeat,
   onHoverEmptySeat,
 }: SeatStationProps) {
@@ -538,35 +525,24 @@ const SeatStation = memo(function SeatStation({
       aria-expanded={agent ? menuOpen : undefined}
       aria-label={
         agent
-          ? `#${slot.seatNumber} ${agent.name}（${agent.title}，单击抽一鞭${onConfigureAgent ? "，双击打开成员配置与记忆" : ""}，右键或 Shift+F10 打开更多操作）`
+          ? `#${slot.seatNumber} ${agent.name}（${agent.title}，单击抽一鞭，右键或 Shift+F10 打开更多操作）`
           : onEmptySeat
             ? `工位 #${slot.seatNumber} 空闲，点击添加新专员`
             : undefined
       }
       onMouseEnter={() => {
-        if (agent) onHoverAgent(() => ({ agentId: agent.id, keyboard: false }));
-        else if (onEmptySeat) onHoverEmptySeat(() => slot.seatNumber);
+        if (!agent && onEmptySeat) onHoverEmptySeat(() => slot.seatNumber);
       }}
       onMouseLeave={() => {
-        if (agent) {
-          onHoverAgent((prev) =>
-            prev?.agentId === agent.id && !prev.keyboard ? null : prev,
-          );
-        } else {
+        if (!agent) {
           onHoverEmptySeat((prev) => (prev === slot.seatNumber ? null : prev));
         }
       }}
-      onFocus={(e) => {
-        if (agent) {
-          if (e.currentTarget.matches(":focus-visible")) {
-            onHoverAgent(() => ({ agentId: agent.id, keyboard: true }));
-          }
-        } else if (onEmptySeat) onHoverEmptySeat(() => slot.seatNumber);
+      onFocus={() => {
+        if (!agent && onEmptySeat) onHoverEmptySeat(() => slot.seatNumber);
       }}
       onBlur={() => {
-        if (agent) {
-          onHoverAgent((prev) => (prev?.agentId === agent.id ? null : prev));
-        } else onHoverEmptySeat(() => null);
+        if (!agent) onHoverEmptySeat(() => null);
       }}
       onPointerDown={(e) => {
         suppressClick.current = false;
@@ -611,18 +587,13 @@ const SeatStation = memo(function SeatStation({
           e.currentTarget,
         );
       }}
-      onClick={(e) => {
+      onClick={() => {
         if (suppressClick.current) {
           suppressClick.current = false;
           return;
         }
-        // The second click of a double click opens the workbench instead of whipping again.
-        if (agent) {
-          if (e.detail < 2) onWhip(agent.id);
-        } else onEmptySeat?.(slot.seatNumber);
-      }}
-      onDoubleClick={() => {
-        if (agent && !preview) onConfigureAgent?.(agent.id);
+        if (agent) onWhip(agent.id);
+        else onEmptySeat?.(slot.seatNumber);
       }}
       onKeyDown={(e) => {
         if (
@@ -667,11 +638,10 @@ function stagePoint(rect: DOMRect, [x, y]: [number, number]): MenuPoint {
   };
 }
 
-function hintPosition(slot: SeatSlot): CSSProperties {
-  const [hx, hy] = isoPt(ORIGIN, slot.u + 16, slot.v + 30, 0);
+function overlayPosition([x, y]: [number, number]): CSSProperties {
   return {
-    left: `${((hx - VIEW_X) / SVG_W) * 100}%`,
-    top: `${((hy - VIEW_Y) / SVG_H) * 100}%`,
+    left: `${((x - VIEW_X) / SVG_W) * 100}%`,
+    top: `${((y - VIEW_Y) / SVG_H) * 100}%`,
   };
 }
 
@@ -785,16 +755,14 @@ function SeatMenu({
   );
 }
 function pillPosition(slot: SeatSlot): CSSProperties {
-  const [sx, sy] = isoPt(
-    ORIGIN,
-    slot.u - (slot.agent ? 8 : 0),
-    slot.v,
-    slot.agent ? (slot.isLead ? 69 : 62) : 34,
+  return overlayPosition(
+    isoPt(
+      ORIGIN,
+      slot.u - (slot.agent ? 8 : 0),
+      slot.v,
+      slot.agent ? (slot.isLead ? 69 : 62) : 34,
+    ),
   );
-  return {
-    left: `${((sx - VIEW_X) / SVG_W) * 100}%`,
-    top: `${((sy - VIEW_Y) / SVG_H) * 100}%`,
-  };
 }
 
 const EmptySeatPill = memo(function EmptySeatPill({
@@ -836,7 +804,6 @@ const SeatPill = memo(function SeatPill({
   preview,
   activeTask,
   onAgent,
-  onConfigureAgent,
 }: {
   roomId: string;
   slot: SeatSlot;
@@ -846,7 +813,6 @@ const SeatPill = memo(function SeatPill({
   preview: boolean;
   activeTask?: TaskRecord;
   onAgent: (id: string) => void;
-  onConfigureAgent?: (id: string) => void;
 }) {
   const runtime = useAgentRuntime(roomId, agent.id);
   const defaultModel = useOfficeStore(
@@ -876,7 +842,7 @@ const SeatPill = memo(function SeatPill({
 
   const goal = eff.activeTask && taskGoal(eff.activeTask, tasks);
   const subLineText = isWorking && !preview ? text : shortModel;
-  const hintTitle = `#${slot.seatNumber} ${agent.name} · ${agent.title}\n引擎: ${ENGINE_LABELS[agent.provider]} · ${engineTargetLabel(agent.provider)}: ${shortModel}\n状态: ${text}${preview ? "" : "\n（单击切换对话 · 双击打开配置与长期记忆）"}`;
+  const hintTitle = `#${slot.seatNumber} ${agent.name} · ${agent.title}\n引擎: ${ENGINE_LABELS[agent.provider]} · ${engineTargetLabel(agent.provider)}: ${shortModel}\n状态: ${text}${preview ? "" : "\n（单击切换对话）"}`;
 
   return (
     <button
@@ -887,9 +853,6 @@ const SeatPill = memo(function SeatPill({
       aria-label={`#${slot.seatNumber} ${agent.name}，模型 ${shortModel}，${text}`}
       title={goal ? `${agent.name} · ${goal}\n${text}` : hintTitle}
       onClick={() => onAgent(agent.id)}
-      onDoubleClick={() => {
-        if (!preview) onConfigureAgent?.(agent.id);
-      }}
     >
       <span className="iso-pill-row-main">
         <span className="iso-pill-num">#{slot.seatNumber}</span>
@@ -940,7 +903,6 @@ export const StudioScene = memo(function StudioScene({
   onEmptySeat,
 }: Props) {
   const [hoveredEmptySeat, setHoveredEmptySeat] = useState<number | null>(null);
-  const [hint, setHint] = useState<SeatHint | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
   // Each strike gets a new number so rapid clicks restart the animation instead of being swallowed.
@@ -991,7 +953,6 @@ export const StudioScene = memo(function StudioScene({
         ? { x: point.x - rect.left, y: point.y - rect.top }
         : stagePoint(rect, isoPt(ORIGIN, slot.u, slot.v, 30));
       menuTrigger.current = trigger;
-      setHint(null);
       setMenu({
         roomId: room.id,
         agentId,
@@ -1058,14 +1019,6 @@ export const StudioScene = memo(function StudioScene({
     else whip(agentId);
   };
 
-  const hintSlot =
-    hint && !menuAgent
-      ? slots.find((s) => s.agent?.id === hint.agentId)
-      : undefined;
-  const hintText = hint?.keyboard
-    ? "回车抽一鞭 · Shift+F10 更多"
-    : `单击抽一鞭${onConfigureAgent ? " · 双击配置" : ""} · 右键更多`;
-
   return (
     <section
       className="iso-workspace-wrap"
@@ -1109,8 +1062,6 @@ export const StudioScene = memo(function StudioScene({
               menuOpen={!!slot.agent && menuAgent?.id === slot.agent.id}
               onWhip={whip}
               onOpenMenu={openMenu}
-              onHoverAgent={setHint}
-              onConfigureAgent={onConfigureAgent}
               onEmptySeat={onEmptySeat}
               onHoverEmptySeat={setHoveredEmptySeat}
             />
@@ -1144,21 +1095,26 @@ export const StudioScene = memo(function StudioScene({
               preview={preview}
               activeTask={taskFor(slot.agent)}
               onAgent={onAgent}
-              onConfigureAgent={onConfigureAgent}
             />
           );
         })}
 
-        {hintSlot && (
-          <div
-            key={hint?.agentId}
-            className="iso-seat-hint"
-            style={hintPosition(hintSlot)}
-            aria-hidden="true"
-          >
-            {hintText}
-          </div>
-        )}
+        {/* Keep impact text beside the head and above the HTML nameplates. */}
+        {slots.map((slot) => {
+          const strike = slot.agent && strikes[slot.agent.id];
+          if (!strike) return null;
+          const [x, y] = isoPt(ORIGIN, slot.u, slot.v, slot.isLead ? 38 : 33);
+          return (
+            <span
+              key={`impact-${slot.seatNumber}-${strike}`}
+              className="iso-whip-text"
+              style={overlayPosition([x + 30, y])}
+              aria-hidden="true"
+            >
+              啪！
+            </span>
+          );
+        })}
 
         {menu && menuAgent && (
           <SeatMenu

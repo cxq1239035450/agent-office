@@ -487,7 +487,7 @@ export function AgentConfigModal({
         <footer className="memory-modal-footer">
           <span className="muted">
             {isCreateMode
-              ? "入座后在画布单击可对话，双击可随时修改配置与记忆"
+              ? "入座后单击铭牌切换对话，右键点击人物可打开「配置与记忆」"
               : tab === "memory" || tab === "playbook"
                 ? "派单时系统会自动按上下文预算注入上述 Markdown 记忆与 SOP"
                 : "上方标签页可随时切换查看该成员的长期记忆与进化 SOP"}

@@ -62,7 +62,7 @@ Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配�
 ### 办公区与任务执行
 
 - **2.5D 等轴测大楼与工位直觉交互**
-  - **办公区视图**里鼠标会变成鞭子：单击工位人物抽一鞭（只播放动画，不切换对话），单击铭牌切换对话对象，双击人物或铭牌打开成员工作台。右键人物（触屏长按，键盘 Shift+F10）打开操作菜单：和 TA 对话、配置与记忆、查看反馈、抽一鞭。点击空桌添加专员。连线显示实际派单、送审和退回修复的方向。直通对话不显示主管派单连线。
+  - **办公区视图**里鼠标会变成鞭子。单击或连续点击工位人物只播放抽击动画，单击铭牌切换对话对象。右键人物（触屏长按，键盘 Shift+F10）打开操作菜单，可选择和 TA 对话、配置与记忆、查看反馈、抽一鞭。点击空桌添加专员。连线显示实际派单、送审和退回修复的方向。直通对话不显示主管派单连线。
   - **任务动态 → 成员进度**按角色显示目标、当前步骤、后续排队数和最近结果。单击成员行或任务标题打开详情，核对复查问题、验证依据和处理人。完整调度指令和复查原文可展开查看。
   - **员工反馈**优先展示正在执行或待审批的任务。展开「后续排队」查看执行顺序，「全文与过程」可查看历史回复和操作记录。
   - **大楼总览视图**：多层立体剖面办公楼，实时展示各楼层成员状态；在总览视图发送目标将自动**向所有楼层主管并行广播**。
@@ -71,7 +71,7 @@ Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配�
   - **CLI 可执行文件自动发现**：优先使用环境变量 `AGENT_OFFICE_CODEX_BIN` / `AGENT_OFFICE_AGY_BIN`，其次查找 PATH，再回退到 `AGENT_OFFICE_CLI_ROOT`、`%APPDATA%\npm`、`%LOCALAPPDATA%\Programs` 等目录（CLI 装在其他位置时请设置 `AGENT_OFFICE_CLI_ROOT`）；Windows 下遇到 npm 安装的 `codex.cmd` 会自动定位其内置原生 `codex.exe`，避免经由 Shell 调用。服务启动时会异步预解析 `agy`、`codex`、`git`，缓存过期后先返回旧结果并在后台刷新，避免同步 `where.exe` 阻塞请求。
   - **Codex MCP 启动注入**：每次启动 Codex 时通过 `-c mcp_servers.agent-office-orchestrator.*` 参数直接注入 MCP 的 `command`、`args`、`env`（房间、员工、角色、任务 ID）与免审工具列表，不依赖项目内 `.codex/config.toml` 是否已被 Codex 加载。
 - **按成员设置模型和思考程度**
-  - 双击成员，打开「基础与模型」，选择执行引擎、模型和思考程度后保存。创建工作区和添加专员时也能设置。切换引擎或模型会重置思考程度，未指定时沿用 CLI 或模型的默认设置。
+  - 右键点击办公区成员，选择「配置与记忆」，在「基础与模型」中选择执行引擎、模型和思考程度后保存。创建工作区和添加专员时也能设置。切换引擎或模型会重置思考程度，未指定时沿用 CLI 或模型的默认设置。
   - Codex 读取本地模型缓存并用 `-c model_reasoning_effort` 指定档位。Antigravity 根据 `agy models` 联动选择可用模型 ID，并传入 `--effort`。Factory 根据 `droid exec --help` 显示支持的档位，并传入 `--reasoning-effort`。自定义模型的可用档位由 CLI 确认。
   - 保存后对后续派单、续接和复查生效，不会改写本机全局配置。独立复查仍要求不同模型，仅调整思考程度不满足要求。
 - **Super-Agent 主从异步编排（内置 Orchestrator MCP，10 个基础工具 + 2 个工作流工具）**
@@ -97,7 +97,7 @@ Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配�
 flowchart TB
   subgraph UI["前端 · 2.5D 办公区与大楼视图 (React + Zustand)"]
     ClickAgent["单击在座人物：抽一鞭动画；单击铭牌：切换对话对象 (主管统筹 / 专员直通)"]
-    DblClickAgent["双击在座人物：四合一成员工作台 (模型 / Skills / 长期记忆 / SOP)"]
+    ConfigureAgent["右键人物选择「配置与记忆」打开成员工作台 (模型 / Skills / 长期记忆 / SOP)"]
     ClickEmpty["点击空办公桌：入座新专员"]
     LiveCanvas["成员进度、协作连线与任务详情"]
   end
@@ -121,7 +121,7 @@ flowchart TB
   end
 
   ClickAgent -->|派发指令| Scheduler
-  DblClickAgent -->|读写配置与记忆| MemFiles
+  ConfigureAgent -->|读写配置与记忆| MemFiles
   ClickEmpty -->|新增成员并同步受管配置| Context
   Scheduler --> Worktree --> Context
   Context --> LeadCLI

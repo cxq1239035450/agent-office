@@ -206,7 +206,7 @@ export function FloatingCommandDock({
               type="button"
               className="dock-subtle-btn"
               onClick={() => onOpenAgentConfig(dockAgent.id)}
-              title={`打开 ${dockAgent.name} 的配置、Skills 与长期记忆（双击画布人物同样可打开）`}
+              title={`打开 ${dockAgent.name} 的配置、Skills 与长期记忆`}
             >
               {dockAgent.name} · 配置与记忆
             </button>

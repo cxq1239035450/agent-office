@@ -35,7 +35,8 @@
   cursor: pointer;
 }
 
-.iso-ws-station.is-occupied:hover {
+.iso-ws-station.is-occupied:hover,
+.iso-ws-station.is-occupied:focus-visible {
   filter: drop-shadow(0 4px 10px rgba(70, 68, 206, 0.22));
 }
 
@@ -263,16 +264,26 @@
 }
 
 .iso-whip-text {
+  position: absolute;
+  z-index: 8;
+  translate: -50% -50%;
+  pointer-events: none;
+  white-space: nowrap;
   font-size: 15px;
   font-weight: 800;
-  fill: #dc2626;
-  stroke: #ffffff;
-  stroke-width: 3;
+  line-height: 1;
+  color: #dc2626;
+  -webkit-text-stroke: 3px white;
   paint-order: stroke;
   opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
   animation: isoWhipText 720ms ease-out forwards;
+}
+
+@media (max-width: 540px) {
+  .iso-whip-text {
+    font-size: 12px;
+    translate: -60% calc(-50% + 4px);
+  }
 }
 
 .iso-seated-sprite {
@@ -430,7 +441,7 @@
   }
 }
 
-/* Member action menu (right click / long press / Shift+F10) and the hover usage hint. */
+/* Member action menu (right click / long press / Shift+F10). */
 .iso-workspace-stage {
   -webkit-touch-callout: none;
   touch-action: manipulation;
@@ -510,21 +521,6 @@
   color: #dc2626;
 }
 
-.iso-seat-hint {
-  position: absolute;
-  z-index: 3;
-  transform: translate(-50%, 4px);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.78);
-  color: #f8fafc;
-  font-size: 10.5px;
-  line-height: 1.5;
-  white-space: nowrap;
-  pointer-events: none;
-  animation: isoSeatHintIn 160ms ease-out 350ms both;
-}
-
 @keyframes isoSeatMenuIn {
   from {
     opacity: 0;
@@ -533,15 +529,6 @@
   to {
     opacity: 1;
     transform: none;
-  }
-}
-
-@keyframes isoSeatHintIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 

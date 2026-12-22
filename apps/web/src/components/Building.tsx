@@ -23,7 +23,6 @@ interface Props {
   onRoom: (id: string) => void;
   onEnter?: (id: string) => void;
   onAgent: (room: string, agent: string) => void;
-  onConfigureAgent?: (room: string, agent: string) => void;
   onCreate: () => void;
 }
 
@@ -109,7 +108,6 @@ const BuildingDesk = memo(function BuildingDesk({
   preview,
   selected,
   onAgent,
-  onConfigureAgent,
 }: {
   roomId: string;
   floor: number;
@@ -120,7 +118,6 @@ const BuildingDesk = memo(function BuildingDesk({
   preview: boolean;
   selected: boolean;
   onAgent: (room: string, agent: string) => void;
-  onConfigureAgent?: (room: string, agent: string) => void;
 }) {
   const runtime = useAgentRuntime(roomId, agent.id);
   const status = preview
@@ -141,12 +138,9 @@ const BuildingDesk = memo(function BuildingDesk({
         e.stopPropagation();
         onAgent(roomId, agent.id);
       }}
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        if (!preview) onConfigureAgent?.(roomId, agent.id);
-      }}
+      onDoubleClick={(e) => e.stopPropagation()}
     >
-      <title>{`${floor}F · ${agent.name}${agent.model ? ` [${agent.model}]` : ""}（${STATUS_LABELS[status]} · 双击配置成员）`}</title>
+      <title>{`${floor}F · ${agent.name}${agent.model ? ` [${agent.model}]` : ""}（${STATUS_LABELS[status]}）`}</title>
       <IsoWorkDesk
         x={x}
         y={y}
@@ -169,7 +163,6 @@ export const Building = memo(function Building({
   onRoom,
   onEnter,
   onAgent,
-  onConfigureAgent,
   onCreate,
 }: Props) {
   const floorsDesc = buildingFloors(rooms);
@@ -531,7 +524,6 @@ export const Building = memo(function Building({
                       preview={preview}
                       selected={selected && selectedAgentId === agent.id}
                       onAgent={onAgent}
-                      onConfigureAgent={onConfigureAgent}
                     />
                   );
                 })}

@@ -586,7 +586,6 @@ export function App() {
               onRoom={handleBuildingRoom}
               onEnter={handleBuildingEnter}
               onAgent={chooseAgent}
-              onConfigureAgent={preview ? undefined : openProfile}
               onCreate={startCreate}
             />
           ) : selectedRoom ? (
