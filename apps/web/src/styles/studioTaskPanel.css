@@ -1,5 +1,3 @@
-/* Minimalist Linear Vertical Task Timeline */
-
 .studio-task-panel {
   display: flex;
   flex-direction: column;
@@ -7,6 +5,7 @@
 }
 
 .role-progress {
+  padding-bottom: 9px;
   color: var(--text-main);
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -20,10 +19,13 @@
 }
 
 .role-progress summary {
-  padding: 4px 0 8px;
+  padding: 3px 0;
   list-style: none;
   cursor: pointer;
-  font-size: 13.5px;
+  font-size: 13px;
+}
+.role-progress summary strong {
+  font-weight: 600;
 }
 
 .role-progress summary::-webkit-details-marker {
@@ -34,31 +36,33 @@
 }
 .role-progress summary span {
   margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.role-progress summary .has-active {
+  color: var(--accent);
 }
 .role-progress summary:focus-visible {
   outline: 2px solid var(--accent);
 }
 .role-progress ul {
   list-style: none;
-  margin: 0;
+  margin: 5px -6px 0;
   padding: 0;
-}
-.role-progress li {
-  border-top: 1px solid var(--border-subtle);
 }
 
 .role-progress li > :is(button, div) {
   width: 100%;
-  padding: 8px 0;
+  padding: 6px;
+  border-radius: 5px;
   background: none;
   border: 0;
   text-align: left;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 
 .role-progress button:hover {
-  background: var(--bg-card);
+  background: var(--bg-card-hover);
 }
 .role-progress svg {
   color: var(--text-muted);
@@ -69,15 +73,14 @@
 }
 .role-progress-head strong {
   flex: 1;
-}
-.role-progress-head > span {
-  max-width: 48%;
+  min-width: 0;
   font-weight: 600;
 }
-.role-progress-head > small {
-  flex-shrink: 0;
+.role-status {
+  max-width: 56%;
+  font-weight: 500;
 }
-.role-progress-head > span,
+.role-status,
 .role-progress summary span,
 .role-progress small,
 .role-progress-step {
@@ -93,7 +96,7 @@
   color: var(--text-secondary);
 }
 .role-progress-head strong,
-.role-progress-head > span,
+.role-status,
 .role-progress-goal,
 .role-progress-step {
   display: block;
@@ -103,6 +106,7 @@
 }
 
 .role-progress-goal {
+  font-size: 12px;
   color: var(--text-secondary);
 }
 .role-progress :is(.is-busy, .is-attention) .role-progress-goal {
@@ -113,23 +117,57 @@
   overflow-wrap: anywhere;
   color: var(--text-main);
 }
-.role-progress .is-busy .role-progress-head > span {
+.role-progress [data-status='completed'] .role-status {
+  color: var(--success);
+}
+.role-progress li.is-busy .role-status {
   color: var(--accent);
 }
-.role-progress .is-attention .role-progress-head > span {
+.role-progress li.is-attention .role-status {
   color: var(--danger);
+}
+.role-progress li[data-status='waiting_approval'] .role-status,
+.role-progress li .role-status[data-review='pending'] {
+  color: var(--accent-amber);
+}
+
+.role-idle {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.role-idle > span {
+  flex-shrink: 0;
+}
+
+.role-idle button {
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
 }
 
 .tl-header {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
   padding-top: 2px;
 }
 
 .tl-header h2 {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-main);
   letter-spacing: -0.1px;
@@ -143,32 +181,35 @@
 
 .tl-filter {
   display: inline-flex;
-  padding: 2px;
-  border-radius: 7px;
-  background: #f1f5f9;
+  gap: 2px;
 }
 
 .tl-filter button {
-  height: 22px;
+  height: 24px;
   padding: 0 8px;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
 }
 
+.tl-filter button:hover {
+  background: var(--bg-card);
+  color: var(--text-main);
+}
+
 .tl-filter button[aria-pressed='true'] {
-  background: #ffffff;
+  background: var(--bg-card-hover);
   color: var(--text-main);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 
 .tl-icon-btn {
   width: 24px;
   height: 24px;
+  padding: 0;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -191,18 +232,37 @@
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--danger-soft);
-  border: 1px solid #fecaca;
+  border: 1px solid var(--danger-soft);
   color: var(--danger);
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .studio-task-error button {
+  flex-shrink: 0;
   border: 0;
   border-radius: 6px;
   padding: 2px 8px;
-  background: #ffffff;
+  background: var(--bg-card);
   color: var(--danger);
   font-size: 11.5px;
+}
+
+.studio-task-panel .review-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.studio-task-panel .review-filters button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  background: none;
+}
+
+.studio-task-panel .review-filters button:is(:hover, [aria-pressed='true']) {
+  background: var(--accent-soft);
 }
 
 /* Vertical timeline list */
@@ -214,8 +274,8 @@
 
 .tl-item {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
-  column-gap: 10px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
 }
 
 .tl-rail {
@@ -226,8 +286,8 @@
 }
 
 .tl-node {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -236,23 +296,28 @@
 }
 
 .tl-node.is-done {
-  background: var(--accent);
-  color: #ffffff;
+  border: 1px solid currentColor;
+  color: var(--success);
 }
 
 .tl-node.is-active {
-  width: 14px;
-  height: 14px;
-  margin: 1px 0;
+  width: 10px;
+  height: 10px;
+  margin: 2px 0;
   background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.tl-item.status-waiting_approval .tl-node.is-active {
+  background: var(--accent-amber);
+  box-shadow: 0 0 0 2px var(--amber-soft);
 }
 
 .tl-node.is-pending {
   width: 10px;
   height: 10px;
   margin: 3px 0;
-  background: #94a3b8;
+  background: var(--text-dim);
 }
 
 .tl-node.is-fail {
@@ -264,14 +329,10 @@
 
 .tl-line {
   flex: 1;
-  width: 1.5px;
+  width: 1px;
   min-height: 16px;
   margin: 4px 0;
-  background: #e2e8f0;
-}
-
-.tl-item.status-completed .tl-line {
-  background: #a5b4fc;
+  background: var(--border-strong);
 }
 
 .tl-item:last-child .tl-line {
@@ -279,11 +340,11 @@
 }
 
 .tl-body {
-  padding-bottom: 16px;
+  padding-bottom: 15px;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .tl-item:last-child .tl-body {
@@ -301,6 +362,7 @@
   flex: 1;
 }
 .tl-heading time {
+  flex-shrink: 0;
   font-size: 11px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -340,17 +402,24 @@ button.tl-title:hover {
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
   border: 1px solid var(--border-subtle);
-  background: #f1f5f9;
-  color: #334155;
+  background: var(--bg-card);
+  color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 500;
   transition:
     background 130ms ease,
     border-color 130ms ease;
+}
+
+.tl-file-chip:first-child {
+  padding-inline: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
 }
 
 .tl-file-chip svg {
@@ -361,6 +430,14 @@ button.tl-title:hover {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.tl-file-chip .tl-state {
+  flex-shrink: 0;
+}
+
+.status-waiting_approval .tl-state {
+  color: var(--accent-amber);
 }
 
 .tl-file-chip:hover {
@@ -376,10 +453,10 @@ button.tl-title:hover {
   font-weight: 600;
 }
 
-.tl-file-chip.is-action:hover {
+.tl-file-chip.is-action:hover:enabled {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .tl-meta-tag {
@@ -388,19 +465,20 @@ button.tl-title:hover {
   height: 22px;
   padding: 0 7px;
   border-radius: 6px;
-  background: #eef2ff;
-  color: #4338ca;
+  background: var(--accent-soft);
+  color: var(--accent);
   font-size: 10.5px;
   font-weight: 600;
 }
 
 .tl-meta-tag.is-merged {
-  background: #ecfdf5;
-  color: #047857;
+  background: var(--success-soft);
+  color: var(--success);
 }
 
 .tl-summary {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--text-muted);
@@ -416,9 +494,17 @@ button.tl-title:hover {
 }
 
 .tl-empty {
-  padding: 20px 6px;
+  padding: 16px 0;
   font-size: 12.5px;
   color: var(--text-muted);
+}
+
+.tl-empty-team {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+  padding-block: 28px;
 }
 
 .tl-more-btn {
@@ -429,7 +515,7 @@ button.tl-title:hover {
   padding: 5px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
-  background: #ffffff;
+  background: var(--bg-card);
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
@@ -438,4 +524,19 @@ button.tl-title:hover {
 .tl-more-btn:hover {
   background: var(--bg-card-hover);
   color: var(--text-main);
+}
+
+@media (max-width: 540px) {
+  .tl-filter button,
+  .tl-icon-btn,
+  .tl-file-chip,
+  .tl-more-btn,
+  .role-idle button,
+  .studio-task-panel .review-filters button {
+    min-height: 32px;
+  }
+
+  .tl-icon-btn {
+    width: 32px;
+  }
 }

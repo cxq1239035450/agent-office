@@ -1,4 +1,8 @@
-import { CHARACTER_PRESETS, type RoomConfig } from '@agent-office/shared';
+import {
+  CHARACTER_PRESETS,
+  type RoomConfig,
+  type TaskRecord,
+} from '@agent-office/shared';
 
 const PREVIEW_LEAD_NAMES = ['陈主管', '苏主管', '周主管', '林主管'];
 export const PREVIEW_ROOMS: RoomConfig[] = [
@@ -35,3 +39,46 @@ export const PREVIEW_ROOMS: RoomConfig[] = [
     };
   }),
 }));
+
+export type TaskRow = TaskRecord & { artifactHint?: string };
+
+export function sampleTasks(room: RoomConfig): TaskRow[] {
+  const workers = room.agents.filter((agent) => agent.id !== room.leadAgentId);
+  const presets = [
+    {
+      prompt: '生成首屏 3D 交互布局结构',
+      artifactHint: 'index-layout.tsx',
+      summary: '首屏布局已完成，交互区域与内容区已分离。',
+      status: 'completed' as const,
+    },
+    {
+      prompt: '精修全局响应式样式与主题变量',
+      artifactHint: 'theme-tokens.css',
+      summary: '已统一主题颜色与间距，并调整了窄屏下的侧栏布局。',
+      status: 'completed' as const,
+    },
+    {
+      prompt: '校验接口契约与构建资源同步',
+      artifactHint: 'build-manifest.json',
+      status: 'running' as const,
+    },
+  ];
+  return presets.map((item, index) => {
+    const owner =
+      workers[index % Math.max(workers.length, 1)] ?? room.agents[0];
+    return {
+      id: `preview-task-${index}`,
+      roomId: room.id,
+      agentId: owner?.id ?? 'lead',
+      agentName: owner?.name ?? '专员',
+      provider: owner?.provider ?? 'codex',
+      routeMode: 'delegated',
+      createdAt: room.createdAt,
+      heartbeatAt: room.createdAt,
+      prompt: item.prompt,
+      summary: item.summary,
+      artifactHint: item.artifactHint,
+      status: item.status,
+    };
+  });
+}

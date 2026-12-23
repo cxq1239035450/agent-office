@@ -17,3 +17,9 @@ export const useDraftStore = create<DraftStore>((set) => ({
 export const getDraftPrompt = (): string => useDraftStore.getState().prompt;
 export const setDraftPrompt = (prompt: string): void =>
   useDraftStore.getState().setPrompt(prompt);
+
+/** Both prompt shortcuts insert text without replacing an unsent instruction. */
+export function appendDraftPrompt(prompt: string) {
+  const draft = getDraftPrompt();
+  setDraftPrompt(draft.trim() ? `${draft}\n${prompt}` : prompt);
+}

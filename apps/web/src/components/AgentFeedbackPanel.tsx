@@ -7,6 +7,7 @@ import type {
   TaskRecord,
 } from "@agent-office/shared";
 import { api } from "../api/client";
+import { useTaskReply } from "../hooks/useTaskReply";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import { STATUS_LABELS } from "../game/buildingModel";
 import { Character } from "./Character";
@@ -407,28 +408,8 @@ function LatestReply({
   tasks,
   onOpen,
 }: ReplyProps & { onOpen: (id: string) => void }) {
-  const [detail, setDetail] = useState<TaskDetailResponse>();
-  const [error, setError] = useState("");
+  const { detail, error } = useTaskReply(task);
   const [copyLabel, setCopyLabel] = useState("复制");
-  const pending = useRef<Promise<TaskDetailResponse> | null>(null);
-  useEffect(() => {
-    // A review's authoritative verdict lives on the source task, not the raw CLI output.
-    if (task.reviewOf) return;
-    let cancelled = false;
-    pending.current ??= api.getTaskDetail(room.id, task.id);
-    pending.current.then(
-      (value) => {
-        if (!cancelled) setDetail(value);
-      },
-      (err) => {
-        if (!cancelled)
-          setError(err instanceof Error ? err.message : String(err));
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [room.id, task.id, task.reviewOf]);
 
   const text = replyText(task, tasks, detail);
   const copyLatest = async () => {

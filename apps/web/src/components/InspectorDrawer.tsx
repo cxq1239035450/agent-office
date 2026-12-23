@@ -3,17 +3,25 @@ import type { RoomConfig, TaskRecord } from "@agent-office/shared";
 import { useOfficeStore } from "../store/officeStore";
 import { AgentFeedbackPanel } from "./AgentFeedbackPanel";
 import { FilesLogsTab } from "./FilesLogsTab";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { StudioTaskPanel } from "./StudioTaskPanel";
+import { Button } from "./ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { WorkflowPanel } from "./WorkflowPanel";
+import "../styles/inspector.css";
 
 export type InspectorTab = "overview" | "feedback" | "workflows" | "files";
 
-const TAB_LABELS: Array<{ key: InspectorTab; label: string }> = [
-  { key: "overview", label: "任务动态" },
-  { key: "feedback", label: "员工反馈" },
-  { key: "workflows", label: "工作流" },
-  { key: "files", label: "文件与日志" },
+const TAB_LABELS: Array<{
+  key: InspectorTab;
+  label: string;
+  shortLabel?: string;
+  icon: IconName;
+}> = [
+  { key: "overview", label: "任务动态", shortLabel: "任务", icon: "clock" },
+  { key: "feedback", label: "员工反馈", shortLabel: "反馈", icon: "team" },
+  { key: "workflows", label: "工作流", icon: "branch" },
+  { key: "files", label: "文件与日志", shortLabel: "文件日志", icon: "folder" },
 ];
 
 interface Props {
@@ -80,6 +88,7 @@ export function InspectorDrawer({
   onRollbackMerge,
   onCreate,
 }: Props) {
+  const activeTab = room && !preview ? tab : "overview";
   return (
     <aside
       className="inspector-drawer studio-inspector"
@@ -87,49 +96,79 @@ export function InspectorDrawer({
       aria-hidden={collapsed}
       inert={collapsed}
     >
-      <div className="studio-inspector-nav">
-        <div role="group" aria-label="详情面板">
-          {TAB_LABELS.map(({ key, label }) => (
-            <button
-              key={key}
-              aria-pressed={tab === key}
-              disabled={key !== "overview" && (!room || preview)}
-              onClick={() => onTabChange(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <button
-          className="btn-icon"
-          aria-label="收起任务面板"
-          onClick={onCollapse}
-        >
-          <Icon name="chevron-right" size={16} />
-        </button>
-      </div>
-      <div className="drawer-body" key={`${roomId}:${tab}`}>
-        {room ? (
-          <>
-            {tab === "overview" && (
-              <StudioTaskPanel
-                room={room}
-                tasks={tasks}
-                loading={tasksLoading}
-                error={tasksError}
-                preview={preview}
-                onRetry={onRefreshTasks}
-                onTasks={() => onTabChange("files")}
-                onAgent={onSelectAgent}
-                onInspectDiff={onInspectDiff}
-                onMergeWorktree={onMergeWorktree}
-                onRollbackMerge={onRollbackMerge}
-                onOpenTaskDetail={onOpenTaskDetail}
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => onTabChange(value as InspectorTab)}
+        className="min-h-0 flex-1 gap-0"
+      >
+        <div className="studio-inspector-nav">
+          <TabsList aria-label="详情面板">
+            {TAB_LABELS.map(({ key, label, shortLabel, icon }) => (
+              <TabsTrigger
+                key={key}
+                value={key}
+                title={label}
+                aria-label={label}
+                disabled={key !== "overview" && (!room || preview)}
               >
-                {approvals}
-              </StudioTaskPanel>
-            )}
-            {!preview && tab === "feedback" && (
+                <Icon name={icon} size={14} />
+                {shortLabel ?? label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7 shrink-0"
+            aria-label="收起任务面板"
+            title="收起任务面板"
+            onClick={onCollapse}
+          >
+            <Icon name="chevron-right" size={16} />
+          </Button>
+        </div>
+        <TabsContent className="drawer-body" value="overview" key={roomId}>
+          {room ? (
+            <StudioTaskPanel
+              room={room}
+              tasks={tasks}
+              loading={tasksLoading}
+              error={tasksError}
+              preview={preview}
+              onRetry={onRefreshTasks}
+              onTasks={() => onTabChange("files")}
+              onAgent={onSelectAgent}
+              onInspectDiff={onInspectDiff}
+              onMergeWorktree={onMergeWorktree}
+              onRollbackMerge={onRollbackMerge}
+              onOpenTaskDetail={onOpenTaskDetail}
+            >
+              {approvals}
+            </StudioTaskPanel>
+          ) : (
+            <div className="studio-panel-empty">
+              <Icon name="team" size={32} />
+              <h2>团队任务</h2>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={preview}
+                onClick={onCreate}
+              >
+                新建工作区
+              </Button>
+            </div>
+          )}
+        </TabsContent>
+        {room && !preview && (
+          <>
+            <TabsContent
+              className="drawer-body"
+              value="feedback"
+              key={`${roomId}:feedback`}
+            >
               <FeedbackTab
                 room={room}
                 tasks={tasks}
@@ -137,11 +176,19 @@ export function InspectorDrawer({
                 onSelectAgent={onSelectAgent}
                 onOpenTaskDetail={onOpenTaskDetail}
               />
-            )}
-            {!preview && tab === "workflows" && (
+            </TabsContent>
+            <TabsContent
+              className="drawer-body"
+              value="workflows"
+              key={`${roomId}:workflows`}
+            >
               <WorkflowPanel room={room} onOpenTask={onOpenTaskDetail} />
-            )}
-            {!preview && tab === "files" && (
+            </TabsContent>
+            <TabsContent
+              className="drawer-body"
+              value="files"
+              key={`${roomId}:files`}
+            >
               <FilesLogsTab
                 room={room}
                 tasks={tasks}
@@ -154,18 +201,10 @@ export function InspectorDrawer({
                 onRollbackMerge={onRollbackMerge}
                 onOpenTaskDetail={onOpenTaskDetail}
               />
-            )}
+            </TabsContent>
           </>
-        ) : (
-          <div className="studio-panel-empty">
-            <Icon name="team" size={32} />
-            <h2>团队任务</h2>
-            <button className="btn" onClick={onCreate}>
-              新建工作区
-            </button>
-          </div>
         )}
-      </div>
+      </Tabs>
     </aside>
   );
 }

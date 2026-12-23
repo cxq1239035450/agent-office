@@ -1,4 +1,6 @@
-import { useRef, type FormEvent } from "react";
+import { useRef, type FormEvent, type RefObject } from "react";
+import { ArrowUp, Square } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import type {
   AgentProfile,
   QuickPromptPreset,
@@ -7,11 +9,19 @@ import type {
 } from "@agent-office/shared";
 import type { HealthResponse } from "../api/client";
 import { ENGINE_LABELS } from "../engines";
-import { setDraftPrompt, useDraftStore } from "../store/draftStore";
+import { resolveSpriteKey } from "../game/pixelSprites";
+import {
+  appendDraftPrompt,
+  setDraftPrompt,
+  useDraftStore,
+} from "../store/draftStore";
 import { useAgentRuntime } from "../store/officeStore";
+import { Character } from "./Character";
 import { Icon } from "./Icon";
+import { Button } from "./ui/button";
 import { taskGoal } from "./taskPresentation";
 import { liveStep, TASK_LABELS } from "./roleOverview";
+import "../styles/composer.css";
 
 function ActiveWorkerPill({
   roomId,
@@ -42,6 +52,73 @@ function ActiveWorkerPill({
         {task.agentName} · {stepHint.slice(0, 18)}
       </span>
     </button>
+  );
+}
+
+function QuickPromptMenu({
+  prompts,
+  inputRef,
+  onSave,
+}: {
+  prompts: QuickPromptPreset[];
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  onSave?: () => void;
+}) {
+  const insertedPrompt = useRef(false);
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label="快捷指令"
+          title="快捷指令"
+        >
+          <Icon name="bolt" size={15} />
+          <span>快捷指令</span>
+        </Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          className="dock-quick-list"
+          aria-label="快捷指令模板"
+          side="top"
+          align="start"
+          sideOffset={6}
+          collisionPadding={10}
+          loop
+          onCloseAutoFocus={(event) => {
+            if (!insertedPrompt.current) return;
+            insertedPrompt.current = false;
+            event.preventDefault();
+            const input = inputRef.current;
+            if (!input) return;
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+          }}
+        >
+          {prompts.map((qp) => (
+            <DropdownMenu.Item
+              key={qp.id}
+              onSelect={() => {
+                insertedPrompt.current = true;
+                appendDraftPrompt(qp.prompt);
+              }}
+              title={qp.prompt}
+            >
+              {qp.label}
+            </DropdownMenu.Item>
+          ))}
+          {onSave && (
+            <DropdownMenu.Item className="dock-quick-save" onSelect={onSave}>
+              <Icon name="plus" size={14} />
+              存为快捷指令
+            </DropdownMenu.Item>
+          )}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 
@@ -107,7 +184,7 @@ export function FloatingCommandDock({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const prompt = useDraftStore((state) => state.prompt);
   const dockRuntime = useAgentRuntime(
-    isBuildingBroadcast ? undefined : selectedRoom?.id,
+    preview || isBuildingBroadcast ? undefined : selectedRoom?.id,
     dockAgent?.id,
   );
   const running =
@@ -123,16 +200,57 @@ export function FloatingCommandDock({
     ? visibleRoomsCount > 0
     : Boolean(selectedRoom && dockAgent);
   const trimmed = prompt.trim();
+  const canSave =
+    trimmed.length >= 6 &&
+    !availableQuickPrompts.some((q) => q.prompt === trimmed);
+  const disabled = preview || !trimmed || running || !hasTarget;
+  const target = isBuildingBroadcast
+    ? `全部主管（${visibleRoomsCount}）`
+    : (dockAgent?.name ?? "未选择成员");
+  const action = isBuildingBroadcast
+    ? "群发主管"
+    : isPassThrough
+      ? "发送"
+      : "派发";
+  const engineWarning =
+    !preview &&
+    !isBuildingBroadcast &&
+    dockAgent &&
+    (healthFailed ||
+      (health && !health.providers[dockAgent.provider]?.available))
+      ? `${ENGINE_LABELS[dockAgent.provider]} ${healthFailed ? "离线" : "未就绪"}`
+      : null;
 
   function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
-    if (preview || !trimmed || !hasTarget) return;
+    if (disabled) return;
     setDraftPrompt("");
+    composerRef.current?.focus();
     void onSubmitPrompt(trimmed);
   }
 
+  function dismissOutput() {
+    onToggleOutput(false);
+    composerRef.current?.focus();
+  }
+
   return (
-    <section className="floating-dock-wrap" aria-label="指令对话栏">
+    <section
+      className="floating-dock-wrap"
+      aria-label="指令对话栏"
+      onKeyDown={(e) => {
+        if (
+          e.key === "Escape" &&
+          showOutput &&
+          !e.defaultPrevented &&
+          !e.nativeEvent.isComposing &&
+          e.currentTarget.contains(e.target as Node)
+        ) {
+          e.stopPropagation();
+          dismissOutput();
+        }
+      }}
+    >
       {showOutput && (output || running) && (
         <div
           id="studio-output"
@@ -149,12 +267,12 @@ export function FloatingCommandDock({
               type="button"
               className="btn-icon"
               aria-label="关闭回执"
-              onClick={() => onToggleOutput(false)}
+              onClick={dismissOutput}
             >
               <Icon name="close" size={14} />
             </button>
           </div>
-          <pre>
+          <pre tabIndex={0} aria-label="回执内容">
             {[output, dockRuntime?.bubbleText].filter(Boolean).join("\n\n") ||
               "正在思考并执行任务…"}
           </pre>
@@ -175,166 +293,179 @@ export function FloatingCommandDock({
         </div>
       )}
 
-      <div className="dock-status-links">
-        {!preview && connection !== "实时连接" && (
-          <span className="dock-warn-pill" role="status">
-            {connection}
-          </span>
-        )}
-        {!preview &&
-          !isBuildingBroadcast &&
-          dockAgent &&
-          (healthFailed ||
-            (health && !health.providers[dockAgent.provider]?.available)) && (
-            <span className="dock-warn-pill" role="status">
-              {ENGINE_LABELS[dockAgent.provider]}{" "}
-              {healthFailed ? "离线" : "未就绪"}
+      {!preview && (connection !== "实时连接" || engineWarning) && (
+        <div className="dock-notice" role="status">
+          {connection !== "实时连接" && <span>{connection}</span>}
+          {engineWarning && <span>{engineWarning}</span>}
+        </div>
+      )}
+
+      <form className="studio-composer" onSubmit={handleFormSubmit}>
+        <textarea
+          id="office-instruction"
+          ref={composerRef}
+          rows={2}
+          placeholder={
+            preview
+              ? "只读预览，退出预览后可发送指令"
+              : isBuildingBroadcast
+                ? `向全部 ${visibleRoomsCount} 位楼层主管发送任务…`
+                : isPassThrough
+                  ? `给 ${target} 发送指令…`
+                  : "描述任务目标，由主管拆解并协调团队执行…"
+          }
+          aria-label={
+            isBuildingBroadcast
+              ? "向全部楼层主管群发任务"
+              : isPassThrough
+                ? `给 ${target} 的指令`
+                : "给主管的任务"
+          }
+          value={prompt}
+          onChange={(e) => setDraftPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing &&
+              e.nativeEvent.keyCode !== 229
+            ) {
+              e.preventDefault();
+              // Holding Enter on a menu item must not dispatch the inserted template.
+              if (!disabled && !e.repeat) e.currentTarget.form?.requestSubmit();
+            }
+          }}
+          disabled={preview || !hasTarget}
+        />
+        <div className="dock-tools">
+          {isBuildingBroadcast ? (
+            <span className="dock-target">
+              <Icon name="building" size={15} />
+              {target}
             </span>
-          )}
-        {!preview && !isBuildingBroadcast && selectedRoom && dockAgent && (
-          <>
-            {dockAgent.id === selectedRoom.leadAgentId && (
+          ) : dockAgent && selectedRoom ? (
+            <>
+              <button
+                className="dock-target"
+                type="button"
+                disabled={preview}
+                onClick={() => onOpenAgentConfig(dockAgent.id)}
+                aria-label={`${target} · 配置与记忆`}
+                title={
+                  preview ? target : `打开 ${target} 的配置、Skills 与长期记忆`
+                }
+              >
+                <Character
+                  id={resolveSpriteKey(
+                    dockAgent.avatar?.sprite,
+                    dockAgent.roleType,
+                    dockAgent.provider,
+                  )}
+                  size={24}
+                />
+                <strong>{target}</strong>
+                {!preview && <Icon name="settings" size={14} />}
+              </button>
+              {!preview && (
+                <>
+                  <span className="dock-divider" aria-hidden="true" />
+                  {(availableQuickPrompts.length > 0 || canSave) && (
+                    <QuickPromptMenu
+                      key={`${selectedRoom.id}:${dockAgent.id}`}
+                      prompts={availableQuickPrompts}
+                      inputRef={composerRef}
+                      onSave={
+                        canSave
+                          ? () => void onSaveQuickPrompt(trimmed)
+                          : undefined
+                      }
+                    />
+                  )}
+                  {dockAgent.id === selectedRoom.leadAgentId && (
+                    <button
+                      type="button"
+                      onClick={onOpenWorkflows}
+                      aria-label="工作流"
+                      title="工作流"
+                    >
+                      <Icon name="branch" size={15} />
+                      <span>工作流</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onOpenFeedback}
+                    aria-label="查看反馈"
+                    title={`查看 ${target} 的反馈与历史对话`}
+                  >
+                    <Icon name="clock" size={15} />
+                    <span>反馈</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onResetDockSession}
+                    aria-label="轻装新会话"
+                    title="轻装新会话，清空短期 CLI 会话并保留长期记忆"
+                  >
+                    <Icon name="refresh" size={14} />
+                    <span>轻装新会话</span>
+                  </button>
+                </>
+              )}
+            </>
+          ) : null}
+
+          <div className="dock-actions">
+            {(output || running) && (
               <button
                 type="button"
-                className="dock-subtle-btn"
-                onClick={onOpenWorkflows}
+                aria-label={showOutput ? "收起回执" : "派发回执"}
+                title={showOutput ? "收起回执" : "派发回执"}
+                aria-expanded={showOutput}
+                aria-controls="studio-output"
+                onClick={() => onToggleOutput()}
               >
-                <Icon name="branch" size={12} /> 工作流
+                <Icon name="terminal" size={15} />
+                <span>回执</span>
               </button>
             )}
-            <button
-              type="button"
-              className="dock-subtle-btn"
-              onClick={() => onOpenAgentConfig(dockAgent.id)}
-              title={`打开 ${dockAgent.name} 的配置、Skills 与长期记忆`}
-            >
-              {dockAgent.name} · 配置与记忆
-            </button>
-            <button
-              type="button"
-              className="dock-subtle-btn"
-              onClick={onOpenFeedback}
-              title={`在右侧面板阅读 ${dockAgent.name} 的最新反馈与历史对话`}
-            >
-              查看反馈
-            </button>
-            <button
-              type="button"
-              className="dock-subtle-btn"
-              onClick={onResetDockSession}
-              title="清空短期 CLI 会话加速响应，保留文件夹长期记忆"
-            >
-              轻装新会话
-            </button>
-          </>
-        )}
-        {(output || running) && (
-          <button
-            type="button"
-            className="dock-link-btn"
-            aria-expanded={showOutput}
-            aria-controls="studio-output"
-            onClick={() => onToggleOutput()}
-          >
-            {showOutput ? "收起回执" : "派发回执"}
-          </button>
-        )}
-        {running && !preview && !isBuildingBroadcast && selectedRoom && (
-          <button
-            type="button"
-            className="dock-stop-btn"
-            onClick={() => onStopAgent(dockRuntime?.taskId)}
-          >
-            停止
-          </button>
-        )}
-      </div>
-
-      {!preview &&
-        !isBuildingBroadcast &&
-        !showOutput &&
-        selectedRoom &&
-        dockAgent &&
-        availableQuickPrompts.length > 0 && (
-          <div className="dock-quick-chips" aria-label="快捷指令模板">
-            {availableQuickPrompts.slice(0, 5).map((qp) => (
-              <button
-                key={qp.id}
+            {running && !preview && !isBuildingBroadcast && selectedRoom ? (
+              <Button
                 type="button"
-                className="quick-chip-btn"
-                onClick={() => {
-                  setDraftPrompt(qp.prompt);
-                  composerRef.current?.focus();
-                }}
-                title={qp.prompt}
+                variant="ghost"
+                size="sm"
+                className="dock-stop-btn"
+                aria-label="停止"
+                title="停止"
+                onClick={() => onStopAgent(dockRuntime?.taskId)}
               >
-                {qp.label}
-              </button>
-            ))}
-            {trimmed.length >= 6 &&
-              !availableQuickPrompts.some((q) => q.prompt === trimmed) && (
-                <button
-                  type="button"
-                  className="quick-chip-btn is-save"
-                  onClick={() => void onSaveQuickPrompt(trimmed)}
-                  title="将当前输入框文字保存为此工作区的快捷按钮"
-                >
-                  + 存为快捷
-                </button>
-              )}
+                <Square
+                  className="size-3"
+                  fill="currentColor"
+                  aria-hidden="true"
+                />
+                <span>停止</span>
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                size="icon"
+                className="dock-send-btn"
+                disabled={disabled}
+                aria-label={action}
+                aria-keyshortcuts="Enter"
+                title={`${action} (Enter) · 换行 (Shift+Enter)`}
+              >
+                <ArrowUp
+                  className="size-4.5"
+                  strokeWidth={2.25}
+                  aria-hidden="true"
+                />
+              </Button>
+            )}
           </div>
-        )}
-
-      <div className="floating-dock">
-        <form className="studio-composer" onSubmit={handleFormSubmit}>
-          <textarea
-            ref={composerRef}
-            rows={1}
-            placeholder={
-              preview
-                ? isBuildingBroadcast
-                  ? `预览模式 · 向大楼全部 ${visibleRoomsCount} 位主管广播任务目标…`
-                  : `预览模式 · 当前选中 ${dockAgent?.name ?? "主管"}（点击工位人物可切换）…`
-                : isBuildingBroadcast
-                  ? `向大楼全部 ${visibleRoomsCount} 位楼层主管同步发送任务目标（Enter 群发）…`
-                  : isPassThrough
-                    ? `向 ${dockAgent?.name}（${dockAgent?.title ?? "专员"}）直接发送指令（点击工位人物切换对象）…`
-                    : `向 ${dockAgent?.name ?? "主管"}（主管）描述目标，自动拆解并协调团队执行（点击工位人物切换对象）…`
-            }
-            aria-label={
-              isBuildingBroadcast
-                ? "向全部楼层主管群发任务"
-                : isPassThrough
-                  ? `给 ${dockAgent?.name} 的指令`
-                  : "给主管的任务"
-            }
-            value={prompt}
-            onChange={(e) => setDraftPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                if (trimmed && !preview && hasTarget && !running) {
-                  e.currentTarget.form?.requestSubmit();
-                }
-              }
-            }}
-            disabled={preview || !hasTarget}
-          />
-          <button
-            type="submit"
-            className="dock-send-btn"
-            disabled={preview || !trimmed || running || !hasTarget}
-          >
-            <span>
-              {isBuildingBroadcast
-                ? "群发主管"
-                : isPassThrough
-                  ? "发送"
-                  : "派发"}
-            </span>
-          </button>
-        </form>
-      </div>
+        </div>
+      </form>
     </section>
   );
 }

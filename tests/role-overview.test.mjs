@@ -24,6 +24,11 @@ const { roleOverview } = await vite.ssrLoadModule(
 const { StudioTaskPanel } = await vite.ssrLoadModule(
   '/src/components/StudioTaskPanel.tsx',
 );
+const { MemberWorkbench } = await vite.ssrLoadModule(
+  '/src/components/MemberWorkbench.tsx',
+);
+const { getDraftPrompt, setDraftPrompt, appendDraftPrompt } =
+  await vite.ssrLoadModule('/src/store/draftStore.ts');
 
 const room = {
   id: 'r',
@@ -67,6 +72,45 @@ const render = (tasks, changes = {}) =>
       ...changes,
     }),
   );
+
+test('workbench isolates recent turns by room and member, in chronological order', () => {
+  const props = {
+    room,
+    agent: room.agents[1],
+    prompts: [],
+    tasks: [
+      task('other', { roomId: 'elsewhere', prompt: '另一工作区的任务' }),
+      task('qa', { agentId: 'qa', prompt: '另一成员的任务' }),
+      task('running', {
+        status: 'running',
+        createdAt: '2026-01-01T12:05:00Z',
+        prompt: '检查测试结果',
+      }),
+      task('done', { summary: '登录入口已修复' }),
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(MemberWorkbench, props));
+  assert.match(html, /修复登录跳转.*登录入口已修复.*检查测试结果.*执行中/s);
+  assert.doesNotMatch(html, /另一工作区的任务|另一成员的任务/);
+  const sample = renderToStaticMarkup(
+    createElement(MemberWorkbench, {
+      ...props,
+      preview: true,
+    }),
+  );
+  assert.match(sample, /生成首屏/);
+  assert.doesNotMatch(sample, /登录入口已修复|查看历史对话|成员设置|任务详情/);
+});
+
+test('prompt shortcuts preserve an existing draft', () => {
+  setDraftPrompt('请先分析代码');
+  appendDraftPrompt('列出风险');
+  assert.equal(getDraftPrompt(), '请先分析代码\n列出风险');
+  setDraftPrompt('');
+  appendDraftPrompt('单条指令');
+  assert.equal(getDraftPrompt(), '单条指令');
+  setDraftPrompt('');
+});
 
 test('each seat shows its own running assignment before queued work, with only the newest matching step', () => {
   const running = task('run', {

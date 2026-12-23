@@ -1,0 +1,323 @@
+/* Keep the editor responsive to both resizable side panels. */
+.floating-dock-wrap {
+  container-type: inline-size;
+  position: relative;
+  z-index: 15;
+  width: 100%;
+  flex-shrink: 0;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.studio-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding: 11px 10px 8px;
+  border-radius: 13px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.studio-composer:focus-within {
+  border-color: var(--text-dim);
+}
+
+.studio-composer:has(textarea:focus-visible) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.studio-composer textarea {
+  field-sizing: content;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  max-height: min(160px, 24dvh);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  resize: none;
+  background: transparent;
+  padding: 0 5px;
+  color: var(--text-main);
+  font-size: 14px;
+  line-height: 22px;
+  border: none;
+}
+
+.studio-composer textarea:focus-visible {
+  outline: none;
+}
+
+.studio-composer textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.dock-tools,
+.dock-actions,
+.dock-target,
+.dock-tools button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dock-tools {
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.dock-tools button,
+span.dock-target {
+  cursor: pointer;
+  height: 30px;
+  padding: 0 7px;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dock-tools button:hover:not(:disabled),
+.dock-tools button[aria-expanded='true'] {
+  background: var(--bg-card-hover);
+  color: var(--text-main);
+}
+
+.dock-tools .dock-target {
+  min-width: 0;
+  max-width: 28%;
+  padding-left: 2px;
+  background: var(--bg-card);
+  color: var(--text-main);
+}
+
+.dock-tools .dock-target strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.dock-tools .dock-target:disabled,
+.dock-tools span.dock-target {
+  max-width: calc(100% - 90px);
+  cursor: default;
+  opacity: 1;
+}
+
+.dock-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--border-strong);
+}
+
+.dock-actions {
+  margin-left: auto;
+}
+
+.dock-actions .dock-send-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--ink-primary);
+  color: var(--on-accent);
+}
+
+.dock-actions .dock-send-btn:disabled {
+  cursor: not-allowed;
+  background: var(--border-subtle);
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.dock-actions .dock-send-btn:hover:not(:disabled) {
+  background: var(--ink-hover);
+  color: var(--on-accent);
+}
+
+.dock-actions .dock-stop-btn,
+.dock-actions .dock-stop-btn:hover:not(:disabled) {
+  font-weight: 600;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.dock-quick-list {
+  z-index: 40;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  max-height: min(300px, var(--radix-dropdown-menu-content-available-height));
+  width: min(264px, var(--radix-dropdown-menu-content-available-width));
+  padding: 5px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--text-main);
+  font-size: 13px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  border-radius: 8px;
+}
+
+.dock-quick-list [role='menuitem'] {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  outline: none;
+}
+
+.dock-quick-list [data-highlighted] {
+  background: var(--bg-card);
+}
+
+.dock-quick-list .dock-quick-save {
+  color: var(--accent);
+}
+
+.dock-notice,
+.dock-active-workers {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--accent-amber);
+}
+
+.dock-notice {
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  overflow-wrap: anywhere;
+}
+
+.dock-active-workers {
+  overflow-x: auto;
+}
+
+.dock-worker-live-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.dock-worker-live-pill span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dock-worker-live-pill:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-main);
+}
+
+.dock-worker-live-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.floating-output-drawer {
+  position: absolute;
+  inset: auto 0 calc(100% + 8px);
+  max-height: min(290px, 40dvh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.floating-output-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 4px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  font-size: 12px;
+}
+
+.floating-output-head strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.floating-output-head button {
+  flex-shrink: 0;
+}
+
+.floating-output-drawer pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.6 var(--font-mono);
+}
+
+@container (max-width: 660px) {
+  .dock-tools button:not(.dock-target, [aria-haspopup='menu']) > span {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .studio-composer textarea {
+    font-size: 16px;
+  }
+}
+
+@container (max-width: 460px) {
+  .studio-composer {
+    padding: 10px 6px 6px;
+  }
+
+  .dock-tools {
+    gap: 2px;
+  }
+
+  .dock-tools button {
+    min-width: 30px;
+    justify-content: center;
+    padding-inline: 6px;
+  }
+
+  .dock-tools button.dock-target:not(:disabled) {
+    gap: 2px;
+    max-width: clamp(72px, 100% - 202px, 44%);
+  }
+
+  .dock-divider,
+  button.dock-target > svg,
+  .dock-tools [aria-haspopup='menu'] > span {
+    display: none;
+  }
+}

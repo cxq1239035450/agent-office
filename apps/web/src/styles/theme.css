@@ -1,0 +1,38 @@
+/* Keep the office's form and SVG defaults. Only shadcn controls need a reset. */
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities) source('../');
+
+@theme inline {
+  --color-background: var(--bg-panel);
+  --color-foreground: var(--text-main);
+  --color-card: var(--bg-panel);
+  --color-card-foreground: var(--text-main);
+  --color-popover: var(--bg-panel);
+  --color-popover-foreground: var(--text-main);
+  --color-primary: var(--ink-primary);
+  --color-primary-foreground: var(--on-accent);
+  --color-secondary: var(--bg-card);
+  --color-secondary-foreground: var(--text-main);
+  --color-muted: var(--bg-card);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent: var(--bg-card-hover);
+  --color-accent-foreground: var(--text-main);
+  --color-destructive: var(--danger);
+  --color-border: var(--border-subtle);
+  --color-input: var(--border-strong);
+  --color-ring: var(--accent);
+  --color-brand: var(--accent);
+}
+
+@layer base {
+  :where(button, input, textarea, select) {
+    font: inherit;
+    color: inherit;
+  }
+  :where([data-slot='button'], [data-slot='tabs-trigger']) {
+    background: transparent;
+    border: 0 solid var(--border-subtle);
+    padding: 0;
+  }
+}

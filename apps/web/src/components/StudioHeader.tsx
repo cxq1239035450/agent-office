@@ -3,18 +3,24 @@ import type { CliProvider, TaskRecord } from "@agent-office/shared";
 import type { HealthResponse } from "../api/client";
 import { ENGINE_IDS, ENGINE_LABELS } from "../engines";
 import { Icon } from "./Icon";
+import { PanelsTopLeft } from "lucide-react";
+import { Button } from "./ui/button";
 import { EngineDiagnostics, describeProbe } from "./EngineDiagnostics";
 
-export type OfficeView = "studio" | "building";
+export type OfficeView = "workbench" | "studio" | "building";
 
 interface Props {
   view: OfficeView;
+  connection: string;
+  folderPath?: string;
+  leftCollapsed: boolean;
+  onToggleLeft: () => void;
   onViewChange: (view: OfficeView) => void;
   health: HealthResponse | null;
   healthFailed: boolean;
   onRefreshHealth: () => Promise<boolean>;
   tasks: TaskRecord[];
-  /** 仅在办公区视图展示，大楼视图下不属于任何单一工作区。 */
+  /** 大楼视图下不属于任何单一工作区。 */
   previewUrl?: string;
   pendingApprovalCount: number;
   onOpenApprovals: () => void;
@@ -37,6 +43,10 @@ function openExternalUrl(url: string) {
 
 export function StudioHeader({
   view,
+  connection,
+  folderPath,
+  leftCollapsed,
+  onToggleLeft,
   onViewChange,
   health,
   healthFailed,
@@ -54,73 +64,167 @@ export function StudioHeader({
 }: Props) {
   const [diagnostic, setDiagnostic] = useState<CliProvider | null>(null);
   return (
-    <header className="app-header studio-header">
-      <a
-        className="brand"
-        href="#"
-        onClick={(e) => {
-          e.preventDefault();
-          onViewChange("building");
-        }}
-      >
-        <span className="brand-prism" aria-hidden="true">
-          <svg width="26" height="26" viewBox="0 0 28 28" fill="none">
-            <polygon
-              points="14,2 25,8.5 25,19.5 14,26 3,19.5 3,8.5"
-              fill="#4644CE"
-            />
-            <polygon points="14,2 25,8.5 14,15" fill="#6366F1" />
-            <polygon points="3,8.5 14,2 14,15" fill="#818CF8" />
-            <polygon
-              points="14,7.5 20.5,19 7.5,19"
-              fill="#FFFFFF"
-              fillOpacity="0.92"
-            />
-            <polygon points="14,7.5 20.5,19 14,16.5" fill="#C7D2FE" />
-          </svg>
-        </span>
-        <strong>Agent Office</strong>
-      </a>
-      <div className="header-engines" aria-label="引擎状态">
-        {ENGINE_IDS.map((p) => {
-          const state = describeProbe(p, health, healthFailed);
-          return (
-            <button
-              key={p}
-              type="button"
-              className={`engine-chip ${state.tone}`}
-              title={state.label + " · 查看引擎诊断"}
-              aria-label={`${ENGINE_LABELS[p]} · ${state.label}，查看引擎诊断`}
-              aria-haspopup="dialog"
-              onClick={() => setDiagnostic(p)}
-            >
-              <i />
-              {ENGINE_LABELS[p]}
-            </button>
-          );
-        })}
-        {view === "studio" && previewUrl && (
+    <>
+      <header className="studio-header">
+        <div className="studio-brand">
           <button
             type="button"
-            className="preview-url-pill"
-            onClick={() => openExternalUrl(previewUrl)}
-            title={`点击打开关联预览站点：${previewUrl}`}
+            className="brand"
+            title="Agent Office · 大楼总览"
+            aria-label="Agent Office · 大楼总览"
+            onClick={() => onViewChange("building")}
           >
-            <Icon name="globe" size={13} />
-            <span>{previewUrl.replace(/^https?:\/\//i, "")}</span>
+            <svg
+              width="23"
+              height="23"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path d="M12 1 22 6.5 12 12 2 6.5Z" fill="#a6d2ff" />
+              <path d="M2 8.5 11 13.5V23L2 18Z" fill="#538ef1" />
+              <path d="M22 8.5 13 13.5V23L22 18Z" fill="#78afff" />
+              <path d="M12 5.5 16 7.7 12 10 8 7.7Z" fill="#23355b" />
+            </svg>
+            <strong>Agent Office</strong>
           </button>
-        )}
-      </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            type="button"
+            className="sidebar-toggle"
+            aria-label={leftCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            aria-expanded={!leftCollapsed}
+            onClick={onToggleLeft}
+            title="切换工作区侧栏"
+          >
+            <Icon name="panel-left" size={16} />
+          </Button>
+        </div>
+        <div className="header-view-switch" role="group" aria-label="视图切换">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-pressed={view === "workbench"}
+            onClick={() => onViewChange("workbench")}
+          >
+            <PanelsTopLeft aria-hidden="true" />
+            工作台
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            aria-pressed={view === "studio"}
+            onClick={() => onViewChange("studio")}
+          >
+            <Icon name="office" size={15} />
+            2D 办公室
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            aria-pressed={view === "building"}
+            onClick={() => onViewChange("building")}
+          >
+            <Icon name="building" size={15} />
+            大楼总览
+          </Button>
+        </div>
 
-      <button
-        type="button"
-        className="btn-icon compact-engine-diagnostics"
-        aria-label="查看引擎诊断"
-        aria-haspopup="dialog"
-        onClick={() => setDiagnostic("codex")}
-      >
-        <Icon name="plug" size={16} />
-      </button>
+        <div className="header-actions">
+          {view !== "building" && previewUrl && (
+            <button
+              type="button"
+              className="preview-url-pill"
+              onClick={() => openExternalUrl(previewUrl)}
+              title={`点击打开关联预览站点：${previewUrl}`}
+            >
+              <Icon name="globe" size={13} />
+              <span>{previewUrl.replace(/^https?:\/\//i, "")}</span>
+            </button>
+          )}
+          {pendingApprovalCount > 0 && (
+            <button
+              className="btn studio-attention"
+              aria-label={`待审批 ${pendingApprovalCount}`}
+              onClick={onOpenApprovals}
+            >
+              <Icon name="shield" size={14} />
+              <span>待审批</span> {pendingApprovalCount}
+            </button>
+          )}
+          <button
+            className="btn btn-ghost studio-preview-toggle"
+            onClick={onTogglePreview}
+            aria-pressed={preview}
+            title="只读设计预览"
+            aria-label={preview ? "退出预览" : "预览"}
+          >
+            <Icon name="preview" size={15} />
+            <span>{preview ? "退出预览" : "预览"}</span>
+          </button>
+          <button
+            className="btn btn-ghost library-toggle"
+            aria-label="公共能力库"
+            disabled={!canOpenLibrary}
+            onClick={onOpenLibrary}
+            title="管理工作区公共 Skill 库与外部 MCP 服务"
+          >
+            <Icon name="layers" size={15} />
+            <span>公共能力库</span>
+          </button>
+          <button
+            className="btn-icon"
+            onClick={onToggleRight}
+            aria-label={rightCollapsed ? "展开任务面板" : "收起任务面板"}
+            aria-expanded={!rightCollapsed}
+            title={rightCollapsed ? "展开任务面板" : "收起任务面板"}
+          >
+            <Icon name="panel-right" size={16} />
+          </button>
+        </div>
+      </header>
+      <footer className="office-statusbar">
+        <span className="connection-status" role="status">
+          <i
+            className={
+              preview
+                ? "preview"
+                : connection === "实时连接"
+                  ? "online"
+                  : "offline"
+            }
+          />
+          {preview ? "只读预览" : connection}
+        </span>
+        {folderPath && (
+          <span className="status-folder" title={folderPath}>
+            <Icon name="folder" size={13} /> <span>{folderPath}</span>
+          </span>
+        )}
+        <div className="header-engines" aria-label="引擎状态">
+          {ENGINE_IDS.map((p) => {
+            const state = describeProbe(p, health, healthFailed);
+            return (
+              <button
+                key={p}
+                type="button"
+                className={`engine-chip ${state.tone}`}
+                title={state.label + " · 查看引擎诊断"}
+                aria-label={`${ENGINE_LABELS[p]} · ${state.label}，查看引擎诊断`}
+                aria-haspopup="dialog"
+                onClick={() => setDiagnostic(p)}
+              >
+                <i />
+                {ENGINE_LABELS[p]}
+              </button>
+            );
+          })}
+        </div>
+      </footer>
       {diagnostic && (
         <EngineDiagnostics
           provider={diagnostic}
@@ -133,56 +237,6 @@ export function StudioHeader({
           preview={preview}
         />
       )}
-
-      <div className="header-view-switch" role="group" aria-label="视图切换">
-        <button
-          type="button"
-          aria-pressed={view === "studio"}
-          onClick={() => onViewChange("studio")}
-        >
-          办公区视图
-        </button>
-        <button
-          type="button"
-          aria-pressed={view === "building"}
-          onClick={() => onViewChange("building")}
-        >
-          大楼总览
-        </button>
-      </div>
-
-      <div className="header-actions">
-        {pendingApprovalCount > 0 && (
-          <button className="btn studio-attention" onClick={onOpenApprovals}>
-            <Icon name="shield" size={14} />
-            待审批 {pendingApprovalCount}
-          </button>
-        )}
-        <button
-          className="btn btn-ghost studio-preview-toggle"
-          onClick={onTogglePreview}
-          aria-pressed={preview}
-          title="只读设计预览"
-        >
-          {preview ? "退出预览" : "预览"}
-        </button>
-        <button
-          className="btn btn-outline-pill"
-          disabled={!canOpenLibrary}
-          onClick={onOpenLibrary}
-          title="管理工作区公共 Skill 库与外部 MCP 服务"
-        >
-          <span>公共能力库</span>
-        </button>
-        <button
-          className="btn-icon"
-          onClick={onToggleRight}
-          aria-label={rightCollapsed ? "展开任务面板" : "收起任务面板"}
-          title={rightCollapsed ? "展开任务面板" : "收起任务面板"}
-        >
-          <Icon name="panel-right" size={16} />
-        </button>
-      </div>
-    </header>
+    </>
   );
 }

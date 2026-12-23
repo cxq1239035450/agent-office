@@ -40,7 +40,7 @@
 
 「复查受阻」提示模型问题时，可从任务详情进入成员设置。缺少复查模型时，配置后对当前改动重新复查即可。缺少原执行模型时，须指定模型并重新执行，避免把新配置当作旧版本的执行记录。
 
-侧栏「工作室恢复」可重试加载、找回移除的工作室或恢复配置。每个目录保留最近 20 个配置快照，范围是工作室配置，不包含项目源文件。点击顶部 CLI 状态可查看检测结果、最近任务和重新检测；检测到可执行文件不等同于已确认登录。
+侧栏「工作室恢复」可重试加载、找回移除的工作室或恢复配置。每个目录保留最近 20 个配置快照，范围是工作室配置，不包含项目源文件。点击底部 CLI 状态可查看检测结果、最近任务和重新检测；检测到可执行文件不等同于已确认登录。
 
 **Factory CLI 接入**：在运行 Office 后端的同一台电脑上安装官方 Droid CLI，并先完成 Factory 登录或在启动后端的环境中设置 FACTORY_API_KEY。执行 droid --version 和 droid exec --help 检查安装；GUI 程序本身不等于 CLI 已安装。
 
@@ -61,8 +61,10 @@ Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配�
 
 ### 办公区与任务执行
 
-- **2.5D 等轴测大楼与工位直觉交互**
-  - **办公区视图**里鼠标会变成鞭子。单击或连续点击工位人物只播放抽击动画，单击铭牌切换对话对象。右键人物（触屏长按，键盘 Shift+F10）打开操作菜单，可选择和 TA 对话、配置与记忆、查看反馈、抽一鞭。点击空桌添加专员。连线显示实际派单、送审和退回修复的方向。直通对话不显示主管派单连线。
+- **工作台与 2D 办公室**
+  - 默认打开「工作台」。左侧可以搜索成员和工作区，中间显示当前成员的近期任务与回复，右侧可以查看任务、反馈、工作流和文件日志。点击常用指令会填入草稿，确认后再发送。
+  - 顶部可切换「工作台」「2D 办公室」「大楼总览」。工作台和办公室共用对话对象和草稿，进入或离开大楼群发前会提示处理未发送的内容。
+  - **2D 办公室**里鼠标会变成鞭子。单击或连续点击工位人物只播放抽击动画，单击铭牌切换对话对象。右键人物（触屏长按，键盘 Shift+F10）打开操作菜单，可选择和 TA 对话、配置与记忆、查看反馈、抽一鞭。点击空桌添加专员。连线显示实际派单、送审和退回修复的方向。直通对话不显示主管派单连线。
   - **任务动态 → 成员进度**按角色显示目标、当前步骤、后续排队数和最近结果。单击成员行或任务标题打开详情，核对复查问题、验证依据和处理人。完整调度指令和复查原文可展开查看。
   - **员工反馈**优先展示正在执行或待审批的任务。展开「后续排队」查看执行顺序，「全文与过程」可查看历史回复和操作记录。
   - **大楼总览视图**：多层立体剖面办公楼，实时展示各楼层成员状态；在总览视图发送目标将自动**向所有楼层主管并行广播**。
@@ -218,7 +220,7 @@ sequenceDiagram
 | `packages/shared`           | `@agent-office/shared`           | 跨端零依赖 TypeScript 契约（工作区、员工、任务、记忆、Diff、WebSocket 事件类型）                                                                                                                                                                                                    |
 | `packages/orchestrator-mcp` | `@agent-office/orchestrator-mcp` | 内置 Stdio MCP 服务器，提供 10 个基础工具：`list_room_agents`、`delegate_task`、`wait_for_tasks`、`check_task_status`、`recall_task_log`、`ask_user`、`read_memory`、`record_memory`、`evolve_playbook`、`recall_lessons`，以及工作流工具 `start_workflow`、`check_workflow_status` |
 | `apps/server`               | `@agent-office/server`           | NestJS 11 + `@nestjs/platform-ws` + Node 22 原生 `node:sqlite` 后端服务与 CLI 运行时                                                                                                                                                                                                |
-| `apps/web`                  | `@agent-office/web`              | React 19 + Vite 6 + Zustand 5 前端界面（2.5D 等轴测大楼/办公区、记忆与能力中心）                                                                                                                                                                                                    |
+| `apps/web`                  | `@agent-office/web`              | React 19 + Vite 8 + Zustand 5。工作台采用 Tailwind CSS 4、shadcn/ui、Radix UI 和 Lucide，2D 办公室采用 SVG 与 WebP 角色图集                                                                                                                                                                                                    |
 | `apps/desktop`              | `@agent-office/desktop`          | Electron 45 桌面端宿主（内嵌独立打包后端、原生文件夹选择、系统浏览器联动与安装包构建）                                                                                                                                                                                              |
 | `tests/`                    | —                                | 基于 Node 原生 `node:test` 的楼层模型、Super-Agent 编排、长期记忆及安全加固集成测试                                                                                                                                                                                                 |
 
@@ -230,7 +232,7 @@ sequenceDiagram
 
 ### 1. 环境准备
 
-- **Node.js**：`>= 22.6.0`（使用内置 `node:sqlite` 与 `--experimental-strip-types`）
+- **Node.js**：`>= 22.12.0`（Vite 8、内置 `node:sqlite` 与 `--experimental-strip-types`）
 - **包管理器**：`pnpm >= 10`
 - **Git**：`>= 2.30`（用于专员 Git Worktree 分支隔离与三方合并）
 - **AI CLI 引擎**（至少安装并完成本机登录其一）：

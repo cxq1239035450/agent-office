@@ -12,7 +12,6 @@ import { api } from "./api/client";
 import type { AgentWorkbenchTab } from "./components/AgentConfigModal";
 import type { CapabilityPage } from "./components/AbilityCenter";
 import { ApprovalCards } from "./components/ApprovalCards";
-import { BuildingStage } from "./components/BuildingStage";
 import { CreateRoomDialog } from "./components/CreateRoomDialog";
 import { FloatingCommandDock } from "./components/FloatingCommandDock";
 import {
@@ -22,7 +21,7 @@ import {
 import { StudioHeader, type OfficeView } from "./components/StudioHeader";
 import { StudioWelcome } from "./components/StudioWelcome";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
-import { StudioScene } from "./components/StudioScene";
+import { MemberWorkbench } from "./components/MemberWorkbench";
 import { isActiveTask } from "./components/agentFeedbackModel";
 import "./styles/studioHome.css";
 import { Icon } from "./components/Icon";
@@ -34,6 +33,14 @@ import { resolveQuickPrompts } from "./quickPrompts";
 import { getDraftPrompt, setDraftPrompt } from "./store/draftStore";
 import { useOfficeStore } from "./store/officeStore";
 
+const BuildingStage = lazy(() =>
+  import("./components/BuildingStage").then((m) => ({
+    default: m.BuildingStage,
+  })),
+);
+const StudioScene = lazy(() =>
+  import("./components/StudioScene").then((m) => ({ default: m.StudioScene })),
+);
 const AgentConfigModal = lazy(() =>
   import("./components/AgentConfigModal").then((m) => ({
     default: m.AgentConfigModal,
@@ -72,8 +79,13 @@ export function App() {
   const selectRoom = useOfficeStore((state) => state.selectRoom);
   const selectAgent = useOfficeStore((state) => state.selectAgent);
 
-  const { leftCollapsed, rightCollapsed, toggleLeft, toggleRight } =
-    usePanelCollapse();
+  const {
+    leftCollapsed,
+    rightCollapsed,
+    toggleLeft,
+    toggleRight,
+    closeNavigation,
+  } = usePanelCollapse();
 
   const [error, setError] = useState("");
   const [showCreate, setShowCreate] = useState(false);
@@ -81,7 +93,7 @@ export function App() {
   const [capabilityPage, setCapabilityPage] = useState<CapabilityPage | null>(
     null,
   );
-  const [view, setView] = useState<OfficeView>("studio");
+  const [view, setView] = useState<OfficeView>("workbench");
 
   const [taskRevision, setTaskRevision] = useState(0);
   const refreshTasks = useCallback(() => setTaskRevision((v) => v + 1), []);
@@ -97,6 +109,7 @@ export function App() {
   const tasks = snapshot?.tasks ?? NO_TASKS;
   const approvals = snapshot?.approvals;
   const [zoom, setZoom] = useState(1);
+  const [studioZoom, setStudioZoom] = useState(100);
   const [preview, setPreview] = useState(false);
   const [previewRoom, setPreviewRoom] = useState("preview-3");
   const [previewAgent, setPreviewAgent] = useState<string | null>(null);
@@ -135,7 +148,7 @@ export function App() {
     : selectedRoom && dockAgent
       ? `${selectedRoom.id}:${dockAgent.id}`
       : "";
-  const output = outputs[runKey];
+  const output = preview ? undefined : outputs[runKey];
   const canShowDock = isBuildingBroadcast
     ? visibleRooms.length > 0
     : Boolean(selectedRoom);
@@ -165,36 +178,37 @@ export function App() {
     if (rightCollapsed) toggleRight(true);
   };
 
-  const chooseRoom = useEventCallback(
-    (id: string, enterStudio = view === "studio") => {
-      if (
-        id !== roomId &&
-        getDraftPrompt().trim() &&
-        !window.confirm("切换工作区会放弃当前未发送的内容，继续？")
-      )
-        return false;
-      if (id !== roomId) {
-        setDraftPrompt("");
-        setShowOutput(false);
-        if (preview) {
-          setPreviewRoom(id);
-          setPreviewAgent(null);
-        } else selectRoom(id);
-      }
-      if (enterStudio) setView("studio");
-      setTab("overview");
-      return true;
-    },
-  );
+  const chooseRoom = useEventCallback((id: string, enterStudio: boolean) => {
+    const changesTarget = id !== roomId || (isBuildingBroadcast && enterStudio);
+    if (
+      changesTarget &&
+      getDraftPrompt().trim() &&
+      !window.confirm("切换工作区会放弃当前未发送的内容，继续？")
+    )
+      return false;
+    if (changesTarget) {
+      setDraftPrompt("");
+      setShowOutput(false);
+      if (preview) {
+        setPreviewRoom(id);
+        setPreviewAgent(null);
+      } else selectRoom(id);
+    }
+    if (enterStudio && view === "building") setView("studio");
+    setTab("overview");
+    return true;
+  });
 
   const chooseAgent = useEventCallback((id: string, member: string) => {
+    const changesTarget =
+      isBuildingBroadcast || id !== roomId || member !== dockAgent?.id;
     if (
-      (id !== roomId || member !== dockAgent?.id) &&
+      changesTarget &&
       getDraftPrompt().trim() &&
       !window.confirm("切换沟通对象会放弃当前未发送的内容，继续？")
     )
       return false;
-    if (id !== roomId || member !== dockAgent?.id) {
+    if (changesTarget) {
       setDraftPrompt("");
       setShowOutput(false);
     }
@@ -202,7 +216,7 @@ export function App() {
       setPreviewRoom(id);
       setPreviewAgent(member);
     } else selectAgent(id, member);
-    setView("studio");
+    if (view === "building") setView("workbench");
     setTab((current) => (current === "feedback" ? current : "overview"));
     return true;
   });
@@ -286,6 +300,10 @@ export function App() {
     }
   }
 
+  const revealFailedDispatch = useEventCallback((key: string) => {
+    if (!preview && key === runKey) setShowOutput(true);
+  });
+
   async function handleSubmitPrompt(text: string) {
     if (preview || !text) return;
 
@@ -317,7 +335,7 @@ export function App() {
     if (!selectedRoom || !dockAgent) return;
     const key = runKey;
     setRuns((v) => ({ ...v, [key]: true }));
-    setShowOutput(true);
+    setShowOutput(view !== "workbench");
     try {
       const { task } = await api.dispatchTask(selectedRoom.id, dockAgent.id, {
         prompt: text,
@@ -335,6 +353,7 @@ export function App() {
       }));
     } catch (e) {
       setOutputs((v) => ({ ...v, [key]: `派发失败：${message(e)}` }));
+      revealFailedDispatch(key);
     } finally {
       setRuns((v) => ({ ...v, [key]: false }));
     }
@@ -350,15 +369,20 @@ export function App() {
     .join(" ");
 
   const pendingApprovals = useMemo(
-    () => (approvals ?? []).filter((approval) => approval.roomId === roomId),
-    [approvals, roomId],
+    () =>
+      preview
+        ? []
+        : (approvals ?? []).filter((approval) => approval.roomId === roomId),
+    [approvals, roomId, preview],
   );
   const visibleTasks = useMemo(
     () =>
-      tasks
-        .filter((t) => t.roomId === roomId)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    [tasks, roomId],
+      preview
+        ? NO_TASKS
+        : tasks
+            .filter((t) => t.roomId === roomId)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [tasks, roomId, preview],
   );
   // Scene and dock represent people, not queue entries. Preserve FIFO for a queue without a runner.
   const activeRoomTasks = useMemo(() => {
@@ -397,7 +421,7 @@ export function App() {
     setDraftPrompt("");
     setShowOutput(false);
     setPreview((value) => !value);
-    setView("studio");
+    if (view === "building") setView("workbench");
     setTab("overview");
   };
 
@@ -407,7 +431,7 @@ export function App() {
     }
   });
   const handleSidebarRoom = useEventCallback((id: string) => {
-    chooseRoom(id);
+    if (chooseRoom(id, true)) closeNavigation();
   });
   const handleBuildingRoom = useEventCallback((id: string) => {
     chooseRoom(id, false);
@@ -446,7 +470,7 @@ export function App() {
             onClose={() => setWorkbenchModal(null)}
             onRefreshRoom={refreshRoom}
             onSelectCreatedAgent={(createdId) =>
-              selectAgent(selectedRoom.id, createdId)
+              chooseAgent(selectedRoom.id, createdId)
             }
             onOpenGlobalLibrary={(p, returnAgentId) => {
               setWorkbenchModal(null);
@@ -527,10 +551,27 @@ export function App() {
         )}
       </Suspense>
       <StudioHeader
+        connection={connection}
+        folderPath={view !== "building" ? selectedRoom?.folderPath : undefined}
+        leftCollapsed={leftCollapsed}
+        onToggleLeft={toggleLeft}
         onRefreshHealth={refreshHealth}
         tasks={tasks}
         view={view}
-        onViewChange={setView}
+        onViewChange={(next) => {
+          // Never carry a private instruction across the broadcast boundary.
+          if ((next === "building") !== isBuildingBroadcast) {
+            if (
+              getDraftPrompt().trim() &&
+              !window.confirm("切换群发与单独对话会放弃当前草稿，继续？")
+            )
+              return;
+            setDraftPrompt("");
+            setShowOutput(false);
+          }
+          closeNavigation();
+          setView(next);
+        }}
         health={health}
         healthFailed={healthFailed}
         previewUrl={selectedRoom?.previewUrl}
@@ -553,12 +594,76 @@ export function App() {
         preview={preview}
         collapsed={leftCollapsed}
         onToggle={toggleLeft}
+        selectedAgentId={view !== "building" ? dockAgent?.id : undefined}
+        onAgent={(id) => {
+          if (selectedRoom && chooseAgent(selectedRoom.id, id)) {
+            setView("workbench");
+            closeNavigation();
+          }
+        }}
+        onInspect={openInspectorTab}
         onRoom={handleSidebarRoom}
-        onCreate={startCreate}
+        onCreate={() => {
+          closeNavigation();
+          startCreate();
+        }}
       />
+      {!leftCollapsed && (
+        <button
+          type="button"
+          className="panel-scrim nav-scrim"
+          aria-label="关闭工作区导航"
+          onClick={closeNavigation}
+        />
+      )}
+      {!rightCollapsed && (
+        <button
+          type="button"
+          className="panel-scrim inspector-scrim"
+          aria-label="关闭任务抽屉"
+          onClick={() => toggleRight(false)}
+        />
+      )}
 
       <main className="studio-main">
-        {tasksError && !showCreate && (
+        {selectedRoom && view === "studio" && (
+          <div className="studio-scene-bar">
+            <Icon name="folder" size={15} />
+            <strong>{selectedRoom.name}</strong>
+            <span>{selectedRoom.agents.length} 位成员</span>
+            <div
+              className="scene-controls"
+              role="group"
+              aria-label="办公区缩放"
+            >
+              <button
+                type="button"
+                aria-label="缩小办公区"
+                disabled={studioZoom <= 70}
+                onClick={() => setStudioZoom((z) => z - 10)}
+              >
+                <Icon name="minus" size={14} />
+              </button>
+              <button
+                type="button"
+                aria-label="重置办公区缩放"
+                title="适应窗口"
+                onClick={() => setStudioZoom(100)}
+              >
+                {studioZoom}%
+              </button>
+              <button
+                type="button"
+                aria-label="放大办公区"
+                disabled={studioZoom >= 180}
+                onClick={() => setStudioZoom((z) => z + 10)}
+              >
+                <Icon name="plus" size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+        {tasksError && !preview && !showCreate && (
           <div className="error-banner" role="alert">
             <span>{tasksError}</span>
             <button type="button" onClick={refreshTasks}>
@@ -574,35 +679,61 @@ export function App() {
             </button>
           </div>
         )}
-        <div className="studio-stage-canvas">
-          {view === "building" ? (
-            <BuildingStage
-              zoom={zoom}
-              onZoomChange={setZoom}
-              rooms={visibleRooms}
-              selectedRoomId={roomId}
-              selectedAgentId={agentId}
-              preview={preview}
-              onRoom={handleBuildingRoom}
-              onEnter={handleBuildingEnter}
-              onAgent={chooseAgent}
-              onCreate={startCreate}
-            />
-          ) : selectedRoom ? (
-            <StudioScene
-              room={selectedRoom}
-              activeTasks={activeRoomTasks}
-              tasks={visibleTasks}
-              selectedAgentId={agentId}
-              preview={preview}
-              onAgent={handleSceneAgent}
-              onConfigureAgent={preview ? undefined : handleSceneConfigure}
-              onOpenFeedback={preview ? undefined : handleSceneFeedback}
-              onEmptySeat={preview ? undefined : handleEmptySeat}
-            />
-          ) : (
-            <StudioWelcome onCreate={startCreate} onPreview={togglePreview} />
-          )}
+        <div
+          className="studio-stage-canvas"
+          style={{ "--studio-zoom": studioZoom / 100 } as React.CSSProperties}
+        >
+          <Suspense
+            fallback={
+              <p className="m-auto text-muted-foreground" role="status">
+                正在加载场景…
+              </p>
+            }
+          >
+            {view === "building" ? (
+              <BuildingStage
+                zoom={zoom}
+                onZoomChange={setZoom}
+                rooms={visibleRooms}
+                selectedRoomId={roomId}
+                selectedAgentId={agentId}
+                preview={preview}
+                onRoom={handleBuildingRoom}
+                onEnter={handleBuildingEnter}
+                onAgent={chooseAgent}
+                onCreate={startCreate}
+              />
+            ) : selectedRoom && view === "workbench" ? (
+              <MemberWorkbench
+                key={`${selectedRoom.id}:${dockAgent?.id}:${preview}`}
+                room={selectedRoom}
+                agent={dockAgent}
+                tasks={visibleTasks}
+                preview={preview}
+                loading={tasksLoading}
+                prompts={availableQuickPrompts}
+                onSelect={handleSceneAgent}
+                onOpenTask={openTaskDetail}
+                onSettings={handleSceneConfigure}
+                onOffice={() => setView("studio")}
+                onFeedback={() => openInspectorTab("feedback")}
+              />
+            ) : selectedRoom ? (
+              <StudioScene
+                room={selectedRoom}
+                activeTasks={activeRoomTasks}
+                tasks={visibleTasks}
+                selectedAgentId={agentId}
+                preview={preview}
+                onAgent={handleSceneAgent}
+                onConfigureAgent={preview ? undefined : handleSceneConfigure}
+                onOpenFeedback={preview ? undefined : handleSceneFeedback}
+                onEmptySeat={preview ? undefined : handleEmptySeat}
+              />
+            ) : (
+              <StudioWelcome onCreate={startCreate} onPreview={togglePreview} />
+            )}
+          </Suspense>
         </div>
 
         {canShowDock && (
@@ -613,7 +744,7 @@ export function App() {
             selectedRoom={selectedRoom}
             dockAgent={dockAgent}
             isPassThrough={isPassThrough}
-            dispatching={!!runs[runKey]}
+            dispatching={!preview && !!runs[runKey]}
             activeWorkerTasks={activeWorkerTasks}
             tasks={visibleTasks}
             connection={connection}
@@ -685,7 +816,7 @@ export function App() {
           selectRoom(created.id);
           setDraftPrompt("");
           setPreview(false);
-          setView("studio");
+          setView("workbench");
           setTab("overview");
           setShowCreate(false);
         }}

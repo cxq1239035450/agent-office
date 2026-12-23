@@ -14,7 +14,7 @@
 @agent-office/shared  (纯类型契约与角色预设常量，零第三方运行时依赖)
    ├──> @agent-office/orchestrator-mcp  (Stdio MCP Server，通过本地 HTTP API 与 server 通信)
    ├──> @agent-office/server            (NestJS 11 后端、SQLite 状态库、CLI 运行时、Worktree 与记忆引擎)
-   └──> @agent-office/web               (React 19 + Vite 6 + Zustand 5 2.5D 等轴测前端)
+   └──> @agent-office/web               (React 19 + Vite 8 + Zustand 5，工作台与 2D 办公室)
              │
              └──(连同 server + orchestrator-mcp 独立产物打包内嵌)──> @agent-office/desktop (Electron 45)
 ```
@@ -23,7 +23,7 @@
 
 ```text
 agent-office/
-├── package.json                          # 根脚本入口（dev / build / typecheck / lint / format / test / desktop:*），engines.node >= 22.6.0
+├── package.json                          # 根脚本入口（dev / build / typecheck / lint / format / test / desktop:*），engines.node >= 22.12.0
 ├── pnpm-workspace.yaml                   # Workspace 包声明（apps/*, packages/*）
 ├── tsconfig.base.json                    # 全局 TypeScript 编译基线（ES2022, strict, isolatedModules）；各包 tsconfig 均 extends 它，仅覆盖差异项
 ├── eslint.config.mjs                     # ESLint flat config（@eslint/js + typescript-eslint recommended，apps/web 追加 react-hooks）
@@ -203,7 +203,8 @@ agent-office/
    - 全局视觉遵循 **Minimalist Linear × 2.5D Isometric** 风格：浅灰白画布、高对比度边框与圆角卡片、30° 等轴测几何投影（统一复用 `IsometricPrimitives.tsx` 与 `Character.tsx`，禁止手写散乱 SVG 角色）。
    - 颜色、圆角、阴影优先复用 `styles/office.css` 与 `styles/studioHome.css` 中的 CSS 自定义属性（`--accent`、`--bg-panel`、`--border-subtle`、`--text-main` 等）。
 2. **核心交互不变量**：
-   - **办公区视图**：通过点击 2.5D 场景中的工位/人物或右侧成员列表切换沟通对象，**不在底部输入框内堆砌人员切换下拉框**。
+   - 使用 Tailwind CSS 4 与现有样式变量，主题映射在 `styles/theme.css`。通用控件复用 `components/ui` 的 shadcn/ui 与 Radix 组件，图标使用 Lucide。保留原有表单与 SVG 默认样式。
+   - **工作台和 2D 办公室**共用选中成员与草稿。点击侧栏成员进入工作台，点击工位名牌切换沟通对象。点击人物仅播放抽鞭反馈，双击不切换对象或打开详情。
    - **大楼总览视图**：底部输入框固定面向全楼所有工作区主管群发（调用 `POST /api/rooms/broadcast`）。
    - **预览模式（`preview === true`）**：仅展示内置演示数据（`PREVIEW_ROOMS`），所有会触发后端写操作或启动 CLI 的按钮必须禁用或拦截。
 3. **API、状态与无障碍规范**：

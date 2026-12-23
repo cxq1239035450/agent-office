@@ -7,14 +7,14 @@ import type {
 const LEAD_DEFAULT_PROMPTS: QuickPromptPreset[] = [
   {
     id: 'def-audit',
-    label: '🚀 拆解需求并行派单',
+    label: '拆解需求并分配任务',
     target: 'lead',
     prompt:
       '请先结合项目现状拆解可并行的子任务，通过 delegate_task 分配给对应专员执行，并在完成后汇总验收结论与关键架构认知。',
   },
   {
     id: 'def-distill',
-    label: '🧠 沉淀团队长期记忆',
+    label: '整理团队长期记忆',
     target: 'lead',
     prompt:
       '请梳理当前工作区的核心目录架构、关键脚本命令与注意事项，通过 record_memory 更新到 shared.md 公共记忆，并优化一条你的 playbook.md 派单准则。',
@@ -24,14 +24,14 @@ const LEAD_DEFAULT_PROMPTS: QuickPromptPreset[] = [
 const WORKER_DEFAULT_PROMPTS: QuickPromptPreset[] = [
   {
     id: 'def-worker-audit',
-    label: '🔍 模块现状审查与建议',
+    label: '检查模块并提出建议',
     target: 'worker',
     prompt:
       '请结合你挂载的 Skills 与长期记忆，检查本项目中与你职责相关的核心实现，列出优先级改进建议。',
   },
   {
     id: 'def-worker-mem',
-    label: '🧠 总结经验写入个人记忆',
+    label: '总结经验并更新个人记忆',
     target: 'worker',
     prompt:
       '请将你在本项目中探明的关键路径、验证步骤与避坑要点通过 record_memory / evolve_playbook 写入你的专属长期记忆文件夹。',

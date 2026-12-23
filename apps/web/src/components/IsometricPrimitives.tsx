@@ -39,44 +39,42 @@ export function IsoPlant({
   return (
     <g
       transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) scale(${scale})`}
-      stroke="#334155"
-      strokeWidth={1.3}
+      stroke="#233039"
+      strokeWidth={1.1}
       strokeLinejoin="round"
       strokeLinecap="round"
     >
       <ellipse
         cx={0}
         cy={2}
-        rx={11}
-        ry={5.5}
-        fill="rgba(15, 23, 42, 0.08)"
+        rx={13}
+        ry={6}
+        fill="rgba(33, 27, 36, 0.24)"
         stroke="none"
       />
       <path
         d="M -8 -9 L -6.5 1 C -6.5 3.5, 6.5 3.5, 6.5 1 L 8 -9 Z"
-        fill="#cbd5e1"
+        fill="#c29473"
       />
-      <ellipse cx={0} cy={-9} rx={8} ry={3.6} fill="#e2e8f0" />
-      <ellipse cx={0} cy={-9} rx={6.2} ry={2.4} fill="#64748b" stroke="none" />
+      <path d="M-7 -8L-6 0Q-5 2 0 2V-8Z" fill="#efc5a0" stroke="none" />
+      <ellipse cx={0} cy={-9} rx={8.6} ry={3.9} fill="#efcead" />
+      <ellipse cx={0} cy={-9} rx={6.8} ry={2.6} fill="#4c3d3d" stroke="none" />
       <path
-        d="M 0 -9 C -9 -15, -13 -25, -7 -30 C -2 -26, -1 -17, 0 -9 Z"
-        fill="#68a883"
+        d="M0 -9L-2 -33 M0 -13L9 -26 M0 -18L-12 -25"
+        fill="none"
+        stroke="#294c3b"
+        strokeWidth="2"
       />
+      <path d="M-1 -17Q-14 -18 -17 -30Q-2 -30 -1 -17Z" fill="#5c9a73" />
+      <path d="M0 -15Q1 -33 13 -34Q13 -20 0 -15Z" fill="#3f8568" />
+      <path d="M-1 -21Q-10 -31 -4 -41Q5 -33 -1 -21Z" fill="#80b989" />
+      <path d="M0 -10Q-5 -24 -17 -18Q-12 -9 0 -10Z" fill="#3a7b5d" />
+      <path d="M0 -10Q4 -24 16 -21Q13 -11 0 -10Z" fill="#6aa978" />
       <path
-        d="M 0 -9 C 9 -16, 13 -25, 7 -30 C 2 -26, 1 -17, 0 -9 Z"
-        fill="#52946e"
-      />
-      <path
-        d="M 0 -9 C -5 -20, -4 -33, 0 -36 C 4 -33, 5 -20, 0 -9 Z"
-        fill="#78b892"
-      />
-      <path
-        d="M 0 -10 C -11 -11, -15 -18, -11 -22 C -6 -20, -3 -14, 0 -10 Z"
-        fill="#52946e"
-      />
-      <path
-        d="M 0 -10 C 11 -11, 15 -18, 11 -22 C 6 -20, 3 -14, 0 -10 Z"
-        fill="#68a883"
+        d="M-1 -22L-3 -34 M-2 -18L-11 -25 M1 -16L9 -28 M2 -11L11 -18 M-2 -11L-11 -16"
+        stroke="#23523e"
+        fill="none"
+        opacity=".78"
       />
     </g>
   );
@@ -132,10 +130,10 @@ export function IsoWorkDesk({
     [-halfWid + 2, halfLen - 2],
   ];
 
-  const topFill = executive ? "#f3e3cc" : "#ffffff";
-  const sideLeftFill = executive ? "#dfc9ab" : "#e2e8f0";
-  const sideRightFill = executive ? "#cfb491" : "#cbd5e1";
-  const strokeColor = selected ? "#4644ce" : "#334155";
+  const topFill = executive ? "#ffdaac" : "#f9fbfd";
+  const sideLeftFill = executive ? "#caa071" : "#d9e2ec";
+  const sideRightFill = executive ? "#ae805b" : "#b3c0cc";
+  const strokeColor = "#293343";
 
   const chairPos = isoPt(o, -halfWid - 3, -4, 0);
   const spritePivot = isoPt(o, -halfWid - 1, -4, deskH);
@@ -147,7 +145,7 @@ export function IsoWorkDesk({
       {/* Ground shadow */}
       <polygon
         points={pts([s00, s10, s11, s01])}
-        fill="rgba(15, 23, 42, 0.06)"
+        fill="rgba(38, 28, 36, 0.13)"
       />
 
       {/* Active working emerald floor ring */}
@@ -159,8 +157,8 @@ export function IsoWorkDesk({
             isoPt(o, halfWid + 6, halfLen + 6, 0),
             isoPt(o, -halfWid - 9, halfLen + 6, 0),
           ])}
-          fill="rgba(16, 185, 129, 0.13)"
-          stroke="#10b981"
+          fill="rgba(25, 149, 112, 0.14)"
+          stroke="#199570"
           strokeWidth={1.5}
         />
       )}
@@ -174,9 +172,9 @@ export function IsoWorkDesk({
             isoPt(o, halfWid + 7, halfLen + 7, 0),
             isoPt(o, -halfWid - 10, halfLen + 7, 0),
           ])}
-          fill={active ? "rgba(16, 185, 129, 0.14)" : "rgba(79, 70, 229, 0.1)"}
-          stroke={active ? "#10b981" : "#6366f1"}
-          strokeWidth={1.5}
+          fill="rgba(53, 120, 220, 0.17)"
+          stroke="#3578dc"
+          strokeWidth={2}
         />
       )}
 
@@ -235,7 +233,7 @@ export function IsoWorkDesk({
             isoPt(o, halfWid - 1.5, halfLen - 2, 3),
             isoPt(o, halfWid - 1.5, -halfLen + 2, 3),
           ])}
-          fill="#d8bfa0"
+          fill="#996c47"
           stroke={strokeColor}
           strokeWidth={1.2}
           strokeLinejoin="round"
@@ -253,8 +251,8 @@ export function IsoWorkDesk({
             y1={top[1]}
             x2={bot[0]}
             y2={bot[1]}
-            stroke="#64748b"
-            strokeWidth={1.8}
+            stroke="#374356"
+            strokeWidth={2.4}
             strokeLinecap="round"
           />
         );
@@ -282,6 +280,31 @@ export function IsoWorkDesk({
         strokeWidth={1.3}
         strokeLinejoin="round"
       />
+
+      {/* Keyboard, desk mat and mouse lie on the tabletop's projected plane. */}
+      {occupied && (
+        <g
+          transform={`matrix(${COS30} ${SIN30} ${-COS30} ${SIN30} -2 -${deskH + 1})`}
+        >
+          <rect x="-6" y="-15" width="11" height="26" rx="1.2" fill="#6f7986" />
+          <rect x="-4" y="-7" width="6" height="16" rx=".6" fill="#273445" />
+          <path
+            d="M-2.5 -6V8M-.5 -6V8"
+            stroke="#bac4cf"
+            strokeWidth="1"
+            strokeDasharray="1.3 .7"
+          />
+          <ellipse
+            cx="-1.6"
+            cy="-11.5"
+            rx="2.5"
+            ry="1.8"
+            fill="#e9e4d8"
+            stroke="#3e5062"
+            strokeWidth=".6"
+          />
+        </g>
+      )}
 
       {/* 6. Monitor(s) placed along the front-right (+u) edge so they never block the character */}
       {executive ? (
@@ -319,15 +342,29 @@ export function IsoWorkDesk({
         <g
           transform={`translate(${isoPt(o, 2, halfLen - 6, deskH)[0].toFixed(1)}, ${isoPt(o, 2, halfLen - 6, deskH)[1].toFixed(1)})`}
         >
+          <path
+            d="M1 -4C6 -5 6 0 1 -1"
+            fill="none"
+            stroke="#394350"
+            strokeWidth="1.1"
+          />
           <rect
             x={-2.3}
             y={-4.6}
             width={4.6}
             height={4.6}
             rx={1}
-            fill={active ? "#818cf8" : "#cbd5e1"}
+            fill={active ? "#e48f5b" : "#acc2ce"}
             stroke="#334155"
             strokeWidth={1}
+          />
+          <ellipse
+            cy="-4.6"
+            rx="2.3"
+            ry="1"
+            fill="#654136"
+            stroke="#fff3e0"
+            strokeWidth=".6"
           />
         </g>
       )}
@@ -356,16 +393,10 @@ function IsoMonitor({
   const s2 = isoPt(o, u, v + 7, z + 12.8);
   const s3 = isoPt(o, u, v - 7, z + 12.8);
 
-  const fill = dark
-    ? active
-      ? "#3730a3"
-      : "#334155"
-    : active
-      ? "#c7d2fe"
-      : "#e2e8f0";
+  const fill = dark ? "#1d304a" : "#354963";
 
   return (
-    <g stroke="#334155" strokeWidth={1.2} strokeLinejoin="round">
+    <g stroke="#1e2838" strokeWidth={1.2} strokeLinejoin="round">
       <line
         x1={standBase[0]}
         y1={standBase[1]}
@@ -384,16 +415,16 @@ function IsoMonitor({
         strokeWidth={1}
       />
       <polygon points={pts([s0, s1, s2, s3])} fill={fill} />
-      {active && (
-        <line
-          x1={s3[0] + 1}
-          y1={s3[1] + 1.1}
-          x2={s2[0] - 1}
-          y2={s2[1] + 1.1}
-          stroke="#6366f1"
-          strokeWidth={1.5}
-        />
-      )}
+      <g
+        transform={`translate(${s2.join(" ")}) skewY(-30)`}
+        opacity={active ? 1 : 0.53}
+      >
+        <path d="M1 1.5H11" stroke={active ? "#54d6aa" : "#8296b6"} />
+        <path d="M2 4H7M4 6H10M4 8H6" stroke="#97cbef" strokeWidth=".95" />
+        {active && (
+          <path d="M8 4H10M7 8H9" stroke="#f8c78b" strokeWidth=".95" />
+        )}
+      </g>
     </g>
   );
 }

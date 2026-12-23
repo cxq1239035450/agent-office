@@ -5,7 +5,7 @@
   "description": "Multi-workspace agent office with built-in workflows and Codex, Antigravity, and Factory CLI execution engines",
   "packageManager": "pnpm@10.34.0",
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "dev": "pnpm --filter @agent-office/shared --filter @agent-office/orchestrator-mcp build && pnpm --parallel --filter @agent-office/server --filter @agent-office/web dev",

@@ -1,0 +1,228 @@
+.studio-inspector {
+  background: #fafafa;
+  container-type: inline-size;
+}
+
+.studio-home.right-collapsed .studio-inspector {
+  border-left: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.studio-inspector-nav {
+  display: flex;
+  align-items: center;
+  flex: 0 0 40px;
+  gap: 4px;
+  padding: 0 7px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.studio-inspector-nav [role='tablist'] {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.studio-inspector-nav [role='tab'] {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 6px;
+  height: 28px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  outline-offset: -3px;
+}
+
+.studio-inspector-nav [role='tab']:hover:enabled {
+  background: var(--bg-card);
+  color: var(--text-main);
+}
+
+.studio-inspector-nav [role='tab'][data-state='active'] {
+  background: var(--bg-card-hover);
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+@container (width < 340px) {
+  .studio-inspector-nav [role='tab'] {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+}
+
+@container (width < 302px) {
+  .studio-inspector-nav [role='tab'] svg {
+    display: none;
+  }
+}
+
+.studio-inspector .drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 20px;
+  flex-direction: column;
+  gap: 14px;
+  outline-offset: -2px;
+}
+
+.studio-inspector .drawer-body:not([hidden]) {
+  display: flex;
+}
+
+.studio-inspector .drawer-body:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.studio-inspector .drawer-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.studio-panel-empty {
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-muted);
+}
+
+.studio-panel-empty h2 {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.approval-banner {
+  display: grid;
+  gap: 10px;
+}
+
+.approval-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  min-width: 0;
+  padding: 11px 12px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+
+.approval-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-amber);
+}
+
+.approval-card-head span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.approval-card-desc {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-main);
+  white-space: pre-wrap;
+}
+
+.approval-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.approval-card-actions button {
+  min-height: 27px;
+  padding: 0 15px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.approval-card-actions .approval-btn-approve {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.approval-btn-approve:hover:enabled {
+  background: var(--accent-hover);
+}
+
+.approval-btn-reject:hover:enabled {
+  background: var(--bg-card-hover);
+}
+
+.studio-inspector .section-header,
+.studio-inspector .task-item-top,
+.studio-inspector .workflow-actions {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.studio-inspector .file-entry-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-inspector .workflow-panel,
+.studio-inspector .workflow-form,
+.studio-inspector .workflow-history {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 540px) {
+  .studio-inspector-nav {
+    padding-inline: 8px;
+  }
+
+  .studio-inspector .drawer-body {
+    padding-inline: 12px;
+  }
+
+  .approval-card-actions button {
+    min-height: 34px;
+  }
+
+  .studio-inspector-nav [role='tab'] {
+    height: 34px;
+  }
+}

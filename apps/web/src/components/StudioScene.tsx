@@ -161,219 +161,314 @@ const LEFT_PLANT = isoPt(ORIGIN, 26, 376, 0);
 const RIGHT_PLANT = isoPt(ORIGIN, 380, 30, 0);
 const FRONT_PLANT = isoPt(ORIGIN, 384, 384, 0);
 
+/** The window frame follows the wall projection. The skyline stays upright behind the glazing. */
+function StudioWindow({ left }: { left: boolean }) {
+  const length = left ? ROOM_V : ROOM_U;
+  const span = isoPt(ORIGIN, length, 0)[0] - ORIGIN.cx;
+  const rise = length / 2;
+  const frame = `matrix(1 ${rise / span} 0 1 0 0)`;
+  const heights = left
+    ? [38, 55, 43, 31, 65, 42, 27, 51, 33, 24, 61, 38, 48, 29, 52, 37]
+    : [52, 31, 44, 26, 57, 39, 62, 32, 22, 44, 36, 59, 28, 45, 64, 30];
+
+  return (
+    <g
+      transform={`translate(${ORIGIN.cx} ${ORIGIN.cy - WALL_H}) scale(${left ? -1 : 1} 1)`}
+    >
+      <g clipPath="url(#studioWindowClip)">
+        <rect
+          width={span}
+          height={WALL_H}
+          transform={frame}
+          fill="url(#studioSky)"
+        />
+        <path
+          d={
+            left
+              ? "M21 48h9v-4h8v-4h10v4h5v4h6v3H21Z M143 123h8v-5h16v-4h8v5h7v4h9v3h-48Z M292 213h12v-5h14v5h9v4h-35Z"
+              : "M68 78h12v-5h9v-5h13v6h7v4h11v3H68Z M218 163h8v-7h20v7h12v4h-40Z"
+          }
+          fill="#fff"
+          opacity=".78"
+        />
+        {/* Pale distant buildings and a second layer of glazed towers. */}
+        {heights.map((h, i) => {
+          const x = (i * span) / heights.length;
+          const y = WALL_H + (x * rise) / span - (92 - h);
+          return (
+            <rect
+              key={i}
+              x={x}
+              y={y}
+              width={span / heights.length + 1}
+              height={100}
+              fill="#afcde0"
+              opacity=".62"
+            />
+          );
+        })}
+        {heights.map((height, i) => {
+          const w = span / heights.length;
+          const x = i * w;
+          const y = WALL_H + (x * rise) / span - height;
+          return (
+            <g key={i} transform={`translate(${x} ${y})`}>
+              {height > 54 && (
+                <>
+                  <path
+                    d="M5 1V-5H16V1 M10 -5V-17"
+                    stroke="#91adc3"
+                    strokeWidth="1.6"
+                    fill="#91adc3"
+                  />
+                  <circle cx={10} cy={-17} r={1.25} fill="#d68670" />
+                </>
+              )}
+              <rect
+                width={w + 1}
+                height={height + 16}
+                fill={i % 3 === 0 ? "#9db9ce" : "#b6d0df"}
+              />
+              <rect
+                width={6}
+                height={height + 16}
+                fill="#6b95b2"
+                opacity=".34"
+              />
+              <rect
+                x={2}
+                y={3}
+                width={w - 4}
+                height={height + 13}
+                fill="url(#studioLights)"
+              />
+            </g>
+          );
+        })}
+        <g transform={frame} fill="#ffffff">
+          <path
+            d="M39 0H55L28 98H12Z M61 0H65L38 98H34Z M236 0H266L239 98H209Z M311 0H316L289 98H284Z"
+            opacity=".29"
+          />
+          {!left && (
+            <rect width={span} height={WALL_H} fill="#527a9d" opacity=".11" />
+          )}
+        </g>
+      </g>
+      <g transform={frame} strokeLinejoin="round">
+        <rect
+          width={span}
+          height={WALL_H}
+          fill="none"
+          stroke="#435870"
+          strokeWidth={2.5}
+        />
+        {Array.from({ length: 6 }, (_, i) => (
+          <g key={i} transform={`translate(${(i * span) / 5} 0)`}>
+            <path d={`M0 0V${WALL_H}`} stroke="#556f86" strokeWidth={3} />
+            <path d={`M1 0V${WALL_H}`} stroke="#e3f2fa" strokeWidth={1} />
+          </g>
+        ))}
+        <rect
+          y={WALL_H - 7}
+          width={span}
+          height={7}
+          fill="#b2c0ca"
+          stroke="#576e80"
+        />
+        <path
+          d={`M0 ${WALL_H - 7}H${span}`}
+          stroke="#f6fbff"
+          strokeWidth={1.8}
+        />
+        <path d={`M0 0H${span}`} stroke="#859caf" strokeWidth={1.4} />
+      </g>
+    </g>
+  );
+}
+
 /** Floor slab, glass walls and corner plants never depend on props, so they render once. */
 const StudioRoomShell = memo(function StudioRoomShell() {
+  const left = isoPt(ORIGIN, 0, ROOM_V);
+  const right = isoPt(ORIGIN, ROOM_U, 0);
+  const front = isoPt(ORIGIN, ROOM_U, ROOM_V);
+  const span = right[0] - ORIGIN.cx;
+  const lamp = isoPt(ORIGIN, 16, 302);
+  const shelves = isoPt(ORIGIN, 322, 18);
   return (
-    <>
+    <g aria-hidden="true">
       <defs>
-        <linearGradient id="wsGlassLeft" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#dff3fc" stopOpacity="0.55" />
-          <stop offset="55%" stopColor="#bce3f5" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="#e0f2fe" stopOpacity="0.5" />
+        <linearGradient id="studioSky" x1="0" x2="0" y1="0" y2="1">
+          <stop stopColor="#a4d5f0" />
+          <stop offset=".52" stopColor="#e1f4fd" />
+          <stop offset="1" stopColor="#fef9ed" />
         </linearGradient>
-        <linearGradient id="wsGlassRight" x1="1" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#dff3fc" stopOpacity="0.52" />
-          <stop offset="55%" stopColor="#c5e8f7" stopOpacity="0.32" />
-          <stop offset="100%" stopColor="#e0f2fe" stopOpacity="0.48" />
-        </linearGradient>
+        <clipPath id="studioWindowClip">
+          <polygon
+            points={pts([
+              [0, 0],
+              [span, ROOM_U / 2],
+              [span, ROOM_U / 2 + WALL_H],
+              [0, WALL_H],
+            ])}
+          />
+        </clipPath>
+        <pattern
+          id="studioLights"
+          patternUnits="userSpaceOnUse"
+          width="41"
+          height="35"
+        >
+          <path
+            d="M1 2h3m6 0h3M20 9h4M33 9h4M8 16h3M16 16h3M28 23h3M10 30h4M34 30h3"
+            stroke="#688faa"
+            strokeWidth={2}
+            opacity=".49"
+          />
+          <path
+            d="M26 2h4M1 9h3M33 16h4M16 23h3M21 23h3M3 30h3"
+            stroke="#e7f6fd"
+            strokeWidth={2.4}
+            opacity=".87"
+          />
+        </pattern>
+        <pattern
+          id="studioOak"
+          patternUnits="userSpaceOnUse"
+          width="112"
+          height="64"
+        >
+          <rect width="112" height="64" fill="#e7d7c3" />
+          <path
+            d="M0 0H34V16H0Z M62 32H112V48H62Z"
+            fill="#fff9ea"
+            opacity=".24"
+          />
+          <path
+            d="M0 16H86V32H0Z M18 48H112V64H18Z"
+            fill="#a57c59"
+            opacity=".09"
+          />
+          <path
+            d="M0 1H112 M0 17H112 M0 33H112 M0 49H112"
+            stroke="#fffdf4"
+            strokeOpacity=".48"
+          />
+          <path
+            d="M0 0H112 M0 16H112 M0 32H112 M0 48H112 M34 0V16 M86 16V32 M62 32V48 M18 48V64"
+            stroke="#9e8267"
+            strokeOpacity=".4"
+            strokeWidth=".8"
+          />
+          <path
+            d="M7 6H24 M49 11H70 M77 11H95 M23 27H51 M73 22H80 M8 38H42 M68 42H88 M36 56H75 M79 56H99"
+            stroke="#8c6e51"
+            opacity=".13"
+            strokeLinecap="round"
+          />
+        </pattern>
+        <radialGradient id="studioDaylight" r=".7">
+          <stop stopColor="#fff7ea" stopOpacity=".34" />
+          <stop offset=".65" stopColor="#fdf5e8" stopOpacity=".12" />
+          <stop offset="1" stopColor="#586477" stopOpacity=".17" />
+        </radialGradient>
+        <radialGradient id="studioLamp">
+          <stop stopColor="#ffd98e" stopOpacity=".52" />
+          <stop offset="1" stopColor="#ffd98e" stopOpacity="0" />
+        </radialGradient>
       </defs>
-
-      {/* Soft ambient ground shadow beneath slab */}
       <polygon
-        points={pts([
-          isoPt(ORIGIN, -6, -6, -SLAB_T - 4),
-          isoPt(ORIGIN, ROOM_U + 10, -6, -SLAB_T - 4),
-          isoPt(ORIGIN, ROOM_U + 10, ROOM_V + 10, -SLAB_T - 4),
-          isoPt(ORIGIN, -6, ROOM_V + 10, -SLAB_T - 4),
-        ])}
-        fill="rgba(15, 23, 42, 0.055)"
+        points={pts([left, front, right, isoPt(ORIGIN, 0, 0)])}
+        transform={`translate(0 ${SLAB_T + 5})`}
+        fill="#273c53"
+        opacity=".1"
       />
-
-      {/* Extruded Floor Slab Edges */}
-      <polygon
-        points={pts([
-          isoPt(ORIGIN, 0, ROOM_V, 0),
-          isoPt(ORIGIN, ROOM_U, ROOM_V, 0),
-          isoPt(ORIGIN, ROOM_U, ROOM_V, -SLAB_T),
-          isoPt(ORIGIN, 0, ROOM_V, -SLAB_T),
-        ])}
-        fill="#e5d5c0"
-        stroke="#334155"
-        strokeWidth={1.35}
-        strokeLinejoin="round"
-      />
-      <polygon
-        points={pts([
-          isoPt(ORIGIN, ROOM_U, 0, 0),
-          isoPt(ORIGIN, ROOM_U, ROOM_V, 0),
-          isoPt(ORIGIN, ROOM_U, ROOM_V, -SLAB_T),
-          isoPt(ORIGIN, ROOM_U, 0, -SLAB_T),
-        ])}
-        fill="#d4c1a9"
-        stroke="#334155"
-        strokeWidth={1.35}
-        strokeLinejoin="round"
-      />
-
-      {/* Blonde Oak Plank Floor */}
-      <polygon
-        points={pts([
-          isoPt(ORIGIN, 0, 0, 0),
-          isoPt(ORIGIN, ROOM_U, 0, 0),
-          isoPt(ORIGIN, ROOM_U, ROOM_V, 0),
-          isoPt(ORIGIN, 0, ROOM_V, 0),
-        ])}
-        fill="#f5e9d7"
-        stroke="#334155"
-        strokeWidth={1.35}
-        strokeLinejoin="round"
-      />
-      {[52, 104, 156, 208, 260, 312, 364].map((pv) => {
-        const a = isoPt(ORIGIN, 0, pv, 0);
-        const b = isoPt(ORIGIN, ROOM_U, pv, 0);
-        return (
-          <line
-            key={pv}
-            x1={a[0]}
-            y1={a[1]}
-            x2={b[0]}
-            y2={b[1]}
-            stroke="#ebdcc7"
-            strokeWidth={1}
-          />
-        );
-      })}
-
-      {/* Back-Left Panoramic Glass Curtain Wall */}
-      <polygon
-        points={pts([
-          isoPt(ORIGIN, 0, 0, 0),
-          isoPt(ORIGIN, 0, ROOM_V, 0),
-          isoPt(ORIGIN, 0, ROOM_V, WALL_H),
-          isoPt(ORIGIN, 0, 0, WALL_H),
-        ])}
-        fill="url(#wsGlassLeft)"
-        stroke="#334155"
-        strokeWidth={1.35}
-        strokeLinejoin="round"
-      />
-      {[83, 166, 249, 332].map((mv) => {
-        const b = isoPt(ORIGIN, 0, mv, 0);
-        const t = isoPt(ORIGIN, 0, mv, WALL_H);
-        return (
-          <line
-            key={`ml-${mv}`}
-            x1={b[0]}
-            y1={b[1]}
-            x2={t[0]}
-            y2={t[1]}
-            stroke="#64748b"
-            strokeWidth={1.05}
-            strokeOpacity={0.65}
-          />
-        );
-      })}
-      {/* Left wall baseboard */}
-      <polygon
-        points={pts([
-          isoPt(ORIGIN, 0, 0, 0),
-          isoPt(ORIGIN, 0, ROOM_V, 0),
-          isoPt(ORIGIN, 0, ROOM_V, 6),
-          isoPt(ORIGIN, 0, 0, 6),
-        ])}
-        fill="#e2e8f0"
-        stroke="#475569"
-        strokeWidth={0.9}
-      />
-      {/* Glass reflection streaks */}
-      <line
-        x1={isoPt(ORIGIN, 0, 44, WALL_H - 16)[0]}
-        y1={isoPt(ORIGIN, 0, 44, WALL_H - 16)[1]}
-        x2={isoPt(ORIGIN, 0, 68, 18)[0]}
-        y2={isoPt(ORIGIN, 0, 68, 18)[1]}
-        stroke="#ffffff"
-        strokeWidth={2.4}
-        strokeOpacity={0.65}
-      />
-      <line
-        x1={isoPt(ORIGIN, 0, 210, WALL_H - 16)[0]}
-        y1={isoPt(ORIGIN, 0, 210, WALL_H - 16)[1]}
-        x2={isoPt(ORIGIN, 0, 234, 18)[0]}
-        y2={isoPt(ORIGIN, 0, 234, 18)[1]}
-        stroke="#ffffff"
-        strokeWidth={2.4}
-        strokeOpacity={0.6}
-      />
-
-      {/* Back-Right Panoramic Glass Curtain Wall */}
-      <polygon
-        points={pts([
-          isoPt(ORIGIN, 0, 0, 0),
-          isoPt(ORIGIN, ROOM_U, 0, 0),
-          isoPt(ORIGIN, ROOM_U, 0, WALL_H),
-          isoPt(ORIGIN, 0, 0, WALL_H),
-        ])}
-        fill="url(#wsGlassRight)"
-        stroke="#334155"
-        strokeWidth={1.35}
-        strokeLinejoin="round"
-      />
-      {[83, 166, 249, 332].map((mu) => {
-        const b = isoPt(ORIGIN, mu, 0, 0);
-        const t = isoPt(ORIGIN, mu, 0, WALL_H);
-        return (
-          <line
-            key={`mr-${mu}`}
-            x1={b[0]}
-            y1={b[1]}
-            x2={t[0]}
-            y2={t[1]}
-            stroke="#64748b"
-            strokeWidth={1.05}
-            strokeOpacity={0.65}
-          />
-        );
-      })}
-      {/* Right wall baseboard */}
-      <polygon
-        points={pts([
-          isoPt(ORIGIN, 0, 0, 0),
-          isoPt(ORIGIN, ROOM_U, 0, 0),
-          isoPt(ORIGIN, ROOM_U, 0, 6),
-          isoPt(ORIGIN, 0, 0, 6),
-        ])}
-        fill="#dbe4ee"
-        stroke="#475569"
-        strokeWidth={0.9}
-      />
-      <line
-        x1={isoPt(ORIGIN, 108, 0, WALL_H - 16)[0]}
-        y1={isoPt(ORIGIN, 108, 0, WALL_H - 16)[1]}
-        x2={isoPt(ORIGIN, 134, 0, 18)[0]}
-        y2={isoPt(ORIGIN, 134, 0, 18)[1]}
-        stroke="#ffffff"
-        strokeWidth={2.4}
-        strokeOpacity={0.6}
-      />
-
-      {/* Top Glass Wall Coping Rim */}
+      <g stroke="#445468" strokeWidth={1.3} strokeLinejoin="round">
+        <polygon
+          points={pts([
+            left,
+            front,
+            isoPt(ORIGIN, ROOM_U, ROOM_V, -SLAB_T),
+            isoPt(ORIGIN, 0, ROOM_V, -SLAB_T),
+          ])}
+          fill="#cbb8a2"
+        />
+        <polygon
+          points={pts([
+            right,
+            front,
+            isoPt(ORIGIN, ROOM_U, ROOM_V, -SLAB_T),
+            isoPt(ORIGIN, ROOM_U, 0, -SLAB_T),
+          ])}
+          fill="#af9e8c"
+        />
+      </g>
+      <g
+        transform={`matrix(${span / ROOM_U} .5 ${-span / ROOM_U} .5 ${ORIGIN.cx} ${ORIGIN.cy})`}
+      >
+        <rect width={ROOM_U} height={ROOM_V} fill="url(#studioOak)" />
+        <rect
+          width={ROOM_U}
+          height={ROOM_V}
+          fill="url(#studioDaylight)"
+          stroke="#7d6b57"
+          strokeWidth={2}
+        />
+      </g>
       <polyline
-        points={pts([
-          isoPt(ORIGIN, 0, ROOM_V, WALL_H),
-          isoPt(ORIGIN, 0, 0, WALL_H),
-          isoPt(ORIGIN, ROOM_U, 0, WALL_H),
-        ])}
+        points={pts([left, front, right])}
         fill="none"
-        stroke="#1e293b"
-        strokeWidth={1.8}
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        stroke="#f8ecd6"
+        strokeWidth={1.6}
       />
-
-      {/* Back-corner & side potted plants */}
+      <StudioWindow left />
+      <StudioWindow left={false} />
+      {/* Reading lamp and low bookcase along the glass, set back from the workstations. */}
+      <g transform={`translate(${lamp.join(" ")})`}>
+        <ellipse cx="0" cy="0" rx="24" ry="12" fill="url(#studioLamp)" />
+        <ellipse rx={8} ry={4} fill="#3b4757" stroke="#172534" />
+        <path d="M0 0V-48" stroke="#2b3644" strokeWidth={2.8} />
+        <circle cy={-45} r={36} fill="url(#studioLamp)" />
+        <path
+          d="M-12 -38L-8 -52Q0 -56 8 -52L12 -38Z"
+          fill="#f5c482"
+          stroke="#654535"
+        />
+        <ellipse cy={-38} rx={12} ry={3.7} fill="#fff0be" stroke="#996d42" />
+      </g>
+      <g
+        transform={`translate(${shelves.join(" ")})`}
+        stroke="#302e32"
+        strokeLinejoin="round"
+      >
+        <path
+          d="M-23 -12L-11 -19L34 7L23 14Z"
+          fill="#342933"
+          stroke="none"
+          opacity=".24"
+        />
+        <path d="M23 12L34 6V-14L23 -8Z" fill="#755945" />
+        <g transform="skewY(30)">
+          <rect x="-22" y="-21" width="45" height="21" fill="#977453" />
+          <rect x="-19" y="-18" width="39" height="15" fill="#493e3b" />
+          <path
+            d="M-16 -4V-16 M-5 -4V-14 M9 -4V-13"
+            stroke="#748f93"
+            strokeWidth="4"
+          />
+          <path
+            d="M-12 -4V-15 M-1 -4V-17 M13 -4L16 -15"
+            stroke="#da9665"
+            strokeWidth="3"
+          />
+          <path d="M-9 -4V-12 M4 -4V-15" stroke="#e1d1ad" strokeWidth="3" />
+        </g>
+        <path d="M-22 -34L-11 -40L34 -14L23 -8Z" fill="#dab48d" />
+      </g>
+      <IsoPlant x={shelves[0] + 12} y={shelves[1] - 21} scale={0.48} />
       <IsoPlant x={LEFT_PLANT[0]} y={LEFT_PLANT[1]} scale={1.08} />
       <IsoPlant x={RIGHT_PLANT[0]} y={RIGHT_PLANT[1]} scale={1.05} />
-    </>
+    </g>
   );
 });
 
@@ -421,8 +516,6 @@ const DispatchLink = memo(function DispatchLink({
 /** Long enough for the lash, impact burst and flinch to finish before the effect unmounts. */
 const WHIP_EFFECT_MS = 720;
 const LONG_PRESS_MS = 520;
-const MENU_WIDTH = 176;
-const MENU_HEIGHT = 196;
 
 /** Whip lash cracking onto a seated member, drawn in the station's local coordinates. */
 function WhipEffect({
@@ -525,7 +618,7 @@ const SeatStation = memo(function SeatStation({
       aria-expanded={agent ? menuOpen : undefined}
       aria-label={
         agent
-          ? `#${slot.seatNumber} ${agent.name}（${agent.title}，单击抽一鞭，右键或 Shift+F10 打开更多操作）`
+          ? `#${slot.seatNumber} ${agent.name}（${agent.title}，抽一鞭，右键或 Shift+F10 打开更多操作）`
           : onEmptySeat
             ? `工位 #${slot.seatNumber} 空闲，点击添加新专员`
             : undefined
@@ -630,14 +723,6 @@ const SeatStation = memo(function SeatStation({
   );
 });
 
-/** Stage-relative pixel position of a point in the scene's SVG coordinates. */
-function stagePoint(rect: DOMRect, [x, y]: [number, number]): MenuPoint {
-  return {
-    x: ((x - VIEW_X) / SVG_W) * rect.width,
-    y: ((y - VIEW_Y) / SVG_H) * rect.height,
-  };
-}
-
 function overlayPosition([x, y]: [number, number]): CSSProperties {
   return {
     left: `${((x - VIEW_X) / SVG_W) * 100}%`,
@@ -673,7 +758,7 @@ function SeatMenu({
   useEffect(() => {
     ref.current
       ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
-      ?.focus();
+      ?.focus({ preventScroll: true });
     const onPointer = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose(false);
     };
@@ -711,7 +796,9 @@ function SeatMenu({
       className="iso-seat-menu"
       role="menu"
       aria-label={`${agent.name} 的操作`}
-      style={{ left, top }}
+      style={
+        { "--menu-x": `${left}px`, "--menu-y": `${top}px` } as CSSProperties
+      }
       onContextMenu={(e) => e.preventDefault()}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
@@ -735,7 +822,7 @@ function SeatMenu({
       }}
     >
       <div className="iso-seat-menu-title" aria-hidden="true">
-        {agent.name}
+        <strong>{agent.name}</strong>
         <span>{agent.title}</span>
       </div>
       {actions.map((action) => (
@@ -903,7 +990,40 @@ export const StudioScene = memo(function StudioScene({
   onEmptySeat,
 }: Props) {
   const [hoveredEmptySeat, setHoveredEmptySeat] = useState<number | null>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+
+  // The containing pane can resize independently of the window. Keep the same
+  // point under its center when zooming, including after a manual pan.
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const stage = stageRef.current;
+    if (!viewport || !stage) return;
+    let x = 0.5;
+    let y = 0.5;
+    const rememberCenter = () => {
+      if (!viewport.clientWidth || !viewport.clientHeight) return;
+      x =
+        (viewport.scrollLeft + viewport.clientWidth / 2) / viewport.scrollWidth;
+      y =
+        (viewport.scrollTop + viewport.clientHeight / 2) /
+        viewport.scrollHeight;
+    };
+    const observer = new ResizeObserver(() => {
+      if (!viewport.clientWidth || !viewport.clientHeight) return;
+      viewport.scrollLeft = x * viewport.scrollWidth - viewport.clientWidth / 2;
+      viewport.scrollTop =
+        y * viewport.scrollHeight - viewport.clientHeight / 2;
+      rememberCenter();
+    });
+    observer.observe(stage);
+    observer.observe(viewport);
+    viewport.addEventListener("scroll", rememberCenter);
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener("scroll", rememberCenter);
+    };
+  }, [room.id]);
 
   // Each strike gets a new number so rapid clicks restart the animation instead of being swallowed.
   const [strikes, setStrikes] = useState<Record<string, number>>({});
@@ -945,22 +1065,19 @@ export const StudioScene = memo(function StudioScene({
   const menuTrigger = useRef<SVGGElement | null>(null);
   const openMenu = useCallback(
     (agentId: string, point: MenuPoint | null, trigger: SVGGElement) => {
-      const stage = stageRef.current;
-      const slot = slots.find((s) => s.agent?.id === agentId);
-      if (!stage || !slot) return;
-      const rect = stage.getBoundingClientRect();
-      const at = point
-        ? { x: point.x - rect.left, y: point.y - rect.top }
-        : stagePoint(rect, isoPt(ORIGIN, slot.u, slot.v, 30));
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+      const rect = viewport.getBoundingClientRect();
+      const seat = trigger.getBoundingClientRect();
       menuTrigger.current = trigger;
       setMenu({
         roomId: room.id,
         agentId,
-        left: Math.max(4, Math.min(at.x, rect.width - MENU_WIDTH - 4)),
-        top: Math.max(4, Math.min(at.y, rect.height - MENU_HEIGHT - 4)),
+        left: (point?.x ?? seat.left + seat.width / 2) - rect.left,
+        top: (point?.y ?? seat.top + seat.height / 2) - rect.top,
       });
     },
-    [room.id, slots],
+    [room.id],
   );
   const closeMenu = useCallback((restoreFocus: boolean) => {
     setMenu(null);
@@ -1025,109 +1142,114 @@ export const StudioScene = memo(function StudioScene({
       aria-label={`${room.name} 2.5D 办公区`}
     >
       <div
-        ref={stageRef}
-        className="iso-workspace-stage"
-        style={{ aspectRatio: `${SVG_W} / ${SVG_H}` } as CSSProperties}
+        className="iso-viewport"
+        ref={viewportRef}
+        onScroll={menu ? () => closeMenu(false) : undefined}
       >
-        <svg
-          viewBox={`${VIEW_X} ${VIEW_Y} ${SVG_W} ${SVG_H}`}
-          className="iso-workspace-svg"
+        <div
+          ref={stageRef}
+          className="iso-workspace-stage"
+          style={{ aspectRatio: `${SVG_W} / ${SVG_H}` } as CSSProperties}
         >
-          <StudioRoomShell />
+          <svg
+            viewBox={`${VIEW_X} ${VIEW_Y} ${SVG_W} ${SVG_H}`}
+            className="iso-workspace-svg"
+          >
+            <StudioRoomShell />
 
-          {slots.map((slot) =>
-            !slot.isLead && slot.agent ? (
-              <DispatchLink
-                key={`dispatch-link-${slot.agent.id}`}
+            {slots.map((slot) =>
+              !slot.isLead && slot.agent ? (
+                <DispatchLink
+                  key={`dispatch-link-${slot.agent.id}`}
+                  roomId={room.id}
+                  slot={slot}
+                  sender={senderFor(taskFor(slot.agent))}
+                  agent={slot.agent}
+                  preview={preview}
+                  activeTask={taskFor(slot.agent)}
+                />
+              ) : null,
+            )}
+
+            {/* 9 Isometric Workstations in Painter's Depth Order */}
+            {depthSorted.map((slot) => (
+              <SeatStation
+                key={`desk-${slot.seatNumber}`}
                 roomId={room.id}
                 slot={slot}
-                sender={senderFor(taskFor(slot.agent))}
-                agent={slot.agent}
+                selected={!!slot.agent && selectedId === slot.agent.id}
                 preview={preview}
                 activeTask={taskFor(slot.agent)}
-              />
-            ) : null,
-          )}
-
-          {/* 9 Isometric Workstations in Painter's Depth Order */}
-          {depthSorted.map((slot) => (
-            <SeatStation
-              key={`desk-${slot.seatNumber}`}
-              roomId={room.id}
-              slot={slot}
-              selected={!!slot.agent && selectedId === slot.agent.id}
-              preview={preview}
-              activeTask={taskFor(slot.agent)}
-              strike={slot.agent ? (strikes[slot.agent.id] ?? 0) : 0}
-              menuOpen={!!slot.agent && menuAgent?.id === slot.agent.id}
-              onWhip={whip}
-              onOpenMenu={openMenu}
-              onEmptySeat={onEmptySeat}
-              onHoverEmptySeat={setHoveredEmptySeat}
-            />
-          ))}
-
-          <StudioFrontPlant />
-        </svg>
-
-        {/* Single Integrated Two-Line Nameplate per Seated Member + Hover-Only Empty Seat Pill */}
-        {slots.map((slot) => {
-          if (!slot.agent) {
-            if (!onEmptySeat) return null;
-            return (
-              <EmptySeatPill
-                key={`pill-empty-${slot.seatNumber}`}
-                slot={slot}
-                visible={hoveredEmptySeat === slot.seatNumber}
+                strike={slot.agent ? (strikes[slot.agent.id] ?? 0) : 0}
+                menuOpen={!!slot.agent && menuAgent?.id === slot.agent.id}
+                onWhip={whip}
+                onOpenMenu={openMenu}
                 onEmptySeat={onEmptySeat}
                 onHoverEmptySeat={setHoveredEmptySeat}
               />
+            ))}
+
+            <StudioFrontPlant />
+          </svg>
+
+          {/* Single Integrated Two-Line Nameplate per Seated Member + Hover-Only Empty Seat Pill */}
+          {slots.map((slot) => {
+            if (!slot.agent) {
+              if (!onEmptySeat) return null;
+              return (
+                <EmptySeatPill
+                  key={`pill-empty-${slot.seatNumber}`}
+                  slot={slot}
+                  visible={hoveredEmptySeat === slot.seatNumber}
+                  onEmptySeat={onEmptySeat}
+                  onHoverEmptySeat={setHoveredEmptySeat}
+                />
+              );
+            }
+            return (
+              <SeatPill
+                key={`pill-${slot.agent.id}`}
+                roomId={room.id}
+                slot={slot}
+                agent={slot.agent}
+                tasks={tasks}
+                selected={selectedId === slot.agent.id}
+                preview={preview}
+                activeTask={taskFor(slot.agent)}
+                onAgent={onAgent}
+              />
             );
-          }
-          return (
-            <SeatPill
-              key={`pill-${slot.agent.id}`}
-              roomId={room.id}
-              slot={slot}
-              agent={slot.agent}
-              tasks={tasks}
-              selected={selectedId === slot.agent.id}
-              preview={preview}
-              activeTask={taskFor(slot.agent)}
-              onAgent={onAgent}
-            />
-          );
-        })}
+          })}
 
-        {/* Keep impact text beside the head and above the HTML nameplates. */}
-        {slots.map((slot) => {
-          const strike = slot.agent && strikes[slot.agent.id];
-          if (!strike) return null;
-          const [x, y] = isoPt(ORIGIN, slot.u, slot.v, slot.isLead ? 38 : 33);
-          return (
-            <span
-              key={`impact-${slot.seatNumber}-${strike}`}
-              className="iso-whip-text"
-              style={overlayPosition([x + 30, y])}
-              aria-hidden="true"
-            >
-              啪！
-            </span>
-          );
-        })}
-
-        {menu && menuAgent && (
-          <SeatMenu
-            key={menuAgent.id}
-            agent={menuAgent}
-            left={menu.left}
-            top={menu.top}
-            actions={menuActions(menuAgent)}
-            onAction={(key) => runMenuAction(key, menuAgent.id)}
-            onClose={closeMenu}
-          />
-        )}
+          {/* Reserve the gap beside each nameplate for its own impact text. */}
+          {slots.map((slot) => {
+            const strike = slot.agent && strikes[slot.agent.id];
+            if (!strike) return null;
+            return (
+              <span
+                key={`impact-${slot.seatNumber}-${strike}`}
+                className={`iso-whip-text${slot.isLead ? " is-lead" : ""}`}
+                style={pillPosition(slot)}
+                aria-hidden="true"
+              >
+                啪!
+              </span>
+            );
+          })}
+        </div>
       </div>
+
+      {menu && menuAgent && (
+        <SeatMenu
+          key={menuAgent.id}
+          agent={menuAgent}
+          left={menu.left}
+          top={menu.top}
+          actions={menuActions(menuAgent)}
+          onAction={(key) => runMenuAction(key, menuAgent.id)}
+          onClose={closeMenu}
+        />
+      )}
     </section>
   );
 });

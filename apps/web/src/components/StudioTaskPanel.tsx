@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from "react";
 import type { RoomConfig, TaskRecord } from "@agent-office/shared";
+import { ListChecks, UserRound } from "lucide-react";
+import { sampleTasks, type TaskRow } from "../game/preview";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import { Character } from "./Character";
 import { Icon } from "./Icon";
+import { Button } from "./ui/button";
 import { useRoomEvents } from "../store/officeStore";
 import { isActiveTask } from "./agentFeedbackModel";
 import { roleOverview, taskResult, TASK_LABELS } from "./roleOverview";
@@ -31,8 +34,6 @@ interface Props {
   children?: ReactNode;
 }
 
-type TaskRow = TaskRecord & { artifactHint?: string };
-
 const REVIEW_FILTERS = {
   pending: "待复查",
   processing: "复查或返工中",
@@ -54,126 +55,124 @@ function reviewGroup(task: TaskRow): keyof typeof REVIEW_FILTERS | undefined {
   return "attention";
 }
 
-function sampleTasks(room: RoomConfig): TaskRow[] {
-  const workers = room.agents.filter((agent) => agent.id !== room.leadAgentId);
-  const presets = [
-    {
-      prompt: "生成首屏 3D 交互布局结构",
-      artifactHint: "index-layout.tsx",
-      status: "completed" as const,
-    },
-    {
-      prompt: "精修全局响应式样式与主题变量",
-      artifactHint: "theme-tokens.css",
-      status: "completed" as const,
-    },
-    {
-      prompt: "校验接口契约与构建资源同步",
-      artifactHint: "build-manifest.json",
-      status: "running" as const,
-    },
-  ];
-  return presets.map((item, index) => {
-    const owner =
-      workers[index % Math.max(workers.length, 1)] ?? room.agents[0];
-    return {
-      id: `preview-task-${index}`,
-      roomId: room.id,
-      agentId: owner?.id ?? "lead",
-      agentName: owner?.name ?? "专员",
-      provider: owner?.provider ?? "codex",
-      routeMode: "delegated",
-      createdAt: room.createdAt,
-      heartbeatAt: room.createdAt,
-      prompt: item.prompt,
-      artifactHint: item.artifactHint,
-      status: item.status,
-    };
-  });
-}
-
 function MemberProgress({
   rows,
   onOpen,
+  onAgent,
 }: {
   rows: ReturnType<typeof roleOverview>;
   onOpen?: (id: string) => void;
+  onAgent: (id: string) => void;
 }) {
-  const active = rows.filter(({ task }) => task && isActiveTask(task)).length;
+  const assigned = rows.filter(({ task }) => task);
+  const idle = rows.filter(({ task }) => !task);
+  const active = assigned.filter(
+    ({ task }) => task && isActiveTask(task),
+  ).length;
   return (
     <details className="role-progress" open>
       <summary>
-        <strong>成员进度</strong>
-        <span>
-          {active ? `${active} 人有任务进行中` : `${rows.length} 名成员`}
-        </span>
         <Icon name="chevron-right" size={14} />
+        <strong>成员进度</strong>
+        <span className={active ? "has-active" : undefined}>
+          {active
+            ? `${active} / ${rows.length} 人进行中`
+            : `${rows.length} 名成员`}
+        </span>
       </summary>
-      <ul>
-        {rows.map(({ agent, task, queued, status, goal, detail }) => {
-          const group = task && reviewGroup(task);
-          const attention =
-            task &&
-            (group === "attention" ||
-              ["waiting_approval", "failed", "stalled"].includes(task.status));
-          const busy = task && (isActiveTask(task) || group === "processing");
-          const label =
-            agent.title && agent.title !== agent.name
-              ? `${agent.name} · ${agent.title}`
-              : agent.name;
-          const content = (
-            <>
-              <Character
-                size={25}
-                id={resolveSpriteKey(
-                  agent.avatar?.sprite,
-                  agent.roleType,
-                  agent.provider,
-                )}
-              />
-              <span className="role-progress-text">
-                <span className="role-progress-head">
-                  <strong title={label}>
-                    {agent.name}
-                    {label !== agent.name && <small> · {agent.title}</small>}
-                  </strong>
-                  <span title={status}>{status}</span>
+      {assigned.length > 0 && (
+        <ul>
+          {assigned.map(({ agent, task, queued, status, goal, detail }) => {
+            const group = task && reviewGroup(task);
+            const attention =
+              task &&
+              (group === "attention" ||
+                ["waiting_approval", "failed", "stalled"].includes(
+                  task.status,
+                ));
+            const busy = task && (isActiveTask(task) || group === "processing");
+            const label =
+              agent.title && agent.title !== agent.name
+                ? `${agent.name} · ${agent.title}`
+                : agent.name;
+            const content = (
+              <>
+                <Character
+                  size={30}
+                  id={resolveSpriteKey(
+                    agent.avatar?.sprite,
+                    agent.roleType,
+                    agent.provider,
+                  )}
+                />
+                <span className="role-progress-text">
+                  <span className="role-progress-head">
+                    <strong title={label}>
+                      {agent.name}
+                      {label !== agent.name && <small> · {agent.title}</small>}
+                    </strong>
+                    <span
+                      className="role-status"
+                      title={status}
+                      data-review={group}
+                    >
+                      {status}
+                    </span>
+                  </span>
+                  {goal && (
+                    <span className="role-progress-goal" title={goal}>
+                      {goal}
+                    </span>
+                  )}
+                  {detail && (
+                    <span className="role-progress-step" title={detail}>
+                      {detail}
+                    </span>
+                  )}
                   {queued > 0 && <small>另有 {queued} 项排队</small>}
                 </span>
-                {goal && (
-                  <span className="role-progress-goal" title={goal}>
-                    {goal}
-                  </span>
+              </>
+            );
+            return (
+              <li
+                key={agent.id}
+                data-status={task?.status}
+                className={attention ? "is-attention" : busy ? "is-busy" : ""}
+              >
+                {task && onOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpen(task.id)}
+                    title={`查看${agent.name}的任务详情`}
+                  >
+                    {content}
+                    <Icon name="chevron-right" size={13} />
+                  </button>
+                ) : (
+                  <div>{content}</div>
                 )}
-                {detail && (
-                  <span className="role-progress-step" title={detail}>
-                    {detail}
-                  </span>
-                )}
-              </span>
-            </>
-          );
-          return (
-            <li
-              key={agent.id}
-              className={attention ? "is-attention" : busy ? "is-busy" : ""}
-            >
-              {task && onOpen ? (
-                <button
-                  type="button"
-                  onClick={() => onOpen(task.id)}
-                  title={`查看${agent.name}的任务详情`}
-                >
-                  {content}
-                  <Icon name="chevron-right" size={13} />
-                </button>
-              ) : (
-                <div>{content}</div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {idle.length > 0 && (
+        <div className="role-idle">
+          <span>近期无任务</span>
+          <div className="flex min-w-0 flex-wrap gap-x-1">
+            {idle.map(({ agent }) => (
+              <button
+                type="button"
+                key={agent.id}
+                onClick={() => onAgent(agent.id)}
+                title={`切换到 ${agent.name}`}
+              >
+                {agent.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </details>
   );
 }
@@ -233,31 +232,40 @@ export function StudioTaskPanel({
           <MemberProgress
             rows={members}
             onOpen={preview ? undefined : onOpenTaskDetail}
+            onAgent={onAgent}
           />
         )}
 
       <div className="tl-header">
         <h2>任务时间线</h2>
         <div className="tl-header-tools">
-          <div className="tl-filter" role="group" aria-label="任务筛选">
-            <button
-              type="button"
-              aria-pressed={filter === "active"}
-              onClick={() => setFilter("active")}
-            >
-              进行中
-            </button>
-            <button
-              type="button"
-              aria-pressed={filter === "all"}
-              onClick={() => setFilter("all")}
-            >
-              全部
-            </button>
-          </div>
+          {roomTasks.length > 0 && (
+            <div className="tl-filter" role="group" aria-label="任务筛选">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-pressed={filter === "active"}
+                onClick={() => setFilter("active")}
+              >
+                进行中
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-pressed={filter === "all"}
+                onClick={() => setFilter("all")}
+              >
+                全部
+              </Button>
+            </div>
+          )}
           {!preview && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               className="tl-icon-btn"
               onClick={onRetry}
               disabled={loading}
@@ -265,7 +273,7 @@ export function StudioTaskPanel({
               title="刷新团队任务"
             >
               <Icon name="refresh" size={14} />
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -302,6 +310,13 @@ export function StudioTaskPanel({
           <p className="tl-empty" role="status">
             正在加载任务记录…
           </p>
+        ) : !preview && !roomTasks.length ? (
+          !error && (
+            <div className="tl-empty tl-empty-team" role="status">
+              <ListChecks size={24} aria-hidden="true" />
+              <span>发送第一条指令后，任务会显示在这里</span>
+            </div>
+          )
         ) : filtered.length ? (
           (filter === "all" ? filtered.slice(0, 6) : filtered).map((task) => {
             const group = reviewGroup(task);
@@ -376,12 +391,21 @@ export function StudioTaskPanel({
                       onClick={() => onAgent(task.agentId)}
                       title={`点击切换到 ${task.agentName}`}
                     >
-                      <Icon name="file" size={12} />
+                      {task.artifactHint ? (
+                        <Icon name="file" size={12} />
+                      ) : (
+                        <UserRound size={12} aria-hidden="true" />
+                      )}
                       <span>
                         {task.artifactHint
                           ? `${task.artifactHint} · ${task.agentName}`
-                          : `${task.agentName} · ${TASK_LABELS[task.status]}`}
+                          : task.agentName}
                       </span>
+                      {!task.artifactHint && (
+                        <span className="tl-state">
+                          · {TASK_LABELS[task.status]}
+                        </span>
+                      )}
                     </button>
                     {sourceId && onOpenTaskDetail && !preview ? (
                       <button
