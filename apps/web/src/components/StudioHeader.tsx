@@ -1,11 +1,16 @@
 import { useState } from "react";
-import type { CliProvider, TaskRecord } from "@agent-office/shared";
+import type {
+  CliProvider,
+  LanAccessStatus,
+  TaskRecord,
+} from "@agent-office/shared";
 import type { HealthResponse } from "../api/client";
 import { ENGINE_IDS, ENGINE_LABELS } from "../engines";
 import { Icon } from "./Icon";
 import { PanelsTopLeft } from "lucide-react";
 import { Button } from "./ui/button";
 import { EngineDiagnostics, describeProbe } from "./EngineDiagnostics";
+import "../styles/lanMobile.css";
 
 export type OfficeView = "workbench" | "studio" | "building";
 
@@ -28,6 +33,10 @@ interface Props {
   onTogglePreview: () => void;
   canOpenLibrary: boolean;
   onOpenLibrary: () => void;
+  isLanClient: boolean;
+  lanStatus: LanAccessStatus | null;
+  onOpenLanModal: () => void;
+  onEnterMobileView: () => void;
   rightCollapsed: boolean;
   onToggleRight: () => void;
 }
@@ -59,10 +68,16 @@ export function StudioHeader({
   onTogglePreview,
   canOpenLibrary,
   onOpenLibrary,
+  isLanClient,
+  lanStatus,
+  onOpenLanModal,
+  onEnterMobileView,
   rightCollapsed,
   onToggleRight,
 }: Props) {
   const [diagnostic, setDiagnostic] = useState<CliProvider | null>(null);
+  const lanActive = Boolean(!isLanClient && lanStatus?.enabled);
+  const pairedCount = lanStatus?.devices.length ?? 0;
   return (
     <>
       <header className="studio-header">
@@ -156,6 +171,40 @@ export function StudioHeader({
               <span>待审批</span> {pendingApprovalCount}
             </button>
           )}
+          {isLanClient ? (
+            <button
+              type="button"
+              className="btn btn-ghost studio-lan-btn"
+              onClick={onEnterMobileView}
+              aria-label="切换到掌上遥控界面"
+              title="切换到掌上遥控界面"
+            >
+              <Icon name="smartphone" size={15} />
+              <span>掌上遥控</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`btn ${lanActive ? "studio-lan-btn is-live" : "btn-ghost studio-lan-btn"}`}
+              onClick={onOpenLanModal}
+              disabled={preview}
+              aria-label={
+                lanActive
+                  ? `手机局域网已开启，已连接 ${pairedCount} 台设备`
+                  : "手机局域网连接"
+              }
+              title="用手机扫码连接局域网，远程控制成员终端与智能体"
+            >
+              <Icon name={lanActive ? "wifi" : "smartphone"} size={15} />
+              <span>
+                {lanActive
+                  ? pairedCount > 0
+                    ? `手机已连 ${pairedCount}`
+                    : "局域网在线"
+                  : "手机连接"}
+              </span>
+            </button>
+          )}
           <button
             className="btn btn-ghost studio-preview-toggle"
             onClick={onTogglePreview}
@@ -204,6 +253,20 @@ export function StudioHeader({
           <span className="status-folder" title={folderPath}>
             <Icon name="folder" size={13} /> <span>{folderPath}</span>
           </span>
+        )}
+        {lanActive && lanStatus?.port && (
+          <button
+            type="button"
+            className="status-lan-chip"
+            onClick={onOpenLanModal}
+            title="点击查看局域网二维码、配对码或断开远程设备"
+            aria-label="管理手机局域网连接"
+          >
+            <Icon name="wifi" size={12} />
+            {lanStatus.addresses[0]?.ip
+              ? `${lanStatus.addresses[0].ip}:${lanStatus.port}`
+              : `LAN :${lanStatus.port}`}
+          </button>
         )}
         <div className="header-engines" aria-label="引擎状态">
           {ENGINE_IDS.map((p) => {

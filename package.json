@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "pnpm --filter @agent-office/shared --filter @agent-office/orchestrator-mcp build && pnpm --parallel --filter @agent-office/server --filter @agent-office/web dev",
+    "dev:lan": "node -e \"process.env.AGENT_OFFICE_LAN='1';require('child_process').execSync('pnpm dev',{stdio:'inherit'})\"",
     "dev:server": "pnpm --filter @agent-office/shared --filter @agent-office/orchestrator-mcp build && pnpm --filter @agent-office/server dev",
     "dev:web": "pnpm --filter @agent-office/shared build && pnpm --filter @agent-office/web dev",
     "desktop:dev": "pnpm --filter @agent-office/desktop dev",

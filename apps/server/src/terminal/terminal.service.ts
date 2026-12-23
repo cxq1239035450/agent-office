@@ -13,6 +13,7 @@ import type {
   TerminalErrorCode,
   TerminalKind,
   TerminalServerMessage,
+  TerminalSessionSummary,
 } from '@agent-office/shared';
 import type { HostEvent, HostCommand } from './host-protocol';
 import { resolveTerminalLaunch } from './terminal-launch';
@@ -250,6 +251,22 @@ export class TerminalService implements OnModuleDestroy {
         this.stop(session);
       }
     }
+  }
+
+  /** Lists currently live member PTY sessions without exposing terminal screen contents or tokens. */
+  listSessions(): TerminalSessionSummary[] {
+    const list: TerminalSessionSummary[] = [];
+    for (const session of this.sessions.values()) {
+      if (session.stopping) continue;
+      list.push({
+        sessionId: session.id,
+        roomId: session.roomId,
+        agentId: session.agentId,
+        kind: session.kind,
+        attached: Boolean(session.peer),
+      });
+    }
+    return list;
   }
 
   async onModuleDestroy() {

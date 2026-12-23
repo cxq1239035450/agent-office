@@ -8,6 +8,14 @@
 
 ## 核心特性
 
+### 成员常驻终端与局域网手机遥控
+
+- **成员级常驻 PTY 终端**：在「工作台」成员页签可一键切换「对话」与「终端」，支持启动该成员配置的 **AI CLI（Codex / Antigravity / Factory）** 或 **系统 Shell（PowerShell / Zsh / Bash）**。终端作为独立子进程托管于后端，切换工作区或刷新页面自动重连并恢复当前屏幕，不干扰自动派单队列。
+- **局域网手机扫码遥控终端与智能体**：
+  - 点击顶栏 **「手机连接」**（或使用 `pnpm dev:lan` / `AGENT_OFFICE_LAN=1` 启动），即可开启受控局域网网关（默认端口 `3100`，主服务仍严格绑定 `127.0.0.1`）。
+  - 系统自动优先识别物理 Wi-Fi / 有线网卡并兼容 Tailscale 虚拟组网（自动降权 WSL / Hyper-V / VMware 等虚拟网卡），支持 **手机相机扫码免输配对** 或 **6 位动态配对码**（带防爆破限流与自动轮换），随时可在电脑端查看或一键断开已配对手机。
+  - 手机接入后自动进入 **掌上遥控台**：集中支持跨工作区/全楼群发派单、实时处理 `ask_user` 人工审批、查看隔离分支 Diff 与合并，以及针对移动端优化的 **触控虚拟按键栏**（`CTRL` 锁定、`ESC`、`TAB`、`⇧TAB`、方向键、`^C/^D/^L`）与 **中文/语音缓冲输入行**。
+
 ### 内置工作流与 Factory CLI
 
 工作室的「工作流」入口可以把目标交给主管或指定专员。勾选人工确认后，任务停在审批步骤，刷新页面或重启服务后可从同一条记录继续或拒绝。主管也可以通过 `start_workflow` 提交专员任务，通过 `check_workflow_status` 查看进度。普通并行拆单仍可使用 `delegate_task` 和 `wait_for_tasks`。
@@ -126,7 +134,8 @@ flowchart TB
 
   subgraph Runtime["三 CLI 执行池 + 内置 Orchestrator MCP"]
     LeadCLI["统筹主管进程 (Codex CLI / Antigravity CLI / Factory CLI)"]
-    McpBus["@agent-office/orchestrator-mcp (delegate_task / wait_for_tasks / start_workflow / recall_task_log / ask_user / record_memory)"]    WorkerPool["并行专员进程池 (各自独立 Worktree + 独立模型)"]
+    McpBus["@agent-office/orchestrator-mcp (delegate_task / wait_for_tasks / start_workflow / recall_task_log / ask_user / record_memory)"]
+    WorkerPool["并行专员进程池 (各自独立 Worktree + 独立模型)"]
   end
 
   subgraph Storage["项目本地目录 (.agent-office/)"]
@@ -265,6 +274,9 @@ pnpm build
 ```bash
 # 并行启动后端热重载 (http://127.0.0.1:3001) 与前端开发服 (http://127.0.0.1:5173)
 pnpm dev
+
+# 启动时直接开启局域网手机网关（启动后在电脑端顶栏点击「局域网在线」扫码配对）
+pnpm dev:lan
 ```
 
 浏览器打开 `http://127.0.0.1:5173` 即可使用（为保障本机 CLI 安全，开发服务器默认仅绑定 `127.0.0.1` 本机回环网卡）。
@@ -301,6 +313,9 @@ pnpm desktop:dist
 | `AGENT_OFFICE_WATCHDOG_TIMEOUT_MS`                    | 无心跳判定为卡死的超时时间                            | `120000`                                  |
 | `AGENT_OFFICE_ORCHESTRATOR_SCRIPT`                    | Orchestrator MCP 入口脚本路径（桌面端自动设置）       | `packages/orchestrator-mcp/dist/index.js` |
 | `AGENT_OFFICE_WEB_DIST`                               | 由后端直接托管的前端静态资源目录（桌面端自动设置）    | 无                                        |
+| `AGENT_OFFICE_LAN`                                    | 设为 `1` 时启动即自动开启局域网手机网关               | 关闭（可在界面随时开启）                  |
+| `AGENT_OFFICE_LAN_PORT`                               | 局域网手机网关首选监听端口                            | `3100`（占用时自动回退空闲端口）          |
+| `AGENT_OFFICE_LAN_PIN`                                | 固定 6 位数字局域网配对码（可选）                     | 每次开启随机生成                          |
 | `AGENT_OFFICE_DEV_URL` / `AGENT_OFFICE_OPEN_DEVTOOLS` | 桌面端开发模式加载地址 / 设为 `1` 时自动打开 DevTools | 无                                        |
 
 ---
@@ -353,11 +368,13 @@ Agent Office 采用**计算与状态分离**设计：SQLite 仅保存房间路�
 - **工作区管理**：`GET|POST /api/rooms`、`POST /api/rooms/init-defaults`、`POST /api/rooms/presets/standalone-site`、`POST /api/rooms/broadcast`、`GET|PATCH|DELETE /api/rooms/:roomId`（删除房间时会先停止其运行中任务）
 - **工作室恢复**：`GET /api/room-recovery`、`POST /api/room-recovery/:key/restore`（按配置快照恢复）、`POST /api/room-recovery/:key/retry`
 - **成员与能力**：`POST /api/rooms/:roomId/agents`、`PATCH|DELETE .../agents/:agentId`、`POST /api/rooms/:roomId/skills`、`PATCH|DELETE .../skills/:skillId`、`POST /api/rooms/:roomId/mcp`、`PATCH|DELETE .../mcp/:serverName`
-- **独立复查与返工**：`POST /api/rooms/:roomId/tasks/:taskId/review`、`POST .../tasks/:taskId/rework`- **文件与安全预览**：`GET /api/rooms/:roomId/files`、`GET /api/rooms/:roomId/file-content`（48KB 定长读取，自动屏蔽 `.env` 明文）
+- **独立复查与返工**：`POST /api/rooms/:roomId/tasks/:taskId/review`、`POST .../tasks/:taskId/rework`
+- **文件与安全预览**：`GET /api/rooms/:roomId/files`、`GET /api/rooms/:roomId/file-content`（48KB 定长读取，自动屏蔽 `.env` 明文）
 - **任务调度**：`POST /api/rooms/:roomId/agents/:agentId/dispatch`、`POST .../run`、`POST .../pass-through`（专员直通续聊）、`POST .../stop`、`POST .../reset-session`、`GET /api/rooms/:roomId/tasks`、`POST /api/rooms/:roomId/tasks/wait`（`wait_for_tasks` 的 Fork-Join 屏障）、`GET .../tasks/:taskId`、`GET .../detail`、`GET .../log`
 - **分支合并**：`GET .../tasks/:taskId/diff`、`POST .../merge`、`POST .../rollback`（合并回滚前校验目标文件合并后 SHA-256，防止覆盖后续人工新改动）、`DELETE .../tasks/:taskId/worktree`
 - **长期记忆与自进化**：`GET|PUT /api/rooms/:roomId/agents/:agentId/memory`、`POST .../memory/record`、`POST .../memory/playbook`、`GET .../memory/lessons`
 - **人工审批与实时流**：`GET|POST /api/rooms/:roomId/approvals`、`POST .../approvals/:approvalId/resolve`、`WS /ws/office`（实时动作帧 + `snapshot-invalidated` 通知）
+- **常驻终端与局域网手机控制**：`WS /ws/terminal`、`GET /api/terminals`、`GET /api/lan/status`、`POST /api/lan/enable`、`POST /api/lan/disable`、`POST /api/lan/rotate`、`DELETE /api/lan/devices/:deviceId`（局域网端：`GET /api/lan/session`、`POST /api/lan/pair`、`POST /api/lan/logout`）
 
 ---
 

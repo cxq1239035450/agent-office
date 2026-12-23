@@ -1,4 +1,5 @@
 import { useOfficeConnection } from "./hooks/useOfficeConnection";
+import { useLanSession, type LanClientState } from "./hooks/useLanSession";
 import {
   lazy,
   Suspense,
@@ -7,7 +8,11 @@ import {
   useMemo,
   useState,
 } from "react";
-import type { QuickPromptPreset, TaskRecord } from "@agent-office/shared";
+import type {
+  LanAccessStatus,
+  QuickPromptPreset,
+  TaskRecord,
+} from "@agent-office/shared";
 import { api } from "./api/client";
 import type { AgentWorkbenchTab } from "./components/AgentConfigModal";
 import type { CapabilityPage } from "./components/AbilityCenter";
@@ -18,6 +23,7 @@ import {
   InspectorDrawer,
   type InspectorTab,
 } from "./components/InspectorDrawer";
+import { MobilePinGate } from "./components/MobilePinGate";
 import { StudioHeader, type OfficeView } from "./components/StudioHeader";
 import { StudioWelcome } from "./components/StudioWelcome";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
@@ -61,16 +67,45 @@ const AbilityCenter = lazy(() =>
     default: m.AbilityCenter,
   })),
 );
+const LanPairingModal = lazy(() =>
+  import("./components/LanPairingModal").then((m) => ({
+    default: m.LanPairingModal,
+  })),
+);
+const MobileController = lazy(() =>
+  import("./components/MobileController").then((m) => ({
+    default: m.MobileController,
+  })),
+);
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_TASKS: TaskRecord[] = [];
+
+/**
+ * Entry gate: remote LAN browsers complete QR or 6-digit PIN pairing before
+ * opening workspace snapshots or WebSocket channels; loopback desktop clients
+ * render the workbench synchronously on frame 0.
+ */
+export function App() {
+  const lan = useLanSession();
+  if (lan.isLanClient && !lan.authenticated) {
+    return (
+      <MobilePinGate
+        checking={lan.checking}
+        error={lan.authError}
+        onSubmitPin={lan.submitPin}
+      />
+    );
+  }
+  return <OfficeWorkbenchShell lan={lan} />;
+}
 
 /**
  * Shell state only. Live seat status and room events are subscribed to by the components that
  * render them, and the unsent prompt lives in the draft store, so neither streamed agent frames
  * nor typing re-render this component.
  */
-export function App() {
+function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   const rooms = useOfficeStore((state) => state.rooms);
   const selectedRoomId = useOfficeStore((state) => state.selectedRoomId);
   const selectedAgentId = useOfficeStore((state) => state.selectedAgentId);
@@ -131,6 +166,24 @@ export function App() {
     string | null
   >(null);
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const [showLanModal, setShowLanModal] = useState(false);
+  const [lanStatus, setLanStatus] = useState<LanAccessStatus | null>(null);
+
+  useEffect(() => {
+    if (lan.isLanClient) return;
+    let cancelled = false;
+    api
+      .getLanStatus()
+      .then((s) => {
+        if (!cancelled) setLanStatus(s);
+      })
+      .catch(() => {
+        /* Host may still be bootstrapping. */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lan.isLanClient]);
 
   const visibleRooms = preview ? PREVIEW_ROOMS : rooms;
   const roomId = preview ? previewRoom : selectedRoomId;
@@ -237,10 +290,12 @@ export function App() {
     approvalId: string,
     decision: "approved" | "rejected",
   ) {
-    if (!selectedRoomId) return;
+    const targetRoomId =
+      approvals?.find((a) => a.id === approvalId)?.roomId ?? selectedRoomId;
+    if (!targetRoomId) return;
     try {
       await api.resolveApproval(
-        selectedRoomId,
+        targetRoomId,
         approvalId,
         decision,
         approvalNotes[approvalId]?.trim() || undefined,
@@ -317,10 +372,10 @@ export function App() {
     if (!preview && key === runKey) setShowOutput(true);
   });
 
-  async function handleSubmitPrompt(text: string) {
+  async function handleSubmitPrompt(text: string, forceBroadcast = false) {
     if (preview || !text) return;
 
-    if (isBuildingBroadcast) {
+    if (isBuildingBroadcast || forceBroadcast) {
       if (visibleRooms.length === 0) return;
       const key = "building:broadcast";
       setRuns((v) => ({ ...v, [key]: true }));
@@ -471,98 +526,164 @@ export function App() {
   const availableQuickPrompts = resolveQuickPrompts(selectedRoom, dockAgent);
   const diffModal = worktree.diffModal;
 
-  return (
-    <div className={shellClass}>
-      <Suspense fallback={null}>
-        {workbenchModal && selectedRoom && !preview && (
-          <AgentConfigModal
-            room={selectedRoom}
-            initialAgentId={workbenchModal.agentId}
-            initialSeatNumber={workbenchModal.seatNumber}
-            initialTab={workbenchModal.tab}
-            onClose={() => setWorkbenchModal(null)}
-            onRefreshRoom={refreshRoom}
-            onSelectCreatedAgent={(createdId) =>
-              chooseAgent(selectedRoom.id, createdId)
+  const sharedModals = (
+    <Suspense fallback={null}>
+      {!lan.isLanClient && showLanModal && (
+        <LanPairingModal
+          open={showLanModal}
+          status={lanStatus}
+          onStatusChange={setLanStatus}
+          onOpenMobilePreview={() => lan.setMobileView(true)}
+          onClose={() => setShowLanModal(false)}
+        />
+      )}
+      {workbenchModal && selectedRoom && !preview && (
+        <AgentConfigModal
+          room={selectedRoom}
+          initialAgentId={workbenchModal.agentId}
+          initialSeatNumber={workbenchModal.seatNumber}
+          initialTab={workbenchModal.tab}
+          onClose={() => setWorkbenchModal(null)}
+          onRefreshRoom={refreshRoom}
+          onSelectCreatedAgent={(createdId) =>
+            chooseAgent(selectedRoom.id, createdId)
+          }
+          onOpenGlobalLibrary={(p, returnAgentId) => {
+            setWorkbenchModal(null);
+            setReturnToWorkbenchAgentId(returnAgentId);
+            setCapabilityPage(p);
+          }}
+        />
+      )}
+      {detailTaskId && selectedRoom && !preview && (
+        <TaskDetailModal
+          key={detailTaskId}
+          room={selectedRoom}
+          taskId={detailTaskId}
+          refreshKey={taskRevision}
+          tasks={visibleTasks}
+          onConfigure={(id) =>
+            setWorkbenchModal({
+              agentId:
+                selectedRoom.agents.find((agent) => agent.id === id)?.id ??
+                null,
+              tab: "profile",
+            })
+          }
+          onOpen={setDetailTaskId}
+          onTasksChanged={refreshTasks}
+          onClose={() => setDetailTaskId(null)}
+          onInspectDiff={worktree.inspectDiff}
+          onMergeWorktree={worktree.mergeWorktree}
+          onRollbackMerge={worktree.rollbackMerge}
+        />
+      )}
+      {worktree.fileModal && (
+        <CodePreviewModal
+          mode="file"
+          title={`文件预览 · ${worktree.fileModal.path.split("/").pop() ?? worktree.fileModal.path}`}
+          preview={worktree.fileModal.preview}
+          loading={worktree.fileModal.loading}
+          error={worktree.fileModal.error}
+          onClose={worktree.closeFileModal}
+        />
+      )}
+      {diffModal && (
+        <CodePreviewModal
+          mode="diff"
+          task={tasks.find((t) => t.id === diffModal.taskId)}
+          title={`隔离分支变更预览 (${diffModal.taskId.slice(0, 8)})`}
+          diff={diffModal.diff}
+          loading={diffModal.loading}
+          merged={diffModal.merged}
+          error={diffModal.error}
+          onMerge={() => worktree.mergeWorktree(diffModal.taskId)}
+          onClose={worktree.closeDiffModal}
+        />
+      )}
+      {capabilityPage && selectedRoom && !preview && (
+        <AbilityCenter
+          key={selectedRoom.id}
+          room={selectedRoom}
+          initialPage={capabilityPage}
+          returnLabel={
+            returnToWorkbenchAgentId ? "返回成员工作台" : "返回工作室"
+          }
+          onClose={() => {
+            setCapabilityPage(null);
+            if (returnToWorkbenchAgentId) {
+              const targetId = returnToWorkbenchAgentId;
+              setReturnToWorkbenchAgentId(null);
+              setWorkbenchModal({ agentId: targetId, tab: "abilities" });
             }
-            onOpenGlobalLibrary={(p, returnAgentId) => {
-              setWorkbenchModal(null);
-              setReturnToWorkbenchAgentId(returnAgentId);
-              setCapabilityPage(p);
+          }}
+          onRefresh={refreshRoom}
+          onOpenMember={(id) => {
+            setCapabilityPage(null);
+            setReturnToWorkbenchAgentId(null);
+            setWorkbenchModal({ agentId: id, tab: "abilities" });
+          }}
+        />
+      )}
+    </Suspense>
+  );
+
+  if (lan.mobileView && !preview) {
+    const mobileDispatchKey =
+      selectedRoom && dockAgent ? `${selectedRoom.id}:${dockAgent.id}` : "";
+    return (
+      <>
+        {sharedModals}
+        <Suspense
+          fallback={
+            <p className="p-6 text-sm text-muted-foreground" role="status">
+              正在加载掌上遥控界面…
+            </p>
+          }
+        >
+          <MobileController
+            rooms={rooms}
+            selectedRoom={selectedRoom}
+            selectedAgent={dockAgent}
+            tasks={tasks}
+            allApprovals={approvals ?? []}
+            approvalNotes={approvalNotes}
+            onApprovalNoteChange={(id, note) =>
+              setApprovalNotes((prev) => ({ ...prev, [id]: note }))
+            }
+            onResolveApproval={handleResolveApproval}
+            connection={connection}
+            dispatching={
+              Boolean(runs[mobileDispatchKey]) ||
+              Boolean(runs["building:broadcast"])
+            }
+            quickPrompts={availableQuickPrompts}
+            isLanClient={lan.isLanClient}
+            onSelectRoom={(id) => {
+              chooseRoom(id, false);
             }}
-          />
-        )}
-        {detailTaskId && selectedRoom && !preview && (
-          <TaskDetailModal
-            key={detailTaskId}
-            room={selectedRoom}
-            taskId={detailTaskId}
-            refreshKey={taskRevision}
-            tasks={visibleTasks}
-            onConfigure={(id) =>
-              setWorkbenchModal({
-                agentId:
-                  selectedRoom.agents.find((agent) => agent.id === id)?.id ??
-                  null,
-                tab: "profile",
-              })
+            onSelectAgent={(rId, aId) => {
+              chooseAgent(rId, aId);
+            }}
+            onSubmitPrompt={(txt, broadcastAll) =>
+              handleSubmitPrompt(txt, broadcastAll)
             }
-            onOpen={setDetailTaskId}
-            onTasksChanged={refreshTasks}
-            onClose={() => setDetailTaskId(null)}
+            onStopAgent={handleStopDockAgent}
+            onResetSession={handleResetDockSession}
+            onOpenTaskDetail={openTaskDetail}
             onInspectDiff={worktree.inspectDiff}
             onMergeWorktree={worktree.mergeWorktree}
-            onRollbackMerge={worktree.rollbackMerge}
+            onExitMobileView={() => lan.setMobileView(false)}
+            onLogoutLan={lan.isLanClient ? lan.logout : undefined}
           />
-        )}
-        {worktree.fileModal && (
-          <CodePreviewModal
-            mode="file"
-            title={`文件预览 · ${worktree.fileModal.path.split("/").pop() ?? worktree.fileModal.path}`}
-            preview={worktree.fileModal.preview}
-            loading={worktree.fileModal.loading}
-            error={worktree.fileModal.error}
-            onClose={worktree.closeFileModal}
-          />
-        )}
-        {diffModal && (
-          <CodePreviewModal
-            mode="diff"
-            task={tasks.find((t) => t.id === diffModal.taskId)}
-            title={`隔离分支变更预览 (${diffModal.taskId.slice(0, 8)})`}
-            diff={diffModal.diff}
-            loading={diffModal.loading}
-            merged={diffModal.merged}
-            error={diffModal.error}
-            onMerge={() => worktree.mergeWorktree(diffModal.taskId)}
-            onClose={worktree.closeDiffModal}
-          />
-        )}
-        {capabilityPage && selectedRoom && !preview && (
-          <AbilityCenter
-            key={selectedRoom.id}
-            room={selectedRoom}
-            initialPage={capabilityPage}
-            returnLabel={
-              returnToWorkbenchAgentId ? "返回成员工作台" : "返回工作室"
-            }
-            onClose={() => {
-              setCapabilityPage(null);
-              if (returnToWorkbenchAgentId) {
-                const targetId = returnToWorkbenchAgentId;
-                setReturnToWorkbenchAgentId(null);
-                setWorkbenchModal({ agentId: targetId, tab: "abilities" });
-              }
-            }}
-            onRefresh={refreshRoom}
-            onOpenMember={(id) => {
-              setCapabilityPage(null);
-              setReturnToWorkbenchAgentId(null);
-              setWorkbenchModal({ agentId: id, tab: "abilities" });
-            }}
-          />
-        )}
-      </Suspense>
+        </Suspense>
+      </>
+    );
+  }
+
+  return (
+    <div className={shellClass}>
+      {sharedModals}
       <StudioHeader
         connection={connection}
         folderPath={view !== "building" ? selectedRoom?.folderPath : undefined}
@@ -597,6 +718,10 @@ export function App() {
           setReturnToWorkbenchAgentId(null);
           setCapabilityPage("skills");
         }}
+        isLanClient={lan.isLanClient}
+        lanStatus={lanStatus}
+        onOpenLanModal={() => setShowLanModal(true)}
+        onEnterMobileView={() => lan.setMobileView(true)}
         rightCollapsed={rightCollapsed}
         onToggleRight={() => toggleRight()}
       />
@@ -754,7 +879,13 @@ export function App() {
                 onEmptySeat={preview ? undefined : handleEmptySeat}
               />
             ) : (
-              <StudioWelcome onCreate={startCreate} onPreview={togglePreview} />
+              <StudioWelcome
+                onCreate={startCreate}
+                onPreview={togglePreview}
+                onOpenLan={
+                  !lan.isLanClient ? () => setShowLanModal(true) : undefined
+                }
+              />
             )}
           </Suspense>
         </div>

@@ -7,6 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { warmCliBinaryCache } from './common/fs-safety';
+import { LanAccessService } from './lan/lan-access.service';
 import { RoomsService } from './rooms/rooms.service';
 import {
   getServerSessionToken,
@@ -103,7 +104,25 @@ async function bootstrap() {
   // Per-room failures are caught and reported inside RoomsService so one bad folder cannot abort startup.
   await app.get(RoomsService).refreshConfigSync();
 
+  const lanAutoEnable =
+    process.env.AGENT_OFFICE_LAN === '1' ||
+    process.env.AGENT_OFFICE_LAN === 'true';
+  await app.get(LanAccessService).configureLocalBackend(boundPort, {
+    webDistDir,
+    autoEnable: lanAutoEnable,
+    fixedPin: process.env.AGENT_OFFICE_LAN_PIN,
+  });
+
   console.log(`Agent Office Server listening on ${serverUrl}`);
+  if (lanAutoEnable) {
+    const lanStatus = app.get(LanAccessService).getStatus();
+    if (lanStatus.enabled && lanStatus.port) {
+      // Never print PIN or pairing URL secrets to stdout logs.
+      console.log(
+        `Agent Office LAN mobile gateway active on port ${lanStatus.port} (scan QR in local workbench)`,
+      );
+    }
+  }
 
   if (typeof process.send === 'function') {
     process.send({

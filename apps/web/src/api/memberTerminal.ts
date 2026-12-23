@@ -224,6 +224,9 @@ export function connectMemberTerminal(
     fit() {
       if (!replaying) fit();
     },
+    sendInput(data: string) {
+      input(data);
+    },
     interrupt() {
       input('\x03');
       term.focus();

@@ -8,6 +8,10 @@ import type {
   DispatchTaskRequest,
   DispatchTaskResponse,
   FileContentPreview,
+  LanAccessStatus,
+  LanPairRequest,
+  LanPairResponse,
+  LanSessionStatus,
   LessonEntry,
   McpServerConfig,
   ProviderModelOption,
@@ -18,6 +22,7 @@ import type {
   TaskDetailResponse,
   TaskLogRecallResult,
   TaskRecord,
+  TerminalSessionSummary,
   WorktreeDiffResult,
   WorktreeMergeResult,
   WorkflowRun,
@@ -140,6 +145,7 @@ async function request<T>(
   url: string,
   init?: RequestInit,
   retried = false,
+  opts?: { requireToken?: boolean; skipTokenBootstrap?: boolean },
 ): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase();
   const isMutating =
@@ -147,8 +153,9 @@ async function request<T>(
     method === 'PUT' ||
     method === 'PATCH' ||
     method === 'DELETE';
+  const needsToken = (isMutating || opts?.requireToken) && !opts?.skipTokenBootstrap;
 
-  const token = isMutating ? await ensureSessionToken() : clientSessionToken;
+  const token = needsToken ? await ensureSessionToken() : clientSessionToken;
   const callerHeaders =
     init?.headers instanceof Headers || Array.isArray(init?.headers)
       ? Object.fromEntries(new Headers(init.headers).entries())
@@ -161,10 +168,10 @@ async function request<T>(
 
   const res = await fetch(url, { ...init, headers });
 
-  if (res.status === 401 && isMutating && !retried) {
+  if (res.status === 401 && needsToken && !retried) {
     clientSessionToken = '';
     const refreshed = await ensureSessionToken();
-    if (refreshed) return request<T>(url, init, true);
+    if (refreshed) return request<T>(url, init, true, opts);
   }
   if (!res.ok) {
     const text = await res.text();
@@ -586,5 +593,55 @@ export const api = {
     request<{ removed: boolean }>(
       `/api/rooms/${roomId}/mcp/${encodeURIComponent(serverName)}`,
       { method: 'DELETE' },
+    ),
+  listActiveTerminals: (signal?: AbortSignal) =>
+    request<TerminalSessionSummary[]>('/api/terminals', { signal }),
+  getLanStatus: () =>
+    request<LanAccessStatus>('/api/lan/status', undefined, false, {
+      requireToken: true,
+    }),
+  enableLan: (port?: number) =>
+    request<LanAccessStatus>('/api/lan/enable', {
+      method: 'POST',
+      body: JSON.stringify(port !== undefined ? { port } : {}),
+    }),
+  disableLan: () =>
+    request<LanAccessStatus>('/api/lan/disable', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  rotateLanCredentials: () =>
+    request<LanAccessStatus>('/api/lan/rotate', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  revokeLanDevice: (deviceId: string) =>
+    request<LanAccessStatus>(
+      `/api/lan/devices/${encodeURIComponent(deviceId)}`,
+      { method: 'DELETE' },
+    ),
+  getLanSession: () =>
+    request<LanSessionStatus>('/api/lan/session', undefined, false, {
+      skipTokenBootstrap: true,
+    }),
+  pairLanDevice: async (body: LanPairRequest) => {
+    const res = await request<LanPairResponse>(
+      '/api/lan/pair',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      false,
+      { skipTokenBootstrap: true },
+    );
+    if (res.csrfToken) setClientSessionToken(res.csrfToken);
+    return res;
+  },
+  logoutLanDevice: () =>
+    request<{ ok: boolean }>(
+      '/api/lan/logout',
+      { method: 'POST', body: JSON.stringify({}) },
+      false,
+      { skipTokenBootstrap: true },
     ),
 };
