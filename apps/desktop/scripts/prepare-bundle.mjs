@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildElectronMain } from './build-electron.mjs';
+import { bundlePty } from './bundle-pty.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = resolve(__dirname, '..');
@@ -39,16 +40,32 @@ const nodeBundleOptions = {
 await Promise.all([
   build({
     ...nodeBundleOptions,
+    entryPoints: [
+      resolve(
+        repoRoot,
+        'apps',
+        'server',
+        'dist',
+        'terminal',
+        'terminal-host.js',
+      ),
+    ],
+    outfile: resolve(bundleDir, 'server', 'terminal-host.cjs'),
+    external: ['node-pty'],
+  }),
+  build({
+    ...nodeBundleOptions,
     entryPoints: [resolve(repoRoot, 'apps', 'server', 'dist', 'main.js')],
     outfile: resolve(bundleDir, 'server', 'main.cjs'),
-    // Optional NestJS / ws dynamic peer dependencies that are safely try/caught at runtime.
-    // class-validator / class-transformer are real server dependencies and must stay bundled.
+    // Keep @nestjs/websockets/socket-module bundled. Without it Nest silently
+    // skips both the office event gateway and the member terminal gateway.
     external: [
       '@nestjs/microservices',
       '@nestjs/microservices/*',
-      '@nestjs/websockets/socket-module',
+      '@nestjs/platform-socket.io', // The server explicitly uses WsAdapter.
       'bufferutil',
       'utf-8-validate',
+      'node-pty',
     ],
   }),
   build({
@@ -60,6 +77,7 @@ await Promise.all([
   }),
 ]);
 
+bundlePty(resolve(bundleDir, 'server'));
 console.log('[4/4] Copying web assets...');
 cpSync(resolve(repoRoot, 'apps', 'web', 'dist'), resolve(bundleDir, 'web'), {
   recursive: true,

@@ -1,6 +1,14 @@
 import { randomBytes } from 'node:crypto';
 
 const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const desktopTerminalToken = randomBytes(32).toString('hex');
+
+/** Embedded PTYs need a private IPC credential, never a token copied into MCP config. */
+export function getTerminalToken(): string {
+  return process.env.AGENT_OFFICE_ELECTRON_HOST === '1'
+    ? desktopTerminalToken
+    : getServerSessionToken();
+}
 const LOOPBACK_ORIGIN_RE =
   /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 

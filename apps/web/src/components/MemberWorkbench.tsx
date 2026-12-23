@@ -1,18 +1,32 @@
-import { memo, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { DropdownMenu } from "radix-ui";
 import type {
   AgentProfile,
   QuickPromptPreset,
   RoomConfig,
   TaskRecord,
+  TerminalKind,
 } from "@agent-office/shared";
 import {
   ArrowUpRight,
+  ChevronDown,
   ChevronRight,
   FolderClosed,
   History,
   LayoutGrid,
+  MessageSquareText,
   Settings2,
   Sparkles,
+  SquareTerminal,
+  Terminal,
 } from "lucide-react";
 import { ENGINE_LABELS } from "../engines";
 import { resolveSpriteKey } from "../game/pixelSprites";
@@ -26,12 +40,17 @@ import { isActiveTask } from "./agentFeedbackModel";
 import { liveStep, TASK_LABELS, taskResult } from "./roleOverview";
 import { isLeadCallback, taskGoal } from "./taskPresentation";
 import { Button } from "./ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+
+const MemberTerminal = lazy(() => import("./MemberTerminal"));
 
 interface Props {
   room: RoomConfig;
   agent?: AgentProfile;
   tasks: TaskRecord[];
   preview: boolean;
+  terminalActive: boolean;
+  onTerminalChange: (active: boolean) => void;
   loading: boolean;
   prompts: QuickPromptPreset[];
   onSelect: (id: string) => void;
@@ -260,7 +279,15 @@ export function MemberWorkbench(props: Props) {
     onSettings,
     onOffice,
     onOpenTask,
+    terminalActive,
+    onTerminalChange,
   } = props;
+  const showTerminal = !preview && !!agent && terminalActive;
+  const [launchKind, setLaunchKind] = useState<TerminalKind>();
+  const openTerminal = (kind: TerminalKind) => {
+    setLaunchKind(kind);
+    onTerminalChange(true);
+  };
   const [byId, turns] = useMemo(() => {
     const source = preview ? sampleTasks(room) : tasks;
     const byId = new Map(source.map((task) => [task.id, task]));
@@ -284,28 +311,103 @@ export function MemberWorkbench(props: Props) {
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [turns.length]);
+  }, [turns.length, showTerminal]);
   return (
-    <section className="flex min-h-0 flex-1 flex-col" aria-label="成员工作台">
+    <Tabs
+      className="member-bench min-h-0 flex-1 gap-0"
+      aria-label="成员工作台"
+      value={showTerminal ? "terminal" : "chat"}
+      activationMode="manual"
+      onValueChange={(value) =>
+        value === "terminal" ? openTerminal("agent") : onTerminalChange(false)
+      }
+    >
       <header className="flex h-11 shrink-0 items-center gap-2 border-0 border-b border-solid border-border px-3 text-xs text-muted-foreground">
-        <FolderClosed size={15} aria-hidden="true" />
-        <span title={room.folderPath} className="max-w-[32%] truncate">
+        <FolderClosed size={15} className="bench-folder" aria-hidden="true" />
+        <span
+          title={room.folderPath}
+          className="bench-folder max-w-[28%] truncate"
+        >
           {room.name}
         </span>
         {agent && (
           <>
-            <ChevronRight size={13} aria-hidden="true" />
-            <strong className="truncate font-medium text-foreground">
+            <ChevronRight
+              size={13}
+              className="bench-folder"
+              aria-hidden="true"
+            />
+            <strong
+              title={agent.name}
+              className="truncate font-medium text-foreground"
+            >
               {agent.name}
             </strong>
-            <span className="hidden min-w-0 truncate sm:block">
-              {agent.model || ENGINE_LABELS[agent.provider]}
-            </span>
+            {!showTerminal && (
+              <span className="bench-model min-w-0 truncate">
+                {agent.model || ENGINE_LABELS[agent.provider]}
+              </span>
+            )}
           </>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {!preview && agent && (
             <>
+              <div className="bench-modes">
+                <TabsList aria-label="成员视图">
+                  <TabsTrigger value="chat">
+                    <MessageSquareText aria-hidden="true" />
+                    对话
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="terminal"
+                    title="连接已有终端，或启动该成员的 CLI"
+                  >
+                    <SquareTerminal aria-hidden="true" />
+                    终端
+                  </TabsTrigger>
+                </TabsList>
+                {!showTerminal && (
+                  <DropdownMenu.Root modal={false}>
+                    <DropdownMenu.Trigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="选择终端类型"
+                        title="选择终端类型"
+                      >
+                        <ChevronDown aria-hidden="true" />
+                      </Button>
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.Content
+                        className="dock-quick-list bench-terminal-menu"
+                        aria-label="终端类型"
+                        sideOffset={6}
+                        align="end"
+                        collisionPadding={8}
+                      >
+                        <DropdownMenu.Label>
+                          已有终端时继续连接
+                        </DropdownMenu.Label>
+                        <DropdownMenu.Item
+                          onSelect={() => openTerminal("agent")}
+                        >
+                          <SquareTerminal size={15} aria-hidden="true" />
+                          {ENGINE_LABELS[agent.provider]}
+                        </DropdownMenu.Item>
+                        <DropdownMenu.Item
+                          onSelect={() => openTerminal("shell")}
+                        >
+                          <Terminal size={15} aria-hidden="true" />
+                          系统 Shell
+                        </DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Root>
+                )}
+              </div>
               <Button
                 variant="ghost"
                 type="button"
@@ -330,7 +432,25 @@ export function MemberWorkbench(props: Props) {
           )}
         </div>
       </header>
-      <div
+      {agent && !preview && (
+        <TabsContent value="terminal" className="min-h-0">
+          <Suspense
+            fallback={
+              <p role="status" className="p-4 text-sm text-muted-foreground">
+                正在加载终端…
+              </p>
+            }
+          >
+            <MemberTerminal
+              roomId={room.id}
+              agent={agent}
+              initialKind={launchKind}
+            />
+          </Suspense>
+        </TabsContent>
+      )}
+      <TabsContent
+        value="chat"
         className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
         ref={feed}
         onScroll={(e) => {
@@ -373,7 +493,7 @@ export function MemberWorkbench(props: Props) {
         ) : (
           <ConversationStart {...props} agent={agent} />
         )}
-      </div>
-    </section>
+      </TabsContent>
+    </Tabs>
   );
 }

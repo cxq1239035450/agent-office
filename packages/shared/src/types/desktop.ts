@@ -17,6 +17,8 @@ export interface AgentOfficeDesktopBridge {
   isDesktop: true;
   platform: string;
   getMeta: () => Promise<AgentOfficeDesktopMeta>;
+  /** Available only to the main workbench frame of an embedded server. */
+  getTerminalToken: () => Promise<string | null>;
   /** Opens the native folder picker; resolves `null` when cancelled. */
   pickDirectory: () => Promise<string | null>;
   /** Reveals an existing local directory in the OS file manager; files and non-directories are rejected (`false`). */

@@ -3,6 +3,8 @@ import { SnapshotController } from './gateway/snapshot.controller';
 import { ApprovalService } from './runtime/approval.service';
 import { Module } from '@nestjs/common';
 import { OfficeGateway } from './gateway/office.gateway';
+import { TerminalGateway } from './terminal/terminal.gateway';
+import { TerminalService } from './terminal/terminal.service';
 import { MemoryService } from './memory/memory.service';
 import { RoomsController } from './rooms/rooms.controller';
 import { RoomRecoveryController } from './rooms/room-recovery.controller';
@@ -33,6 +35,8 @@ import { WorkflowsController } from './workflows/workflows.controller';
     StateStoreService,
     SnapshotService,
     OfficeGateway,
+    TerminalService,
+    TerminalGateway,
     MemoryService,
     ConfigSyncService,
     WorktreeService,

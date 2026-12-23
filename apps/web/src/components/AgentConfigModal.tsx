@@ -222,7 +222,9 @@ export function AgentConfigModal({
       profileBaseline.current = { agentId: agent.id, draft: saved };
       setProfile(saved);
       await onRefreshRoom();
-      setNotice("成员配置已保存并生效");
+      setNotice(
+        "成员配置已保存。已运行的终端会保留原配置，关闭并重开后应用新配置。",
+      );
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -299,7 +301,8 @@ export function AgentConfigModal({
 
   const handleDelete = async () => {
     if (!agent || agent.roleType === "lead") return;
-    if (!window.confirm(`确定从当前工作区移除「${agent.name}」吗？`)) return;
+    if (!window.confirm(`移除「${agent.name}」将同时关闭其常驻终端，继续吗？`))
+      return;
     setSaving(true);
     try {
       await api.removeAgent(room.id, agent.id);

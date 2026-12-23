@@ -87,6 +87,11 @@ export function setClientSessionToken(token: string | undefined): void {
   }
 }
 
+/** A delayed terminal auth error must not invalidate a newer server token. */
+export function forgetSessionToken(rejected: string) {
+  if (clientSessionToken === rejected) clientSessionToken = '';
+}
+
 export async function ensureSessionToken(): Promise<string> {
   if (clientSessionToken) return clientSessionToken;
   if (!pendingTokenFetch) {

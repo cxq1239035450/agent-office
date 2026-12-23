@@ -38,6 +38,7 @@ import {
 } from '../common/fs-safety';
 import { LEAD_REVIEW_PROTOCOL } from '../common/orchestrator-tools';
 import { RuntimeService } from '../runtime/runtime.service';
+import { TerminalService } from '../terminal/terminal.service';
 import {
   ConfigSyncService,
   isReservedMcpServerName,
@@ -149,6 +150,7 @@ export class RoomsService implements OnModuleInit {
     private readonly stateStore: StateStoreService,
     @Optional() memoryService?: MemoryService,
     @Optional() private readonly runtime?: RuntimeService,
+    @Optional() private readonly terminals?: TerminalService,
   ) {
     this.memory = memoryService ?? new MemoryService();
     this.history = new RoomHistory(this.stateStore.dataDir);
@@ -297,6 +299,7 @@ export class RoomsService implements OnModuleInit {
       this.stateStore.removeRegisteredRoom(roomId);
       this.removed.add(key);
       this.rooms.delete(roomId);
+      this.terminals?.stopMember(roomId);
       this.diskVersions.delete(key);
       this.issues.delete(key);
       this.syncedConfigSignatures.delete(key);
@@ -832,6 +835,7 @@ export class RoomsService implements OnModuleInit {
     }
     for (const room of previous) {
       this.memory.invalidateRoomMemoryCache(room);
+      this.terminals?.stopMember(room.id);
     }
     for (const key of this.folders.keys()) this.removed.add(key);
     this.rooms.clear();
@@ -993,12 +997,11 @@ export class RoomsService implements OnModuleInit {
     if (!previous)
       this.stateStore.upsertRegisteredRoom(room.id, room.folderPath);
     for (const agent of previous?.agents ?? []) {
-      if (
-        room.agents.find((next) => next.id === agent.id)?.provider !==
-        agent.provider
-      ) {
+      const next = room.agents.find((candidate) => candidate.id === agent.id);
+      if (next?.provider !== agent.provider) {
         this.stateStore.clearAgentSession(room.id, agent.id);
       }
+      if (!next) this.terminals?.stopMember(room.id, agent.id);
     }
     this.folders.set(key, room.folderPath);
     this.removed.delete(key);

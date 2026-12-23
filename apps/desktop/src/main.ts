@@ -4,8 +4,10 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   session,
   shell,
+  Tray,
   type IpcMainInvokeEvent,
 } from 'electron';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -15,17 +17,23 @@ import { isAbsolute, join, resolve } from 'node:path';
 let mainWindow: BrowserWindow | null = null;
 let serverProcess: ChildProcess | null = null;
 let isQuitting = false;
+let stoppingServer = false;
+let tray: Tray | null = null;
+let terminalCount = 0;
+let terminalToken: string | null = null;
 /** Resolved once per embedded-server lifetime so re-created windows (macOS `activate`) reuse it. */
 let appUrlPromise: Promise<string> | null = null;
 let allowedAppOrigin: string | null = null;
 
 const DEV_BACKEND_URL = 'http://127.0.0.1:3001';
-const GRACEFUL_SHUTDOWN_MS = 2200;
+const GRACEFUL_SHUTDOWN_MS = 6000;
 
 interface ServerReadyMessage {
+  terminalToken?: string;
   type?: string;
   port?: number;
   url?: string;
+  count?: number;
 }
 
 function resolveBundleDir(): string {
@@ -36,16 +44,84 @@ function resolveBundleDir(): string {
 }
 
 function resolveIconPath(): string | undefined {
-  const candidates = app.isPackaged
-    ? [
-        join(__dirname, '..', 'resources', 'icon.ico'),
-        join(__dirname, '..', 'resources', 'icon.png'),
-      ]
-    : [
-        resolve(__dirname, '..', 'resources', 'icon.ico'),
+  const icons =
+    process.platform === 'win32' ? ['icon.ico', 'icon.png'] : ['icon.png'];
+  return icons
+    .map((file) => resolve(__dirname, '..', 'resources', file))
+    .find(existsSync);
+}
+
+function destroyTray() {
+  tray?.destroy();
+  tray = null;
+}
+
+/** Only our embedded server reports counts. A separately started dev server has its own lifetime. */
+function updateTerminalCount(count: number) {
+  terminalCount = count;
+  if (!count && !mainWindow?.isVisible()) {
+    // Keep the restore action available if the last CLI exits while hidden.
+    tray?.setToolTip('Agent Office');
+    return;
+  }
+  if (!count) {
+    destroyTray();
+    return;
+  }
+  try {
+    if (!tray) {
+      const image = nativeImage.createFromPath(
         resolve(__dirname, '..', 'resources', 'icon.png'),
-      ];
-  return candidates.find((p) => existsSync(p));
+      );
+      if (image.isEmpty()) throw new Error('Missing tray icon');
+      tray = new Tray(image.resize({ width: 18, height: 18 }));
+      tray.on('click', restoreWindow);
+      tray.setContextMenu(
+        Menu.buildFromTemplate([
+          { label: '打开 Agent Office', click: restoreWindow },
+          { type: 'separator' },
+          { label: '完全退出', click: () => app.quit() },
+        ]),
+      );
+    }
+    tray.setToolTip(`Agent Office · ${count} 个终端正在运行`);
+  } catch (error) {
+    destroyTray();
+    console.warn('[desktop] 系统托盘不可用', error);
+  }
+}
+
+function restoreWindow() {
+  if (isQuitting || !app.isReady()) return;
+  if (!mainWindow) {
+    void openWindowOrExit();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (terminalCount === 0) destroyTray();
+  if (!allowedAppOrigin && !appUrlPromise) {
+    void loadWorkspace(mainWindow).catch(reportStartupFailure);
+  } else if (mainWindow.webContents.isCrashed()) {
+    mainWindow.webContents.reload();
+  }
+}
+
+function confirmQuit() {
+  if (!terminalCount) return true;
+  return (
+    dialog.showMessageBoxSync({
+      type: 'warning',
+      title: '完全退出 Agent Office',
+      message: `仍有 ${terminalCount} 个成员终端在运行，完全退出将关闭这些终端。`,
+      detail: '终端内未保存的进度可能丢失。可取消退出，让终端继续运行。',
+      buttons: ['取消', '完全退出'],
+      cancelId: 0,
+      defaultId: 0,
+      noLink: true,
+    }) === 1
+  );
 }
 
 function isHttpUrl(value: string): boolean {
@@ -160,7 +236,24 @@ function spawnEmbeddedServer(
     });
 
     child.on('message', (msg: unknown) => {
+      if (serverProcess !== child) return;
       const data = msg as ServerReadyMessage;
+      // stdout can announce readiness before the private IPC message arrives.
+      if (
+        data?.type === 'agent-office:listening' &&
+        typeof data.terminalToken === 'string'
+      ) {
+        terminalToken = data.terminalToken;
+      }
+      if (
+        data?.type === 'agent-office:terminal-count' &&
+        typeof data.count === 'number' &&
+        Number.isSafeInteger(data.count) &&
+        data.count >= 0
+      ) {
+        updateTerminalCount(data.count);
+        return;
+      }
       if (data?.type === 'agent-office:listening' && data.url && !settled) {
         settled = true;
         clearTimeout(timeout);
@@ -171,8 +264,22 @@ function spawnEmbeddedServer(
     child.on('exit', (code, signal) => {
       if (serverProcess === child) {
         serverProcess = null;
+        terminalToken = null;
         // A dead server must not be reused by the next window; force a fresh start.
         appUrlPromise = null;
+        const wasRunning = Boolean(allowedAppOrigin);
+        allowedAppOrigin = null;
+        updateTerminalCount(0);
+        if (wasRunning && mainWindow?.isVisible() && !isQuitting) {
+          const action = dialog.showMessageBoxSync(mainWindow, {
+            type: 'warning',
+            message: '内置服务意外退出，原有终端已断开。',
+            detail: '重新连接会重新加载工作台，未发送的草稿将丢失。',
+            buttons: ['重新连接', '稍后'],
+            cancelId: 1,
+          });
+          if (action === 0) restoreWindow();
+        }
       }
       if (!settled) {
         settled = true;
@@ -270,6 +377,7 @@ function forceKillProcessTree(proc: ChildProcess): void {
 }
 
 function stopEmbeddedServer(): Promise<void> {
+  terminalToken = null;
   const proc = serverProcess;
   serverProcess = null;
   appUrlPromise = null;
@@ -327,6 +435,12 @@ function isExistingDirectory(targetPath: string): boolean {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('desktop:terminal-token', (event) => {
+    if (!isTrustedSender(event) || event.senderFrame !== event.sender.mainFrame)
+      return null;
+    return terminalToken;
+  });
+
   ipcMain.handle('desktop:meta', (event) => {
     if (!isTrustedSender(event)) return null;
     return {
@@ -452,6 +566,25 @@ async function createMainWindow(): Promise<void> {
     window.show();
   });
 
+  window.on('close', (event) => {
+    if (isQuitting || !terminalCount) return;
+    event.preventDefault();
+    if (tray) window.hide();
+    else app.quit(); // No tray to restore from. The quit handler asks for confirmation.
+  });
+  window.webContents.on('render-process-gone', () => {
+    if (isQuitting || window.isDestroyed() || !window.isVisible()) return;
+    if (
+      dialog.showMessageBoxSync(window, {
+        type: 'warning',
+        message: '工作台界面意外关闭，是否重新加载？',
+        buttons: ['重新加载', '稍后'],
+        cancelId: 1,
+      }) === 0
+    )
+      window.webContents.reload();
+  });
+
   // Open http/https links safely in the OS default browser; block arbitrary protocols
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (isHttpUrl(url)) {
@@ -464,16 +597,33 @@ async function createMainWindow(): Promise<void> {
     if (mainWindow === window) mainWindow = null;
   });
 
-  const targetUrl = await ensureAppUrl();
-  allowedAppOrigin = new URL(targetUrl).origin;
-
   window.webContents.on('will-navigate', guardNavigation);
   window.webContents.on('will-redirect', guardNavigation);
 
+  await loadWorkspace(window);
+}
+
+async function loadWorkspace(window: BrowserWindow) {
+  const targetUrl = await ensureAppUrl();
+  if (window.isDestroyed() || isQuitting) return;
+  allowedAppOrigin = new URL(targetUrl).origin;
   await window.loadURL(targetUrl);
 
   if (process.env.AGENT_OFFICE_OPEN_DEVTOOLS === '1') {
     window.webContents.openDevTools({ mode: 'detach' });
+  }
+}
+
+function reportStartupFailure(err: unknown) {
+  if (isQuitting) return;
+  const msg = err instanceof Error ? err.message : String(err);
+  dialog.showErrorBox('Agent Office 启动失败', msg);
+  app.quit();
+}
+
+async function openWindowOrExit() {
+  if (!mainWindow && !isQuitting) {
+    await createMainWindow().catch(reportStartupFailure);
   }
 }
 
@@ -482,23 +632,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
-  });
-
-  const openWindowOrExit = async () => {
-    try {
-      await createMainWindow();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      dialog.showErrorBox('Agent Office 启动失败', msg);
-      await stopEmbeddedServer();
-      app.quit();
-    }
-  };
+  app.on('second-instance', restoreWindow);
 
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.agentoffice.desktop');
@@ -507,17 +641,20 @@ if (!gotLock) {
     await openWindowOrExit();
   });
 
-  app.on('activate', () => {
-    if (app.isReady() && BrowserWindow.getAllWindows().length === 0) {
-      void openWindowOrExit();
-    }
-  });
+  app.on('activate', restoreWindow);
 
   app.on('before-quit', (event) => {
-    if (!isQuitting && serverProcess) {
-      isQuitting = true;
+    if (stoppingServer || (!isQuitting && !confirmQuit())) {
       event.preventDefault();
+      return;
+    }
+    isQuitting = true;
+    destroyTray();
+    if (serverProcess) {
+      event.preventDefault();
+      stoppingServer = true;
       void stopEmbeddedServer().finally(() => {
+        stoppingServer = false;
         app.quit();
       });
     }

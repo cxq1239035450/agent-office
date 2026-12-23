@@ -10,6 +10,7 @@ const bridge: AgentOfficeDesktopBridge = {
   isDesktop: true,
   platform: process.platform,
   getMeta: () => ipcRenderer.invoke('desktop:meta'),
+  getTerminalToken: () => ipcRenderer.invoke('desktop:terminal-token'),
   pickDirectory: () => ipcRenderer.invoke('desktop:pick-directory'),
   openPath: (targetPath: string) =>
     ipcRenderer.invoke('desktop:open-path', targetPath),

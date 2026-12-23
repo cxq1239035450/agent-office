@@ -6,3 +6,4 @@ export * from './types/desktop.js';
 
 export * from './types/snapshot.js';
 export * from './types/workflow.js';
+export * from './types/terminal.js';

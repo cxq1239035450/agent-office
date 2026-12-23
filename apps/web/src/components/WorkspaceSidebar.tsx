@@ -19,6 +19,7 @@ export interface WorkspaceSidebarProps {
   rooms: RoomConfig[];
   selectedRoom: RoomConfig | null;
   selectedAgentId?: string;
+  terminalActive: boolean;
   preview: boolean;
   collapsed: boolean;
   onToggle: () => void;
@@ -42,6 +43,7 @@ export function WorkspaceSidebar({
   rooms,
   selectedRoom,
   selectedAgentId,
+  terminalActive,
   preview,
   collapsed,
   onToggle,
@@ -155,7 +157,10 @@ export function WorkspaceSidebar({
                         <small>{agent.title}</small>
                       </span>
                       {agent.id === selectedAgentId && (
-                        <Icon name="message" size={14} />
+                        <Icon
+                          name={terminalActive ? "terminal" : "message"}
+                          size={14}
+                        />
                       )}
                     </button>
                   );

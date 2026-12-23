@@ -94,6 +94,8 @@ export function App() {
     null,
   );
   const [view, setView] = useState<OfficeView>("workbench");
+  // Remember the pane, never permission to launch a process. Returning to a member only reattaches.
+  const [terminalTabs, setTerminalTabs] = useState(() => new Set<string>());
 
   const [taskRevision, setTaskRevision] = useState(0);
   const refreshTasks = useCallback(() => setTaskRevision((v) => v + 1), []);
@@ -140,6 +142,12 @@ export function App() {
   const selectedMember = selectedRoom?.agents.find((a) => a.id === agentId);
   const isBuildingBroadcast = view === "building";
   const dockAgent = selectedMember ?? lead;
+  const memberKey = JSON.stringify([roomId, dockAgent?.id]);
+  const terminalActive =
+    view === "workbench" &&
+    !preview &&
+    !!dockAgent &&
+    terminalTabs.has(memberKey);
   const isPassThrough =
     !isBuildingBroadcast &&
     Boolean(dockAgent && lead && dockAgent.id !== lead.id);
@@ -290,7 +298,12 @@ export function App() {
   }
 
   async function removeRoom(id: string) {
-    if (!window.confirm("从大楼移除此工作区？本地工作文件会保留。")) return;
+    if (
+      !window.confirm(
+        "移除此工作区将关闭其中的所有成员终端。本地工作文件会保留，继续吗？",
+      )
+    )
+      return;
     try {
       await api.removeRoom(id);
       removeRoomLocal(id);
@@ -595,6 +608,7 @@ export function App() {
         collapsed={leftCollapsed}
         onToggle={toggleLeft}
         selectedAgentId={view !== "building" ? dockAgent?.id : undefined}
+        terminalActive={terminalActive}
         onAgent={(id) => {
           if (selectedRoom && chooseAgent(selectedRoom.id, id)) {
             setView("workbench");
@@ -705,9 +719,18 @@ export function App() {
               />
             ) : selectedRoom && view === "workbench" ? (
               <MemberWorkbench
-                key={`${selectedRoom.id}:${dockAgent?.id}:${preview}`}
+                key={`${memberKey}:${preview}`}
                 room={selectedRoom}
                 agent={dockAgent}
+                terminalActive={terminalActive}
+                onTerminalChange={(active) => {
+                  setTerminalTabs((previous) => {
+                    const next = new Set(previous);
+                    if (active) next.add(memberKey);
+                    else next.delete(memberKey);
+                    return next;
+                  });
+                }}
                 tasks={visibleTasks}
                 preview={preview}
                 loading={tasksLoading}
@@ -736,7 +759,7 @@ export function App() {
           </Suspense>
         </div>
 
-        {canShowDock && (
+        {canShowDock && !terminalActive && (
           <FloatingCommandDock
             preview={preview}
             isBuildingBroadcast={isBuildingBroadcast}

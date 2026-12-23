@@ -10,6 +10,7 @@ import { warmCliBinaryCache } from './common/fs-safety';
 import { RoomsService } from './rooms/rooms.service';
 import {
   getServerSessionToken,
+  getTerminalToken,
   isLoopbackHost,
   isLoopbackOrigin,
 } from './common/local-auth';
@@ -107,6 +108,9 @@ async function bootstrap() {
   if (typeof process.send === 'function') {
     process.send({
       type: 'agent-office:listening',
+      ...(process.env.AGENT_OFFICE_ELECTRON_HOST === '1'
+        ? { terminalToken: getTerminalToken() }
+        : {}),
       port: boundPort,
       url: serverUrl,
     });
