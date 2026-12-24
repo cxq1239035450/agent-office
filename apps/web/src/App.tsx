@@ -17,6 +17,10 @@ import { api } from "./api/client";
 import type { AgentWorkbenchTab } from "./components/AgentConfigModal";
 import type { CapabilityPage } from "./components/AbilityCenter";
 import { ApprovalCards } from "./components/ApprovalCards";
+import {
+  CommandPalette,
+  type PaletteCommand,
+} from "./components/CommandPalette";
 import { CreateRoomDialog } from "./components/CreateRoomDialog";
 import { FloatingCommandDock } from "./components/FloatingCommandDock";
 import {
@@ -31,13 +35,18 @@ import { MemberWorkbench } from "./components/MemberWorkbench";
 import { isActiveTask } from "./components/agentFeedbackModel";
 import "./styles/studioHome.css";
 import { Icon } from "./components/Icon";
-import { PREVIEW_ROOMS } from "./game/preview";
+import {
+  PREVIEW_ROOMS,
+  previewAgentStates,
+  previewSidebarTasks,
+} from "./game/preview";
 import { useEventCallback } from "./hooks/useEventCallback";
 import { usePanelCollapse } from "./hooks/usePanelCollapse";
 import { useWorktreeActions } from "./hooks/useWorktreeActions";
 import { resolveQuickPrompts } from "./quickPrompts";
 import { getDraftPrompt, setDraftPrompt } from "./store/draftStore";
 import { useOfficeStore } from "./store/officeStore";
+import { useUiPrefs } from "./store/uiPrefs";
 
 const BuildingStage = lazy(() =>
   import("./components/BuildingStage").then((m) => ({
@@ -80,6 +89,17 @@ const MobileController = lazy(() =>
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_TASKS: TaskRecord[] = [];
+const PREVIEW_DEMO_TICK_MS = 4_000;
+const INSPECTOR_COMMANDS: [
+  InspectorTab,
+  string,
+  "clock" | "message" | "branch" | "file",
+][] = [
+  ["overview", "任务动态", "clock"],
+  ["feedback", "员工反馈", "message"],
+  ["workflows", "工作流", "branch"],
+  ["files", "文件与日志", "file"],
+];
 
 /**
  * Entry gate: remote LAN browsers complete QR or 6-digit PIN pairing before
@@ -167,6 +187,48 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   >(null);
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
   const [showLanModal, setShowLanModal] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const theme = useUiPrefs((s) => s.theme);
+  const setTheme = useUiPrefs((s) => s.setTheme);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        !(event.ctrlKey || event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key.toLowerCase() !== "k"
+      )
+        return;
+      // Ctrl+K belongs to the shell inside a member terminal, and other modals keep focus.
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(".xterm") ||
+        document.querySelector("dialog[open]:not(.command-palette)")
+      )
+        return;
+      event.preventDefault();
+      setPaletteOpen((open) => !open);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Preview seats are client-only, so they are cleared as soon as preview ends.
+  useEffect(() => {
+    if (!preview) return;
+    const { setDemoStates } = useOfficeStore.getState();
+    let tick = 0;
+    setDemoStates(previewAgentStates(tick));
+    const timer = setInterval(
+      () => setDemoStates(previewAgentStates(++tick)),
+      PREVIEW_DEMO_TICK_MS,
+    );
+    return () => {
+      clearInterval(timer);
+      setDemoStates([]);
+    };
+  }, [preview]);
   const [lanStatus, setLanStatus] = useState<LanAccessStatus | null>(null);
 
   useEffect(() => {
@@ -352,6 +414,16 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
       .catch((e) => setError(message(e)));
   }
 
+  async function renameRoom(id: string, name: string) {
+    try {
+      upsertRoom(await api.updateRoom(id, { name }));
+      return true;
+    } catch (e) {
+      setError(`重命名工作区失败：${message(e)}`);
+      return false;
+    }
+  }
+
   async function removeRoom(id: string) {
     if (
       !window.confirm(
@@ -522,6 +594,143 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     setWorkbenchModal({ agentId: null, seatNumber: seatNo }),
   );
   const openTaskDetail = useCallback((id: string) => setDetailTaskId(id), []);
+  // Generated once per preview session; regenerating would move demo results past "seen" marks.
+  const previewTasks = useMemo(
+    () => (preview ? previewSidebarTasks() : NO_TASKS),
+    [preview],
+  );
+  const sidebarTasks = preview ? previewTasks : tasks;
+  const openSidebarTask = useEventCallback((task: TaskRecord) => {
+    if (!chooseAgent(task.roomId, task.agentId)) return;
+    closeNavigation();
+    // Preview has no task records on the server, so the detail modal stays closed.
+    if (preview) {
+      openInspectorTab("overview");
+      return;
+    }
+    setView("workbench");
+    setDetailTaskId(task.id);
+  });
+  const handleSidebarAgent = useEventCallback((rId: string, id: string) => {
+    if (chooseAgent(rId, id)) {
+      setView("workbench");
+      closeNavigation();
+    }
+  });
+  const changeView = useEventCallback((next: OfficeView) => {
+    // Never carry a private instruction across the broadcast boundary.
+    if ((next === "building") !== isBuildingBroadcast) {
+      if (
+        getDraftPrompt().trim() &&
+        !window.confirm("切换群发与单独对话会放弃当前草稿，继续？")
+      )
+        return;
+      setDraftPrompt("");
+      setShowOutput(false);
+    }
+    closeNavigation();
+    setView(next);
+  });
+  const openLibrary = useEventCallback(() => {
+    setReturnToWorkbenchAgentId(null);
+    setCapabilityPage("skills");
+  });
+  const openPalette = useCallback(() => setPaletteOpen(true), []);
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const canOpenLibrary = Boolean(selectedRoom) && !preview;
+  const paletteCommands: PaletteCommand[] = [
+    {
+      id: "create",
+      label: "新建工作区",
+      icon: "plus",
+      keywords: "create new room folder",
+      disabled: preview,
+      run: startCreate,
+    },
+    {
+      id: "view-workbench",
+      label: "切换到工作台",
+      icon: "message",
+      keywords: "workbench view",
+      run: () => changeView("workbench"),
+    },
+    {
+      id: "view-studio",
+      label: "切换到 2D 办公室",
+      icon: "office",
+      keywords: "studio office view",
+      run: () => changeView("studio"),
+    },
+    {
+      id: "view-building",
+      label: "切换到大楼总览",
+      icon: "building",
+      keywords: "building broadcast view",
+      run: () => changeView("building"),
+    },
+    ...INSPECTOR_COMMANDS.map(([target, label, icon]) => ({
+      id: `inspector-${target}`,
+      label: `打开${label}`,
+      icon,
+      disabled: !selectedRoom || (preview && target !== "overview"),
+      run: () => openInspectorTab(target),
+    })),
+    {
+      id: "library",
+      label: "打开公共能力库",
+      icon: "layers",
+      keywords: "skill mcp library",
+      disabled: !canOpenLibrary,
+      run: openLibrary,
+    },
+    ...(lan.isLanClient
+      ? []
+      : [
+          {
+            id: "lan",
+            label: "手机局域网连接",
+            icon: "smartphone" as const,
+            keywords: "lan mobile qr",
+            disabled: preview,
+            run: () => setShowLanModal(true),
+          },
+        ]),
+    {
+      id: "toggle-left",
+      label: leftCollapsed ? "展开侧边栏" : "收起侧边栏",
+      icon: "panel-left",
+      keywords: "sidebar",
+      run: toggleLeft,
+    },
+    {
+      id: "toggle-right",
+      label: rightCollapsed ? "展开任务面板" : "收起任务面板",
+      icon: "panel-right",
+      keywords: "inspector panel",
+      run: () => toggleRight(),
+    },
+    {
+      id: "preview",
+      label: preview ? "退出只读预览" : "进入只读设计预览",
+      icon: "preview",
+      keywords: "preview demo",
+      run: togglePreview,
+    },
+    {
+      id: "theme",
+      label:
+        document.documentElement.dataset.theme === "dark"
+          ? "切换到浅色模式"
+          : "切换到深色模式",
+      icon: document.documentElement.dataset.theme === "dark" ? "sun" : "moon",
+      keywords: "theme dark light 主题 深色 浅色",
+      hint: theme === "system" ? "当前跟随系统" : undefined,
+      run: () =>
+        setTheme(
+          document.documentElement.dataset.theme === "dark" ? "light" : "dark",
+        ),
+    },
+  ];
 
   const availableQuickPrompts = resolveQuickPrompts(selectedRoom, dockAgent);
   const diffModal = worktree.diffModal;
@@ -692,20 +901,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         onRefreshHealth={refreshHealth}
         tasks={tasks}
         view={view}
-        onViewChange={(next) => {
-          // Never carry a private instruction across the broadcast boundary.
-          if ((next === "building") !== isBuildingBroadcast) {
-            if (
-              getDraftPrompt().trim() &&
-              !window.confirm("切换群发与单独对话会放弃当前草稿，继续？")
-            )
-              return;
-            setDraftPrompt("");
-            setShowOutput(false);
-          }
-          closeNavigation();
-          setView(next);
-        }}
+        onViewChange={changeView}
         health={health}
         healthFailed={healthFailed}
         previewUrl={selectedRoom?.previewUrl}
@@ -713,11 +909,8 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         onOpenApprovals={() => openInspectorTab("overview")}
         preview={preview}
         onTogglePreview={togglePreview}
-        canOpenLibrary={Boolean(selectedRoom) && !preview}
-        onOpenLibrary={() => {
-          setReturnToWorkbenchAgentId(null);
-          setCapabilityPage("skills");
-        }}
+        canOpenLibrary={canOpenLibrary}
+        onOpenLibrary={openLibrary}
         isLanClient={lan.isLanClient}
         lanStatus={lanStatus}
         onOpenLanModal={() => setShowLanModal(true)}
@@ -726,21 +919,43 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         onToggleRight={() => toggleRight()}
       />
 
+      <CommandPalette
+        open={paletteOpen}
+        onClose={closePalette}
+        rooms={visibleRooms}
+        tasks={sidebarTasks}
+        commands={paletteCommands}
+        onRoom={handleSidebarRoom}
+        onAgent={handleSidebarAgent}
+        onTask={openSidebarTask}
+      />
       <WorkspaceSidebar
         rooms={visibleRooms}
+        tasks={sidebarTasks}
         selectedRoom={selectedRoom}
         preview={preview}
         collapsed={leftCollapsed}
         onToggle={toggleLeft}
         selectedAgentId={view !== "building" ? dockAgent?.id : undefined}
         terminalActive={terminalActive}
-        onAgent={(id) => {
-          if (selectedRoom && chooseAgent(selectedRoom.id, id)) {
-            setView("workbench");
-            closeNavigation();
-          }
-        }}
+        onAgent={handleSidebarAgent}
+        onOpenPalette={openPalette}
+        onTogglePreview={togglePreview}
+        onRenameRoom={preview ? undefined : renameRoom}
+        onRemoveRoom={preview ? undefined : removeRoom}
+        onOpenLibrary={canOpenLibrary ? openLibrary : undefined}
+        onOpenLan={
+          lan.isLanClient || preview ? undefined : () => setShowLanModal(true)
+        }
         onInspect={openInspectorTab}
+        onConfigureAgent={
+          preview
+            ? undefined
+            : (rId, aId) => {
+                closeNavigation();
+                openProfile(rId, aId);
+              }
+        }
         onRoom={handleSidebarRoom}
         onCreate={() => {
           closeNavigation();

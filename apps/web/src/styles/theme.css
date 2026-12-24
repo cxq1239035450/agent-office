@@ -11,7 +11,7 @@
   --color-popover: var(--bg-panel);
   --color-popover-foreground: var(--text-main);
   --color-primary: var(--ink-primary);
-  --color-primary-foreground: var(--on-accent);
+  --color-primary-foreground: var(--on-ink);
   --color-secondary: var(--bg-card);
   --color-secondary-foreground: var(--text-main);
   --color-muted: var(--bg-card);

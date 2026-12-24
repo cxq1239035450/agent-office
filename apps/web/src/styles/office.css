@@ -6,10 +6,15 @@
   --bg-card: #f1f1f2;
   --bg-card-hover: #e8e8ea;
   --bg-input: #fff;
+  --bg-hover: #ececee;
+  --bg-active: #e2e2e5;
+  --bg-search: #eaeaec;
+  --bg-inspector: #fafafa;
   --border-subtle: #e1e1e3;
   --border-strong: #cfcfd2;
   --ink-primary: #212224;
   --ink-hover: #3b3c40;
+  --on-ink: white;
   --accent: #2563be;
   --accent-hover: #1a50a2;
   --accent-soft: #eaf2ff;
@@ -24,6 +29,7 @@
   --amber-border: #edd19a;
   --danger: #c7373c;
   --danger-soft: #fff0f0;
+  --danger-border: #fecaca;
   --text-main: #212224;
   --text-secondary: #505156;
   --text-muted: #696b71;
@@ -43,6 +49,45 @@
   --font-mono: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
 }
 
+/* Dark theme: token overrides only. The 2D office art keeps its own palette. */
+:root[data-theme='dark'] {
+  --bg-canvas: #1b1c1f;
+  --bg-panel: #1f2023;
+  --bg-sidebar: #17181b;
+  --bg-card: #2a2b2f;
+  --bg-card-hover: #323338;
+  --bg-input: #232428;
+  --bg-hover: #25262a;
+  --bg-active: #2e2f34;
+  --bg-search: #222327;
+  --bg-inspector: #1c1d20;
+  --border-subtle: #2d2e33;
+  --border-strong: #404148;
+  --ink-primary: #ececef;
+  --ink-hover: #d4d4d8;
+  --on-ink: #17181b;
+  --accent: #5b9cf5;
+  --accent-hover: #79b0f8;
+  --accent-soft: #1d2d45;
+  --accent-border: #2f4f7d;
+  --success: #3cc08f;
+  --success-soft: #16302a;
+  --accent-violet: #a88bdc;
+  --violet-soft: #2a2240;
+  --accent-amber: #e0a446;
+  --amber-soft: #352a14;
+  --amber-border: #5c4520;
+  --danger: #f06b6f;
+  --danger-soft: #3a1f21;
+  --danger-border: #6b2f33;
+  --text-main: #e8e8ea;
+  --text-secondary: #b8b9be;
+  --text-muted: #8e9097;
+  --text-dim: #74767d;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.55);
+}
 * {
   box-sizing: border-box;
 }
@@ -111,7 +156,7 @@ a {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #a7a8ac;
+  background: var(--text-dim);
 }
 
 /* ==================== COMMON BUTTONS & BADGES ==================== */
@@ -139,7 +184,7 @@ a {
 
 .badge-amber {
   background: var(--amber-soft);
-  color: #966012;
+  color: var(--accent-amber);
 }
 
 .badge-violet {

@@ -669,3 +669,76 @@
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+
+/* Dark theme overrides; light mode keeps the values above. */
+:root[data-theme='dark']
+  :is(
+    .memory-folder-line code,
+    .diff-file-pill,
+    .md-inline-code,
+    .task-status-pill,
+    .workbench-seg
+  ) {
+  background: var(--bg-card);
+  color: var(--text-secondary);
+}
+:root[data-theme='dark']
+  :is(
+    .memory-agent-strip,
+    .memory-editor,
+    .lesson-row,
+    .memory-modal-footer,
+    .task-detail-box.is-prompt,
+    .md-table th,
+    .agent-sprite-option,
+    .ability-check-card
+  ) {
+  background: var(--bg-sidebar);
+  color: var(--text-main);
+}
+:root[data-theme='dark']
+  :is(
+    .memory-agent-pill,
+    .memory-subtabs,
+    .memory-editor:focus,
+    .task-detail-box,
+    .workbench-seg button.is-active,
+    .agent-sprite-option:hover
+  ) {
+  background: var(--bg-panel);
+}
+:root[data-theme='dark'] :is(.md-h2, .md-h3) {
+  color: var(--text-main);
+}
+:root[data-theme='dark']
+  :is(
+    .memory-banner.is-ok,
+    .task-status-pill.is-completed,
+    .lesson-kind.kind-playbook
+  ) {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: transparent;
+}
+:root[data-theme='dark']
+  :is(
+    .memory-agent-pill em,
+    .task-status-pill.is-queued,
+    .lesson-kind.kind-insight
+  ) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+:root[data-theme='dark'] .lesson-kind.kind-feedback {
+  background: var(--amber-soft);
+  color: var(--accent-amber);
+}
+:root[data-theme='dark'] .task-mandate-bar {
+  color: var(--accent-violet);
+}
+:root[data-theme='dark'] :is(.memory-banner.is-error, .task-detail-box.is-err) {
+  border-color: var(--danger-border);
+}
+:root[data-theme='dark'] .memory-modal::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}

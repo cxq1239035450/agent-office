@@ -71,7 +71,7 @@
   display: none;
 }
 .header-view-switch {
-  background: white;
+  background: var(--bg-panel);
   padding: 0 6px;
   gap: 3px;
   height: 100%;
@@ -98,8 +98,8 @@
   background: var(--bg-card);
 }
 .header-view-switch button[aria-pressed='true'] {
-  background: #e2e2e4;
-  color: #17171a;
+  background: var(--bg-active);
+  color: var(--text-main);
   font-weight: 600;
 }
 .header-actions {
@@ -178,7 +178,7 @@
   white-space: nowrap;
 }
 .office-statusbar .engine-chip:hover {
-  background: #e4e4e6;
+  background: var(--bg-active);
   color: var(--text-main);
 }
 .studio-main {
@@ -339,7 +339,7 @@
 }
 .studio-home .btn:hover:not(:disabled) {
   background: var(--bg-card-hover);
-  border-color: #aaaaad;
+  border-color: var(--text-dim);
 }
 .studio-home .btn:active:not(:disabled) {
   transform: translateY(1px);
@@ -360,7 +360,7 @@
 .studio-home .btn-emerald {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
 }
@@ -370,13 +370,13 @@
   border-color: var(--accent-hover);
 }
 .studio-home .btn-danger-ghost {
-  background: #ffffff;
+  background: var(--bg-panel);
   border-color: var(--border-strong);
   color: var(--text-secondary);
 }
 .studio-home .btn-danger-ghost:hover:not(:disabled) {
   background: var(--danger-soft);
-  border-color: #fca5a5;
+  border-color: var(--danger-border);
   color: var(--danger);
 }
 .studio-home .btn-icon {
@@ -419,7 +419,7 @@
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 12.5px;
-  border: 1px solid #fecaca;
+  border: 1px solid var(--danger-border);
   margin-bottom: 10px;
   flex-shrink: 0;
   overflow-wrap: anywhere;
@@ -492,7 +492,7 @@
   white-space: nowrap;
 }
 .preview-url-pill:hover {
-  background: #e0e7ff;
+  background: var(--accent-soft);
 }
 
 .preset-studio-banner {

@@ -128,7 +128,7 @@ span.dock-target {
   justify-content: center;
   border-radius: 50%;
   background: var(--ink-primary);
-  color: var(--on-accent);
+  color: var(--on-ink);
 }
 
 .dock-actions .dock-send-btn:disabled {
@@ -140,7 +140,7 @@ span.dock-target {
 
 .dock-actions .dock-send-btn:hover:not(:disabled) {
   background: var(--ink-hover);
-  color: var(--on-accent);
+  color: var(--on-ink);
 }
 
 .dock-actions .dock-stop-btn,

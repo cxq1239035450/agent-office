@@ -26,7 +26,12 @@ interface OfficeStore {
   selectRoom: (roomId: string | null) => void;
   selectAgent: (roomId: string, agentId: string | null) => void;
   pushEvent: (event: OfficeEvent) => void;
+  /** Replaces the client-only preview seats; pass an empty list to clear them. */
+  setDemoStates: (states: AgentRuntimeState[]) => void;
 }
+
+const DEMO_PREFIX = 'preview-';
+const isDemoKey = (key: string) => key.startsWith(DEMO_PREFIX);
 
 /**
  * Keeps the previous object for rooms whose content is unchanged so memoized scene components
@@ -88,6 +93,10 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
     set((state) => {
       // A snapshot taken before a live WS frame must not regress an in-flight seat's status.
       const mergedAgentStates: Record<string, AgentRuntimeState> = {};
+      // Preview seats never come from the server, so a snapshot must not wipe them.
+      for (const [key, demo] of Object.entries(state.agentStates)) {
+        if (isDemoKey(key)) mergedAgentStates[key] = demo;
+      }
       for (const [key, nextState] of Object.entries(snapshot.agentStates)) {
         const prev = state.agentStates[key];
         const nextIsActive =
@@ -205,6 +214,15 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
         },
         recentEvents: nextRecent,
       };
+    }),
+  setDemoStates: (states) =>
+    set((state) => {
+      const next: Record<string, AgentRuntimeState> = {};
+      for (const [key, value] of Object.entries(state.agentStates)) {
+        if (!isDemoKey(key)) next[key] = value;
+      }
+      for (const demo of states) next[`${demo.roomId}:${demo.agentId}`] = demo;
+      return { agentStates: reuseAgentStates(state.agentStates, next) };
     }),
 }));
 

@@ -1,5 +1,7 @@
 import {
   CHARACTER_PRESETS,
+  type AgentRuntimeState,
+  type AgentWorkStatus,
   type RoomConfig,
   type TaskRecord,
 } from '@agent-office/shared';
@@ -81,4 +83,90 @@ export function sampleTasks(room: RoomConfig): TaskRow[] {
       status: item.status,
     };
   });
+}
+
+const DEMO_SEATS: {
+  roomId: string;
+  agentId: string;
+  cycle: AgentWorkStatus[];
+  bubble: string;
+}[] = [
+  {
+    roomId: 'preview-3',
+    agentId: 'writer',
+    cycle: ['writing', 'writing', 'reading'],
+    bubble: '正在撰写发布文案',
+  },
+  {
+    roomId: 'preview-3',
+    agentId: 'editor',
+    cycle: ['waiting_approval'],
+    bubble: '等待确认是否发布到官网',
+  },
+  {
+    roomId: 'preview-3',
+    agentId: 'designer',
+    cycle: ['thinking', 'calling_mcp', 'writing'],
+    bubble: '整理配图方案',
+  },
+  {
+    roomId: 'preview-2',
+    agentId: 'developer',
+    cycle: ['running_cmd', 'reading', 'writing'],
+    bubble: '运行构建并修复类型错误',
+  },
+  {
+    roomId: 'preview-2',
+    agentId: 'reviewer',
+    cycle: ['reading'],
+    bubble: '审阅接口契约改动',
+  },
+  {
+    roomId: 'preview-1',
+    agentId: 'researcher',
+    cycle: ['calling_mcp', 'thinking'],
+    bubble: '检索竞品资料',
+  },
+  {
+    roomId: 'preview-1',
+    agentId: 'analyst',
+    cycle: ['error'],
+    bubble: '数据源连接超时',
+  },
+];
+
+/** Client-only live states that make the read-only preview look like a working office. */
+export function previewAgentStates(tick: number): AgentRuntimeState[] {
+  const lastUpdated = new Date().toISOString();
+  return DEMO_SEATS.map(({ roomId, agentId, cycle, bubble }, index) => ({
+    roomId,
+    agentId,
+    status: cycle[(tick + index) % cycle.length],
+    taskId: `preview-task-${index % 3}`,
+    approvalId:
+      cycle[0] === 'waiting_approval' ? 'preview-approval' : undefined,
+    bubbleText: bubble,
+    lastUpdated,
+  }));
+}
+
+/**
+ * Sample tasks for every preview room. Results finish "now" so they land after the unread
+ * baseline (first launch) and the demo shows unread dots until a member is opened.
+ */
+export function previewSidebarTasks(now = Date.now()): TaskRecord[] {
+  return PREVIEW_ROOMS.flatMap((room) =>
+    sampleTasks(room).map((task, index) => {
+      const created = new Date(now - (index + 1) * 11 * 60_000).toISOString();
+      return {
+        ...task,
+        createdAt: created,
+        heartbeatAt: created,
+        completedAt:
+          task.status === 'completed'
+            ? new Date(now - index * 1_000).toISOString()
+            : undefined,
+      };
+    }),
+  );
 }

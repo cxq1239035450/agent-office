@@ -1,5 +1,5 @@
 .studio-inspector {
-  background: #fafafa;
+  background: var(--bg-inspector);
   container-type: inline-size;
 }
 
