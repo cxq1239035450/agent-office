@@ -75,6 +75,40 @@ function diagnostics(text: string) {
     .join(', ');
 }
 
+const SOURCE_LOCATION =
+  /((?:[A-Za-z]:)?[\w@.\\/-]+?\.(?:[cm]?[jt]sx?|vue|svelte|json|css|scss|py|go|rs))(?:\((\d+),\d+\)|:(\d+)(?::\d+)?)(?:\s*[:-]\s*error\s+(TS\d{3,6}))?/g;
+const FAILED_TEST_FILE =
+  /^\s*(?:FAIL|✖|×)\s+((?:[A-Za-z]:)?[\w@.\\/-]+\.[cm]?[jt]sx?)\b/gm;
+
+/**
+ * File positions from failing script output, so a repair knows where to look. Only paths inside
+ * the checkout, line numbers and TypeScript codes are kept; message text is never copied.
+ */
+export function failureLocations(text: string, cwd: string): string[] {
+  const root = cwd.replace(/\\/g, '/').replace(/\/+$/, '') + '/';
+  const relative = (raw: string) => {
+    let path = raw.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (path.toLowerCase().startsWith(root.toLowerCase()))
+      path = path.slice(root.length);
+    if (/^(?:[A-Za-z]:|\/)/.test(path) || path.split('/').includes('..'))
+      return undefined;
+    if (path.split('/').includes('node_modules')) return undefined;
+    return path;
+  };
+  const found = new Set<string>();
+  for (const m of text.matchAll(FAILED_TEST_FILE)) {
+    const path = relative(m[1]);
+    if (path) found.add('FAIL ' + path);
+  }
+  for (const m of text.matchAll(SOURCE_LOCATION)) {
+    const path = relative(m[1]);
+    if (!path) continue;
+    found.add(path + ':' + (m[2] ?? m[3]) + (m[4] ? ' ' + m[4] : ''));
+    if (found.size >= 12) break;
+  }
+  return [...found].slice(0, 12);
+}
+
 function execute(
   cwd: string,
   bin: Program,
@@ -137,7 +171,13 @@ function execute(
         return resolveResult(
           blocked(name, (interruption || '进程异常终止') + ' · ' + duration),
         );
-      const evidence = [duration, 'exit ' + code, summary]
+      const locations = code !== 0 && !setup ? failureLocations(tail, cwd) : [];
+      const evidence = [
+        duration,
+        'exit ' + code,
+        summary,
+        locations.length ? '位置: ' + locations.join('; ') : '',
+      ]
         .filter(Boolean)
         .join(' · ');
       if (

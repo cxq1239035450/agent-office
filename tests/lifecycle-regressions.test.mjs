@@ -242,7 +242,7 @@ test('blocking approval timeout closes pending approval and resumes watchdog', a
     taskId: 'task',
     timeoutMs: 1000,
   });
-  assert.equal(a.status, 'rejected');
+  assert.equal(a.status, 'expired');
   assert.equal(f.store.listRoomApprovals('room', true).length, 0);
   assert.equal(f.watchdog.watched.get('task').pausedForApproval, false);
 });

@@ -25,6 +25,19 @@ import type {
   TaskRecord,
   TaskStatus,
 } from '@agent-office/shared';
+import { extractFinalMessage } from '../runtime/team-brief';
+
+function parseIdList(value: unknown): string[] | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string')
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Incremental spill-log writer for one running task. */
 export interface TaskSpillWriter {
@@ -240,10 +253,20 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       'review_of',
       'rework_of',
       'review_json',
+      'depends_on',
+      'report',
     ]) {
       if (!columns.has(column))
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
     }
+    const approvalColumns = new Set(
+      this.db
+        .prepare('PRAGMA table_info(approvals)')
+        .all()
+        .map((row) => row.name),
+    );
+    if (!approvalColumns.has('expires_at'))
+      this.db.exec('ALTER TABLE approvals ADD COLUMN expires_at TEXT');
   }
 
   /**
@@ -335,8 +358,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           id, room_id, agent_id, agent_name, provider, route_mode,
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
-          heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json,
+          depends_on, report
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       task.id,
       task.roomId,
@@ -362,6 +386,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       task.reviewOf ?? null,
       task.reworkOf ?? null,
       task.review ? JSON.stringify(task.review) : null,
+      task.dependsOn?.length ? JSON.stringify(task.dependsOn) : null,
+      task.report ?? null,
     );
     this.changed();
     return task;
@@ -383,6 +409,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         | 'error'
         | 'heartbeatAt'
         | 'completedAt'
+        | 'report'
       >
     >,
   ): TaskRecord | undefined {
@@ -408,7 +435,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           review_json = ?,
           error = ?,
           heartbeat_at = ?,
-          completed_at = ?
+          completed_at = ?,
+          report = ?
          WHERE id = ?`,
     ).run(
       next.status,
@@ -422,6 +450,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       next.error ?? null,
       next.heartbeatAt,
       next.completedAt ?? null,
+      next.report ?? null,
       taskId,
     );
     this.changed();
@@ -537,8 +566,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     this.stmt(
       `INSERT INTO approvals (
           id, room_id, agent_id, agent_name, task_id,
-          question, status, response_text, created_at, resolved_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          question, status, response_text, created_at, resolved_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       req.id,
       req.roomId,
@@ -550,6 +579,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       req.responseText ?? null,
       req.createdAt,
       req.resolvedAt ?? null,
+      req.expiresAt ?? null,
     );
     this.changed();
     return req;
@@ -762,40 +792,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
    */
   buildInlineSummary(rawOutput: string, maxChars = 600): string {
     if (!rawOutput.trim()) return '(无文本输出，详见溢写日志)';
-    const extractedMessages: string[] = [];
-    const plainLines: string[] = [];
-
-    for (const line of rawOutput.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-        try {
-          const obj = JSON.parse(trimmed) as Record<string, unknown>;
-          const textCandidate =
-            (typeof obj.text === 'string' && obj.text) ||
-            (typeof obj.content === 'string' && obj.content) ||
-            (typeof obj.message === 'string' && obj.message) ||
-            (typeof obj.result === 'string' && obj.result) ||
-            ((obj.item as Record<string, unknown> | undefined)?.type !==
-              'reasoning' &&
-              typeof (obj.item as Record<string, unknown> | undefined)?.text ===
-                'string' &&
-              String((obj.item as Record<string, unknown>).text));
-          if (textCandidate) {
-            extractedMessages.push(textCandidate.trim());
-          }
-          continue;
-        } catch {
-          // Fall through as plain line
-        }
-      }
-      plainLines.push(trimmed);
-    }
-
-    const combined =
-      extractedMessages.length > 0
-        ? extractedMessages[extractedMessages.length - 1]
-        : plainLines.slice(-15).join('\n');
+    const combined = extractFinalMessage(rawOutput);
 
     // Strip large fenced code blocks from inline card preview; full code stays in spill log
     const concise = combined
@@ -1228,6 +1225,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       heartbeatAt: String(row.heartbeat_at),
       createdAt: String(row.created_at),
       completedAt: row.completed_at ? String(row.completed_at) : undefined,
+      dependsOn: parseIdList(row.depends_on),
+      report: row.report ? String(row.report) : undefined,
     };
   }
 
@@ -1242,6 +1241,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       status: row.status as ApprovalStatus,
       responseText: row.response_text ? String(row.response_text) : undefined,
       createdAt: String(row.created_at),
+      expiresAt: row.expires_at ? String(row.expires_at) : undefined,
       resolvedAt: row.resolved_at ? String(row.resolved_at) : undefined,
     };
   }

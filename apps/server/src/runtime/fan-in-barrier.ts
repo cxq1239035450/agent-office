@@ -294,7 +294,9 @@ export class FanInBarrierCoordinator {
             : []),
           ...(t.logPath ? [`- 溢写日志句柄 (Spill Log): ${t.logPath}`] : []),
           ...(t.error ? [`- 错误详情: ${t.error}`] : []),
-          `- Inline 摘要:\n${t.summary ?? '(无摘要输出)'}`,
+          t.report
+            ? `- 交付报告:\n${t.report}`
+            : `- Inline 摘要:\n${t.summary ?? '(无摘要输出)'}`,
         ].join('\n'),
       );
 

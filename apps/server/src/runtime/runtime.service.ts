@@ -13,6 +13,7 @@ import type {
   AgentProfile,
   CliProvider,
   CliRuntimeAdapter,
+  DispatchQueueNotice,
   DispatchTaskRequest,
   DispatchTaskResponse,
   ProviderAvailability,
@@ -40,7 +41,13 @@ import {
   hasReviewRole,
   type ReviewDispatch,
 } from './quality-review';
-import { TaskScheduler } from './task-scheduler';
+import { RoomSlots, roomWorkerLimit, TaskScheduler } from './task-scheduler';
+import {
+  buildStoredReport,
+  buildTeamBrief,
+  DELIVERY_REPORT_FORMAT,
+  extractFinalMessage,
+} from './team-brief';
 import {
   ACTIVE_TASK_STATUSES,
   isTerminalTaskStatus,
@@ -57,6 +64,7 @@ import { WorktreeService } from './worktree.service';
 export type { WaitForTasksResult } from '@agent-office/shared';
 
 const MAX_PROMPT_LENGTH = 64_000;
+const MAX_DEPENDENCIES = 20;
 
 /**
  * Task orchestration facade:
@@ -74,6 +82,10 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   private readonly approvals: ApprovalService;
   /** Per-agent (`roomId:agentId`) FIFO execution chains; distinct agents run concurrently. */
   private readonly scheduler = new TaskScheduler();
+  /** Caps concurrently executing delegated worker runs per room; reviews and reworks bypass it. */
+  private readonly roomSlots = new RoomSlots();
+  /** Release hooks of tasks waiting for their dependencies, so shutdown can drop them. */
+  private readonly dependencyWaits = new Set<() => void>();
   private readonly quality: QualityReview;
   private readonly barriers: FanInBarrierCoordinator;
   private readonly waits: TaskWaitCoordinator;
@@ -158,6 +170,9 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
    */
   async onModuleDestroy(): Promise<void> {
     for (const controller of this.preparing.values()) controller.abort();
+    for (const release of Array.from(this.dependencyWaits)) release();
+    // Partial approval test doubles may omit clearTimers.
+    this.approvals.clearTimers?.();
     this.quality.shutdown();
     this.unsubscribeStateChange?.();
     this.janitor.stop();
@@ -229,6 +244,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     dto: DispatchTaskRequest,
     taskId: string = randomUUID(),
     internal?: ReviewDispatch,
+    /** Placeholder record of a task that waited for its dependencies. */
+    existing?: TaskRecord,
   ): Promise<DispatchTaskResponse> {
     // A profile may change while this task is awaiting its execution slot.
     const agent = { ...profile };
@@ -254,12 +271,41 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         '主管只能派单给专员，不能将子任务排在自己的队列中。',
       );
     }
+    const resolvedParentTaskId = existing
+      ? existing.parentTaskId
+      : this.resolveParentTaskId(room, dto, routeMode);
+
+    if (!existing && dto.dependsOn?.length) {
+      const dependencies = this.validateDependencies(
+        room,
+        dto.dependsOn,
+        routeMode,
+        internal,
+      );
+      return this.deferUntilDependencies(
+        room,
+        agent,
+        { ...dto, prompt: cleanPrompt, routeMode },
+        taskId,
+        resolvedParentTaskId,
+        dependencies,
+      );
+    }
 
     const agentKey = `${room.id}:${agent.id}`;
     const slot = this.scheduler.reserve(agentKey);
     const prevQueue = slot.previous;
+    const limited = routeMode === 'delegated' && !internal;
+    const workerLimit = roomWorkerLimit();
+    let releaseRoomSlot =
+      limited && !prevQueue
+        ? this.roomSlots.tryAcquire(room.id, workerLimit)
+        : undefined;
     try {
       const isQueuedBehindActive = Boolean(prevQueue);
+      const waitsForRoom = limited && !isQueuedBehindActive && !releaseRoomSlot;
+      // Queued tasks resolve their workspace and session once they own both slots.
+      const deferred = isQueuedBehindActive || waitsForRoom;
 
       const hasReviewer = room.agents.some(hasReviewRole);
       const shouldIsolate =
@@ -331,29 +377,28 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         | Awaited<ReturnType<WorktreeService['prepareWorkerWorkspace']>>
         | undefined;
 
-      if (!isQueuedBehindActive) {
+      if (!deferred) {
         immediatePrepared = await prepare(immediateSession);
       }
 
       const initialSessionId =
         dto.sessionId ??
-        (!isQueuedBehindActive && routeMode === 'pass_through'
+        (!deferred && routeMode === 'pass_through'
           ? immediateSession?.sessionId
           : undefined);
 
-      const resolvedParentTaskId =
-        dto.parentTaskId ??
-        (routeMode === 'delegated'
-          ? this.stateStore
-              .listRoomTasks(room.id, 25)
-              .find(
-                (t) =>
-                  t.agentId === room.leadAgentId &&
-                  (t.status === 'running' || t.status === 'waiting_approval'),
-              )?.id
-          : undefined);
+      const queue: DispatchQueueNotice | undefined = isQueuedBehindActive
+        ? this.agentQueueNotice(room, agent, taskId)
+        : waitsForRoom
+          ? {
+              reason: 'room_limit',
+              ahead: this.roomSlots.waiting(room.id),
+              message: `工作室同时执行的专员任务已达上限（${workerLimit} 个），本任务排队等待空位。`,
+            }
+          : undefined;
 
       const initialTask: TaskRecord = {
+        ...existing,
         id: taskId,
         roomId: room.id,
         agentId: agent.id,
@@ -367,23 +412,37 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         parentTaskId: resolvedParentTaskId,
         mandate: dto.mandate,
         prompt: cleanPrompt,
-        status: isQueuedBehindActive ? 'queued' : 'running',
+        status: deferred ? 'queued' : 'running',
+        summary: queue?.message,
         worktreePath: immediatePrepared?.worktreePath,
         worktreeBranch: immediatePrepared?.worktreeBranch,
         sessionId: initialSessionId,
         heartbeatAt: now,
-        createdAt: now,
+        createdAt: existing?.createdAt ?? now,
       };
 
-      const logPath = await this.stateStore.initTaskSpillLog(
-        room.folderPath,
-        initialTask,
-        agent.model,
-      );
-      initialTask.logPath = logPath;
-      this.stateStore.createTask(initialTask);
+      if (existing) {
+        Object.assign(
+          initialTask,
+          this.stateStore.updateTask(taskId, {
+            status: initialTask.status,
+            summary: initialTask.summary,
+            worktreePath: initialTask.worktreePath,
+            worktreeBranch: initialTask.worktreeBranch,
+            sessionId: initialTask.sessionId,
+            heartbeatAt: now,
+          }),
+        );
+      } else {
+        initialTask.logPath = await this.stateStore.initTaskSpillLog(
+          room.folderPath,
+          initialTask,
+          agent.model,
+        );
+        this.stateStore.createTask(initialTask);
+      }
 
-      if (routeMode === 'delegated' && !internal) {
+      if (routeMode === 'delegated' && !internal && !existing) {
         const lead = room.agents.find((a) => a.id === room.leadAgentId);
         if (lead) {
           this.gateway.broadcast({
@@ -409,6 +468,19 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           await prevQueue.catch(() => {});
         }
         try {
+          if (limited && !releaseRoomSlot) {
+            if (
+              isQueuedBehindActive &&
+              this.roomSlots.active(room.id) >= workerLimit
+            )
+              this.stateStore.updateTask(taskId, {
+                summary: `工作室同时执行的专员任务已达上限（${workerLimit} 个），排队等待空位。`,
+              });
+            releaseRoomSlot = await this.roomSlots.acquire(
+              room.id,
+              workerLimit,
+            );
+          }
           // Check if cancelled while waiting in queue
           const current = this.stateStore.getTask(taskId);
           if (!current || current.status === 'cancelled') {
@@ -423,7 +495,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           let activeTask = current;
           let priorSummary = immediateSession?.lastSummary;
 
-          if (isQueuedBehindActive) {
+          if (deferred) {
             immediateSession = this.stateStore.getAgentSession(
               room.id,
               agent.id,
@@ -442,6 +514,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
             activeTask =
               this.stateStore.updateTask(taskId, {
                 status: 'running',
+                summary: undefined,
                 worktreePath: preparedAfterWait.worktreePath,
                 worktreeBranch: preparedAfterWait.worktreeBranch,
                 sessionId: resolvedSessionId,
@@ -557,7 +630,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
             dto,
             activeTask,
             workingDir,
-            internal ? undefined : priorSummary,
+            // A delegated run gets the team brief instead of the worker's unrelated last summary.
+            internal || routeMode === 'delegated' ? undefined : priorSummary,
             baseline,
           );
         } catch (queueSetupErr) {
@@ -589,6 +663,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           });
           return { finalTask: failedTask, rawOutput: '' };
         } finally {
+          releaseRoomSlot?.();
           slot.release();
         }
       };
@@ -599,7 +674,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         execution.catch(() => {
           // Fully handled inside runInQueue / executeAndFinalize
         });
-        return { task: initialTask };
+        return queue ? { task: initialTask, queue } : { task: initialTask };
       }
 
       const { finalTask, rawOutput } = await execution;
@@ -608,9 +683,237 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         output: rawOutput,
       };
     } catch (error) {
+      releaseRoomSlot?.();
       slot.release();
       throw error;
     }
+  }
+
+  /** Uses an explicit parent; otherwise links to the lead's running task only when it is unambiguous. */
+  private resolveParentTaskId(
+    room: RoomConfig,
+    dto: DispatchTaskRequest,
+    routeMode: TaskRecord['routeMode'],
+  ): string | undefined {
+    if (dto.parentTaskId) return dto.parentTaskId;
+    if (routeMode !== 'delegated') return undefined;
+    const active = this.stateStore
+      .listRoomTasks(room.id, 25)
+      .filter(
+        (t) =>
+          t.agentId === room.leadAgentId &&
+          (t.status === 'running' || t.status === 'waiting_approval'),
+      );
+    return active.length === 1 ? active[0].id : undefined;
+  }
+
+  private agentQueueNotice(
+    room: RoomConfig,
+    agent: AgentProfile,
+    taskId: string,
+  ): DispatchQueueNotice {
+    const ahead = this.stateStore
+      .listActiveTasks()
+      .filter(
+        (t) =>
+          t.roomId === room.id && t.agentId === agent.id && t.id !== taskId,
+      ).length;
+    return {
+      reason: 'agent_busy',
+      ahead,
+      message: `${agent.name}正在处理其他任务，本任务排在第 ${ahead} 项之后，会依次执行。需要并行时请派给其他专员。`,
+    };
+  }
+
+  private validateDependencies(
+    room: RoomConfig,
+    ids: string[],
+    routeMode: TaskRecord['routeMode'],
+    internal?: ReviewDispatch,
+  ): TaskRecord[] {
+    if (routeMode !== 'delegated' || internal)
+      throw new BadRequestException('只有主管派给专员的任务可以设置依赖。');
+    const unique = Array.from(
+      new Set(ids.map((id) => id.trim()).filter(Boolean)),
+    );
+    if (unique.length > MAX_DEPENDENCIES)
+      throw new BadRequestException(
+        `一个任务最多依赖 ${MAX_DEPENDENCIES} 个任务。`,
+      );
+    const found = new Map(
+      this.stateStore.getTasksByIds(unique).map((t) => [t.id, t] as const),
+    );
+    return unique.map((id) => {
+      const task = found.get(id);
+      if (!task || task.roomId !== room.id)
+        throw new BadRequestException(`依赖的任务 ${id} 不在当前工作室。`);
+      return task;
+    });
+  }
+
+  /**
+   * Records a queued placeholder right away so the lead can wait on or chain the task, then
+   * starts it through the normal dispatch path once every dependency settles and was accepted.
+   */
+  private async deferUntilDependencies(
+    room: RoomConfig,
+    agent: AgentProfile,
+    dto: DispatchTaskRequest & { routeMode: TaskRecord['routeMode'] },
+    taskId: string,
+    parentTaskId: string | undefined,
+    dependencies: TaskRecord[],
+  ): Promise<DispatchTaskResponse> {
+    const now = new Date().toISOString();
+    const pending = dependencies.filter((dep) => !this.settled(dep));
+    const waitingText = pending.length
+      ? `等待上游任务完成：${pending.map((d) => d.agentName).join('、')}`
+      : '正在核对上游任务结果';
+    const placeholder: TaskRecord = {
+      id: taskId,
+      roomId: room.id,
+      agentId: agent.id,
+      agentName: agent.name,
+      provider: agent.provider,
+      model: agent.model,
+      reasoningEffort: agent.reasoningEffort,
+      routeMode: dto.routeMode,
+      parentTaskId,
+      mandate: dto.mandate,
+      prompt: dto.prompt,
+      status: 'queued',
+      summary: waitingText,
+      dependsOn: dependencies.map((d) => d.id),
+      heartbeatAt: now,
+      createdAt: now,
+    };
+    placeholder.logPath = await this.stateStore.initTaskSpillLog(
+      room.folderPath,
+      placeholder,
+      agent.model,
+    );
+    this.stateStore.createTask(placeholder);
+    const lead = room.agents.find((a) => a.id === room.leadAgentId);
+    if (lead)
+      this.gateway.broadcast({
+        id: randomUUID(),
+        timestamp: now,
+        roomId: room.id,
+        agentId: lead.id,
+        provider: lead.provider,
+        taskId: parentTaskId,
+        status: 'delegating',
+        targetAgentId: agent.id,
+        bubbleText: `派发任务 → ${agent.name}（等待上游）`,
+      });
+
+    const started = this.awaitDependencies(placeholder).then(
+      async (blocker): Promise<DispatchTaskResponse | undefined> => {
+        const current = this.stateStore.getTask(taskId);
+        if (!current || current.status !== 'queued') return undefined;
+        if (blocker) {
+          const failedAt = new Date().toISOString();
+          this.stateStore.updateTask(taskId, {
+            status: 'failed',
+            error: blocker,
+            summary: blocker,
+            heartbeatAt: failedAt,
+            completedAt: failedAt,
+          });
+          this.gateway.broadcast({
+            id: randomUUID(),
+            timestamp: failedAt,
+            roomId: room.id,
+            agentId: agent.id,
+            provider: agent.provider,
+            taskId,
+            status: 'error',
+            bubbleText: '上游任务未通过，本任务未启动',
+            detail: blocker,
+          });
+          return undefined;
+        }
+        const live = this.resolveLatestRoom(room);
+        const profile =
+          live.agents.find((member) => member.id === agent.id) ?? agent;
+        return this.dispatchTask(
+          live,
+          profile,
+          dto,
+          taskId,
+          undefined,
+          current,
+        );
+      },
+    );
+    const failSafely = (error: unknown) => {
+      const failedAt = new Date().toISOString();
+      this.stateStore.updateTask(taskId, {
+        status: 'failed',
+        error: error instanceof Error ? error.message : String(error),
+        heartbeatAt: failedAt,
+        completedAt: failedAt,
+      });
+    };
+    if (!dto.async) {
+      const result = await started.catch((error: unknown) => {
+        failSafely(error);
+        return undefined;
+      });
+      return result ?? { task: this.stateStore.getTask(taskId) ?? placeholder };
+    }
+    started.catch(failSafely);
+    if (!pending.length) return { task: placeholder };
+    return {
+      task: placeholder,
+      queue: {
+        reason: 'dependencies',
+        ahead: pending.length,
+        message: `${waitingText}。上游全部完成并通过复查后自动开始，并附上它们的交付报告。`,
+      },
+    };
+  }
+
+  /**
+   * Resolves once every dependency settles: undefined when all were accepted, otherwise the reason
+   * the task must not start. Also resolves (with no effect) when the task stops waiting.
+   */
+  private awaitDependencies(task: TaskRecord): Promise<string | undefined> {
+    const ids = task.dependsOn ?? [];
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (value: string | undefined) => {
+        if (done) return;
+        done = true;
+        unsubscribe();
+        this.dependencyWaits.delete(release);
+        resolve(value);
+      };
+      const release = () => finish('服务正在关闭，任务未启动。');
+      const check = () => {
+        if (done) return;
+        const self = this.stateStore.getTask(task.id);
+        if (!self || self.status !== 'queued') return finish(undefined);
+        const deps = this.stateStore.getTasksByIds(ids);
+        if (deps.length !== ids.length)
+          return finish('依赖的任务已不存在，本任务未启动。');
+        if (!deps.every((dep) => this.settled(dep))) return;
+        const rejected = deps
+          .map((dep) => this.quality.latest(dep))
+          .find(
+            (dep) =>
+              dep.status !== 'completed' ||
+              (dep.review !== undefined && dep.review.status !== 'passed'),
+          );
+        finish(
+          rejected
+            ? `上游任务「${rejected.agentName}」未通过（${rejected.status}${rejected.review ? '，复查 ' + rejected.review.status : ''}），本任务未启动。请主管确认后重新派单。`
+            : undefined,
+        );
+      };
+      this.dependencyWaits.add(release);
+      const unsubscribe = this.stateStore.onStateChange(check);
+      check();
+    });
   }
 
   /** Backward-compatible synchronous helper returning `RunTaskResult`. */
@@ -855,6 +1158,9 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   resolveApproval(...args: Parameters<ApprovalService['resolveApproval']>) {
     return this.approvals.resolveApproval(...args);
   }
+  waitApproval(...args: Parameters<ApprovalService['waitApproval']>) {
+    return this.approvals.waitApproval(...args);
+  }
   listRoomApprovals(...args: Parameters<ApprovalService['listRoomApprovals']>) {
     return this.approvals.listRoomApprovals(...args);
   }
@@ -959,6 +1265,41 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     return this.merges.rollback(room, this.getTaskOrThrow(room.id, taskId));
   }
 
+  /** Goal, sibling assignments and accepted upstream results for a delegated run. */
+  private teamBriefFor(room: RoomConfig, task: TaskRecord): string {
+    let root = task.parentTaskId
+      ? this.stateStore.getTask(task.parentTaskId)
+      : undefined;
+    // Lead wake-ups are router tasks parented to the turn that holds the user's request.
+    for (let hops = 0; root?.parentTaskId && hops < 4; hops += 1) {
+      const up = this.stateStore.getTask(root.parentTaskId);
+      if (!up || up.agentId !== room.leadAgentId || up.routeMode !== 'router')
+        break;
+      root = up;
+    }
+    const goal =
+      root?.agentId === room.leadAgentId && root.routeMode === 'router'
+        ? root.prompt
+        : undefined;
+    const siblings = task.parentTaskId
+      ? this.stateStore
+          .listChildTasks(room.id, task.parentTaskId)
+          .filter(
+            (t) =>
+              t.id !== task.id &&
+              t.routeMode === 'delegated' &&
+              !t.reviewOf &&
+              !t.reworkOf,
+          )
+          // Report the latest attempt's outcome under the original assignment text.
+          .map((t) => ({ ...this.quality.latest(t), prompt: t.prompt }))
+      : [];
+    const upstream = this.stateStore
+      .getTasksByIds(task.dependsOn ?? [])
+      .map((t) => this.quality.latest(t));
+    return buildTeamBrief({ goal, siblings, upstream });
+  }
+
   private async executeAndFinalize(
     room: RoomConfig,
     agent: AgentProfile,
@@ -1004,6 +1345,13 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       const beforeRun = this.stateStore.getTask(task.id);
       if (beforeRun?.status === 'cancelled' || beforeRun?.status === 'stalled')
         return { finalTask: beforeRun, rawOutput: '' };
+      const teamBrief = task.reviewOf
+        ? undefined
+        : task.reworkOf
+          ? DELIVERY_REPORT_FORMAT
+          : task.routeMode === 'delegated'
+            ? this.teamBriefFor(room, beforeRun ?? task)
+            : undefined;
       const scratchDir =
         !task.reviewOf && task.worktreePath && workingDir === task.worktreePath
           ? await prepareTaskScratch(workingDir, task.id).catch(() => undefined)
@@ -1023,6 +1371,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
             priorSummary,
             memoryContext,
             skillContext,
+            teamBrief,
             scratchDir,
           },
           (event) => {
@@ -1137,6 +1486,10 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       const inlineSummary = wtChanges
         ? `${baseSummary}\n[${wtChanges}]`
         : baseSummary;
+      const report =
+        task.reviewOf || !result.success
+          ? undefined
+          : buildStoredReport(extractFinalMessage(cleanedOutput), wtChanges);
 
       const completedAt = new Date().toISOString();
       const finalSessionId = result.sessionId ?? task.sessionId;
@@ -1157,6 +1510,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
                   }
                 : undefined,
           summary: inlineSummary,
+          report,
           // A clean pass-through checkout belongs to the session, not to the merge queue.
           worktreePath:
             wtChanges || inspectionError || !result.success

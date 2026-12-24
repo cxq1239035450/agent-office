@@ -90,13 +90,21 @@ export interface TaskRecord {
   sessionId?: string;
   /** Timestamp if isolated worktree changes were merged back into room folder */
   mergedAt?: string;
+  /** Tasks that must settle (and be accepted) before this delegated task starts. */
+  dependsOn?: string[];
+  /** Structured delivery report handed to the lead and dependent tasks (longer than `summary`). */
+  report?: string;
   error?: string;
   heartbeatAt: string;
   createdAt: string;
   completedAt?: string;
 }
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+/** Decisions a human can make. */
+export type ApprovalDecision = 'approved' | 'rejected';
+
+/** `expired` means nobody answered in time; it is not a rejection. */
+export type ApprovalStatus = 'pending' | ApprovalDecision | 'expired';
 
 export interface ApprovalRequest {
   id: string;
@@ -108,6 +116,8 @@ export interface ApprovalRequest {
   status: ApprovalStatus;
   responseText?: string;
   createdAt: string;
+  /** When an unanswered request closes as `expired`. */
+  expiresAt?: string;
   resolvedAt?: string;
 }
 
@@ -159,6 +169,8 @@ export interface DispatchTaskRequest {
   autoWakeLead?: boolean;
   /** Explicit sessionId override; pass_through automatically uses stored agent session */
   sessionId?: string;
+  /** Delegated only: start after these tasks in the same room settle, with their reports in context. */
+  dependsOn?: string[];
 }
 
 /** Body of `POST /api/rooms/:roomId/tasks/wait` (Fork-Join barrier). */
@@ -169,6 +181,8 @@ export interface WaitForTasksRequest {
   waiterTaskId?: string;
   /** Server-side wait budget in milliseconds (clamped to 1 000 – 1 800 000, default 900 000). */
   timeoutMs?: number;
+  /** `any` returns as soon as at least one target settles (default `all`). */
+  returnWhen?: 'all' | 'any';
 }
 
 /** Barrier result; `timedOut` with `allCompleted: false` means the budget elapsed before every task finished. */
@@ -189,18 +203,31 @@ export interface WaitForTasksResult {
           | 'logPath'
           | 'completedAt'
           | 'review'
+          | 'report'
         >
       > & {
         /** ID of the latest attempt (a rework replacement) whose result is reported here. */
         effectiveTaskId?: string;
       }
   >;
+  /** Targets that have not settled yet, to pass to the next wait. */
+  pendingTaskIds: string[];
+}
+
+/** Why a dispatched task does not start right away. */
+export interface DispatchQueueNotice {
+  reason: 'agent_busy' | 'room_limit' | 'dependencies';
+  /** Tasks ahead of this one (agent queue) or unsettled dependencies. */
+  ahead: number;
+  message: string;
 }
 
 export interface DispatchTaskResponse {
   task: TaskRecord;
   /** Populated when async === false */
   output?: string;
+  /** Present when the task waits for its agent, the room limit or dependencies. */
+  queue?: DispatchQueueNotice;
 }
 
 export interface RunTaskRequest {
@@ -221,6 +248,8 @@ export interface RunTaskRequest {
   memoryContext?: string;
   /** Pre-assembled bound SKILL.md paths & instructions for this agent */
   skillContext?: string;
+  /** Delegated runs: team goal, sibling tasks, upstream reports and the delivery-report format. */
+  teamBrief?: string;
   /** Per-run TEMP/TMP root inside the isolated checkout; never reviewed and removed after the run. */
   scratchDir?: string;
 }

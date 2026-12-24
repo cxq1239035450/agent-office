@@ -150,6 +150,14 @@
   color: var(--text-secondary);
 }
 
+.approval-card-countdown {
+  flex-shrink: 0;
+  font-style: normal;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
 .approval-card-desc {
   font-size: 12.5px;
   line-height: 1.55;

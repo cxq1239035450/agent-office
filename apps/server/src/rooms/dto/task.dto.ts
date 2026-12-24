@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsIn,
@@ -7,7 +8,7 @@ import {
   IsString,
 } from 'class-validator';
 import type {
-  ApprovalStatus,
+  ApprovalDecision,
   DispatchTaskRequest,
   TaskRouteMode,
 } from '@agent-office/shared';
@@ -55,6 +56,12 @@ export class DispatchTaskDto implements DispatchTaskRequest {
   @IsOptional()
   @IsString()
   sessionId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  dependsOn?: string[];
 }
 
 /** `POST /api/rooms/:roomId/agents/:agentId/run` body. */
@@ -122,6 +129,10 @@ export class WaitForTasksDto {
   @IsOptional()
   @IsNumber()
   timeoutMs?: number;
+
+  @IsOptional()
+  @IsIn(['all', 'any'])
+  returnWhen?: 'all' | 'any';
 }
 
 /** `POST /api/rooms/:roomId/approvals` body (sent by the orchestrator MCP `ask_user`). */
@@ -146,10 +157,17 @@ export class RequestApprovalDto {
   timeoutMs?: number;
 }
 
+/** `POST /api/rooms/:roomId/approvals/:approvalId/wait` body (chunked `ask_user` waits). */
+export class WaitApprovalDto {
+  @IsOptional()
+  @IsNumber()
+  timeoutMs?: number;
+}
+
 /** `POST /api/rooms/:roomId/approvals/:approvalId/resolve` body. */
 export class ResolveApprovalDto {
   @IsIn(APPROVAL_DECISIONS)
-  decision: Exclude<ApprovalStatus, 'pending'>;
+  decision: ApprovalDecision;
 
   @IsOptional()
   @IsString()

@@ -532,6 +532,7 @@ test('request DTOs reject missing names and unknown providers; whitelist strips 
     isolateWorktree: true,
     autoWakeLead: false,
     sessionId: 's',
+    dependsOn: ['upstream-task'],
     injected: 'drop me',
   };
   const out = await pipe.transform(mcpBody, {

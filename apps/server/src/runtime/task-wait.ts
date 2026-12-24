@@ -30,21 +30,26 @@ function formatWaitResult(
       agentId: t.agentId,
       agentName: t.agentName,
       status: t.status,
-      summary: t.summary,
+      // The report already covers the summary; sending both only costs the lead tokens.
+      ...(t.report ? { report: t.report } : { summary: t.summary }),
       error: t.error,
       worktreeBranch: t.worktreeBranch,
       logPath: t.logPath,
       completedAt: t.completedAt,
     };
   });
-  const completedCount = records.filter((t) => settlement.settled(t)).length;
+  const pendingTaskIds = records
+    .filter((t) => !settlement.settled(t))
+    .map((t) => t.id);
+  const completedCount = records.length - pendingTaskIds.length;
   return {
     allCompleted: completedCount === tasks.length,
     timedOut,
     total: tasks.length,
     completedCount,
-    pendingCount: tasks.length - completedCount,
+    pendingCount: pendingTaskIds.length,
     tasks,
+    pendingTaskIds,
   };
 }
 
@@ -83,18 +88,22 @@ export class TaskWaitCoordinator {
     params: WaitForTasksRequest,
   ): Promise<WaitForTasksResult> {
     const leadAgent = room.agents.find((a) => a.id === room.leadAgentId);
-    const activeLeadTask = this.stateStore
+    const activeLeadTasks = this.stateStore
       .listRoomTasks(room.id, 25)
-      .find(
+      .filter(
         (t) =>
           t.agentId === room.leadAgentId &&
           (t.status === 'running' || t.status === 'waiting_approval'),
       );
+    // Guessing between concurrent lead turns would attach the wait to the wrong one.
     const resolvedWaiterTaskId =
       params.waiterTaskId &&
       this.stateStore.getTask(params.waiterTaskId)?.roomId === room.id
         ? params.waiterTaskId
-        : activeLeadTask?.id;
+        : activeLeadTasks.length === 1
+          ? activeLeadTasks[0].id
+          : undefined;
+    const returnOnAny = params.returnWhen === 'any';
 
     let targetIds: string[] = [];
     if (params.taskIds && params.taskIds.length > 0) {
@@ -148,6 +157,15 @@ export class TaskWaitCoordinator {
         .filter((t) => this.settlement.settled(t))
         .map((t) => t.id),
     );
+
+    if (
+      returnOnAny &&
+      seenTerminal.size > 0 &&
+      seenTerminal.size < targetIds.length
+    ) {
+      this.barriers.markDelivered(seenTerminal);
+      return formatWaitResult(initial.targets, false, this.settlement);
+    }
 
     if (seenTerminal.size >= targetIds.length) {
       this.barriers.markDelivered(seenTerminal);
@@ -242,7 +260,7 @@ export class TaskWaitCoordinator {
             }
           }
 
-          if (seenTerminal.size >= targetIds.length) {
+          if (seenTerminal.size >= targetIds.length || returnOnAny) {
             finish(false);
             return;
           }
@@ -274,7 +292,9 @@ export class TaskWaitCoordinator {
         .filter((t) => this.settlement.settled(t))
         .map((t) => t.id);
 
-      if (!timedOut && completedIds.length === targetIds.length) {
+      if (returnOnAny && completedIds.length < targetIds.length) {
+        this.barriers.markDelivered(completedIds);
+      } else if (!timedOut && completedIds.length === targetIds.length) {
         this.barriers.markDelivered(completedIds);
         if (leadAgent) {
           this.gateway.broadcast({

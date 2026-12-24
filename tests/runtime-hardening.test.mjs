@@ -277,7 +277,7 @@ test('expired CLI entries are served stale while an async refresh runs', async (
   );
 });
 
-test('approval timeout closes as rejected without recording human feedback', async (t) => {
+test('approval timeout closes as expired without recording human feedback', async (t) => {
   const f = fixture(t);
   makeTask(f.store, 'task');
   f.watchdog.register({
@@ -292,7 +292,8 @@ test('approval timeout closes as rejected without recording human feedback', asy
     taskId: 'task',
     timeoutMs: 1000,
   });
-  assert.equal(timedOut.status, 'rejected');
+  assert.equal(timedOut.status, 'expired');
+  assert.match(timedOut.responseText, /不是拒绝/);
   await delay(20);
   assert.equal(f.feedback.length, 0);
   const human = await f.runtime.requestApproval(f.room, f.agent, {

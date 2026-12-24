@@ -98,7 +98,11 @@ Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配�
   - 保存后对后续派单、续接和复查生效，不会改写本机全局配置。独立复查仍要求不同模型，仅调整思考程度不满足要求。
 - **Super-Agent 主从异步编排（内置 Orchestrator MCP，10 个基础工具 + 2 个工作流工具）**
   - 自动注入 `@agent-office/orchestrator-mcp`，主管通过 `delegate_task` 携带授权边界（`Mandate`）非阻塞并行派单；通过 `check_task_status` 与 `recall_task_log`（**Inline & Spill** 流式日志溢写与按行召回）轻量验收；遇到高风险操作调用 `ask_user` 弹出人工审批卡片（自动暂停 Watchdog 超时计时）。
-  - **Fork-Join 汇聚屏障**：主管连续派单后调用一次 `wait_for_tasks(taskIds)` 挂起等待（零轮询、暂停自身 Watchdog，默认最长 900 秒、上限 1800 秒），每位专员完成时推送 `done/total` 进度，全部到达终态后一次性返回所有专员的 Inline 摘要。若主管未等待就提前结束本轮，服务端会登记 Fan-In 计数闩，待全部专员完成后自动携带汇总回执唤醒主管。
+  - **Fork-Join 汇聚屏障**：主管连续派单后调用一次 `wait_for_tasks(taskIds)` 挂起等待（零轮询、暂停自身 Watchdog，默认最长 900 秒、上限 1800 秒），每位专员完成时推送 `done/total` 进度，全部到达终态后一次性返回所有专员的交付报告（没有报告时返回 Inline 摘要）。传 `returnWhen: "any"` 时任一任务完成即返回，结果里的 `pendingTaskIds` 是仍需等待的任务。若主管未等待就提前结束本轮，服务端会登记 Fan-In 计数闩，待全部专员完成后自动携带汇总回执唤醒主管。
+  - **任务依赖**：`delegate_task` 可传 `dependsOn: [taskId]`（最多 20 个）。任务先以排队状态登记，上游全部完成并通过复查后自动开始，并在提示词中附上上游的交付报告；任一上游失败或复查未通过时，本任务不会启动并标记失败，由主管决定是否重新派单。
+  - **团队简报与交付报告**：派给专员的任务会附带用户原始目标、同批其他专员的任务与进度、上游交付结果，不再混入该专员上一次无关任务的摘要。专员按「结论 / 改动 / 验证 / 遗留问题」格式在最后输出 `[交付报告]`，服务端解析后保存（最长 3000 字），`wait_for_tasks` 和 `check_task_status` 直接返回这份报告。
+  - **排队提示与并发上限**：专员正忙时，`delegate_task` 返回 `queueNotice`，说明前面还有几项任务，方便主管改派给空闲专员。每个工作室同时执行的专员派单默认最多 4 个（`AGENT_OFFICE_MAX_PARALLEL_WORKERS`），超出的任务按到达顺序排队；复查和返工不占名额。
+  - **人工审批超时**：`ask_user` 默认等待 10 分钟，可用 `timeoutSeconds` 设为 30–1800 秒，审批卡片显示剩余时间。超时后审批记为 `expired`（不等于驳回，也不写入「避坑铁律」），专员会跳过需要确认的操作，并在交付报告的遗留问题中列出。
 - **文件夹级长期记忆与执行流程自优化**
   - 长期记忆以纯 UTF-8 Markdown 直接存储在被管理项目的 `.agent-office/` 目录下（公共记忆 `memory/shared.md` + 每位员工专属目录 `agents/<agentId>/{memory.md,playbook.md,lessons.jsonl}`）。
   - **四步自进化飞轮**：任务前自动按预算注入长期记忆与挂载的 `SKILL.md` 路径 → 执行中通过 MCP 工具 `record_memory` / `evolve_playbook` 主动沉淀架构事实与改进 SOP → 任务后自动提取尾块标记并将报错/审批驳回原因归档为「避坑铁律」→ 超出容量阈值时自动压缩去重，完整流水保留于 `lessons.jsonl`。
@@ -301,22 +305,23 @@ pnpm desktop:dist
 
 ### 5. 可选环境变量
 
-| 变量                                                  | 作用                                                  | 默认值                                    |
-| :---------------------------------------------------- | :---------------------------------------------------- | :---------------------------------------- |
-| `PORT`                                                | 后端监听端口（桌面端内嵌服务使用 `0` 随机端口）       | `3001`                                    |
-| `AGENT_OFFICE_DATA_DIR`                               | SQLite 数据目录                                       | `<仓库根目录>/data`                       |
-| `AGENT_OFFICE_SERVER_URL`                             | 注入给 Orchestrator MCP 的后端地址                    | `http://127.0.0.1:<PORT>`                 |
-| `AGENT_OFFICE_CODEX_BIN` / `AGENT_OFFICE_AGY_BIN`     | 手动指定 `codex` / `agy` 可执行文件路径               | 自动发现                                  |
-| `AGENT_OFFICE_CLI_ROOT`                               | 额外的 CLI 安装根目录（自动发现时优先搜索）           | 无                                        |
-| `CODEX_HOME`                                          | Codex 配置与模型缓存目录                              | `~/.codex`                                |
-| `AGENT_OFFICE_WATCHDOG_INTERVAL_MS`                   | Watchdog 心跳检查间隔                                 | `15000`                                   |
-| `AGENT_OFFICE_WATCHDOG_TIMEOUT_MS`                    | 无心跳判定为卡死的超时时间                            | `120000`                                  |
-| `AGENT_OFFICE_ORCHESTRATOR_SCRIPT`                    | Orchestrator MCP 入口脚本路径（桌面端自动设置）       | `packages/orchestrator-mcp/dist/index.js` |
-| `AGENT_OFFICE_WEB_DIST`                               | 由后端直接托管的前端静态资源目录（桌面端自动设置）    | 无                                        |
-| `AGENT_OFFICE_LAN`                                    | 设为 `1` 时启动即自动开启局域网手机网关               | 关闭（可在界面随时开启）                  |
-| `AGENT_OFFICE_LAN_PORT`                               | 局域网手机网关首选监听端口                            | `3100`（占用时自动回退空闲端口）          |
-| `AGENT_OFFICE_LAN_PIN`                                | 固定 6 位数字局域网配对码（可选）                     | 每次开启随机生成                          |
-| `AGENT_OFFICE_DEV_URL` / `AGENT_OFFICE_OPEN_DEVTOOLS` | 桌面端开发模式加载地址 / 设为 `1` 时自动打开 DevTools | 无                                        |
+| 变量                                                  | 作用                                                         | 默认值                                    |
+| :---------------------------------------------------- | :----------------------------------------------------------- | :---------------------------------------- |
+| `PORT`                                                | 后端监听端口（桌面端内嵌服务使用 `0` 随机端口）              | `3001`                                    |
+| `AGENT_OFFICE_DATA_DIR`                               | SQLite 数据目录                                              | `<仓库根目录>/data`                       |
+| `AGENT_OFFICE_SERVER_URL`                             | 注入给 Orchestrator MCP 的后端地址                           | `http://127.0.0.1:<PORT>`                 |
+| `AGENT_OFFICE_CODEX_BIN` / `AGENT_OFFICE_AGY_BIN`     | 手动指定 `codex` / `agy` 可执行文件路径                      | 自动发现                                  |
+| `AGENT_OFFICE_CLI_ROOT`                               | 额外的 CLI 安装根目录（自动发现时优先搜索）                  | 无                                        |
+| `CODEX_HOME`                                          | Codex 配置与模型缓存目录                                     | `~/.codex`                                |
+| `AGENT_OFFICE_WATCHDOG_INTERVAL_MS`                   | Watchdog 心跳检查间隔                                        | `15000`                                   |
+| `AGENT_OFFICE_WATCHDOG_TIMEOUT_MS`                    | 无心跳判定为卡死的超时时间                                   | `120000`                                  |
+| `AGENT_OFFICE_MAX_PARALLEL_WORKERS`                   | 每个工作室同时执行的专员派单上限（1–32，复查与返工不占名额） | `4`                                       |
+| `AGENT_OFFICE_ORCHESTRATOR_SCRIPT`                    | Orchestrator MCP 入口脚本路径（桌面端自动设置）              | `packages/orchestrator-mcp/dist/index.js` |
+| `AGENT_OFFICE_WEB_DIST`                               | 由后端直接托管的前端静态资源目录（桌面端自动设置）           | 无                                        |
+| `AGENT_OFFICE_LAN`                                    | 设为 `1` 时启动即自动开启局域网手机网关                      | 关闭（可在界面随时开启）                  |
+| `AGENT_OFFICE_LAN_PORT`                               | 局域网手机网关首选监听端口                                   | `3100`（占用时自动回退空闲端口）          |
+| `AGENT_OFFICE_LAN_PIN`                                | 固定 6 位数字局域网配对码（可选）                            | 每次开启随机生成                          |
+| `AGENT_OFFICE_DEV_URL` / `AGENT_OFFICE_OPEN_DEVTOOLS` | 桌面端开发模式加载地址 / 设为 `1` 时自动打开 DevTools        | 无                                        |
 
 ---
 
@@ -370,10 +375,10 @@ Agent Office 采用**计算与状态分离**设计：SQLite 仅保存房间路�
 - **成员与能力**：`POST /api/rooms/:roomId/agents`、`PATCH|DELETE .../agents/:agentId`、`POST /api/rooms/:roomId/skills`、`PATCH|DELETE .../skills/:skillId`、`POST /api/rooms/:roomId/mcp`、`PATCH|DELETE .../mcp/:serverName`
 - **独立复查与返工**：`POST /api/rooms/:roomId/tasks/:taskId/review`、`POST .../tasks/:taskId/rework`
 - **文件与安全预览**：`GET /api/rooms/:roomId/files`、`GET /api/rooms/:roomId/file-content`（48KB 定长读取，自动屏蔽 `.env` 明文）
-- **任务调度**：`POST /api/rooms/:roomId/agents/:agentId/dispatch`、`POST .../run`、`POST .../pass-through`（专员直通续聊）、`POST .../stop`、`POST .../reset-session`、`GET /api/rooms/:roomId/tasks`、`POST /api/rooms/:roomId/tasks/wait`（`wait_for_tasks` 的 Fork-Join 屏障）、`GET .../tasks/:taskId`、`GET .../detail`、`GET .../log`
+- **任务调度**：`POST /api/rooms/:roomId/agents/:agentId/dispatch`、`POST .../run`、`POST .../pass-through`（专员直通续聊）、`POST .../stop`、`POST .../reset-session`、`GET /api/rooms/:roomId/tasks`、`POST /api/rooms/:roomId/tasks/wait`（`wait_for_tasks` 的 Fork-Join 屏障，支持 `returnWhen: "all" | "any"`）、`GET .../tasks/:taskId`、`GET .../detail`、`GET .../log`
 - **分支合并**：`GET .../tasks/:taskId/diff`、`POST .../merge`、`POST .../rollback`（合并回滚前校验目标文件合并后 SHA-256，防止覆盖后续人工新改动）、`DELETE .../tasks/:taskId/worktree`
 - **长期记忆与自进化**：`GET|PUT /api/rooms/:roomId/agents/:agentId/memory`、`POST .../memory/record`、`POST .../memory/playbook`、`GET .../memory/lessons`
-- **人工审批与实时流**：`GET|POST /api/rooms/:roomId/approvals`、`POST .../approvals/:approvalId/resolve`、`WS /ws/office`（实时动作帧 + `snapshot-invalidated` 通知）
+- **人工审批与实时流**：`GET|POST /api/rooms/:roomId/approvals`、`POST .../approvals/:approvalId/resolve`、`POST .../approvals/:approvalId/wait`（分段等待审批结果，单次最长 240 秒）、`WS /ws/office`（实时动作帧 + `snapshot-invalidated` 通知）
 - **常驻终端与局域网手机控制**：`WS /ws/terminal`、`GET /api/terminals`、`GET /api/lan/status`、`POST /api/lan/enable`、`POST /api/lan/disable`、`POST /api/lan/rotate`、`DELETE /api/lan/devices/:deviceId`（局域网端：`GET /api/lan/session`、`POST /api/lan/pair`、`POST /api/lan/logout`）
 
 ---
@@ -427,7 +432,7 @@ _注：Windows PowerShell 环境下若 `git` 未加入默认会话 PATH，可先
 
 - **Fork-Join 汇聚**：`wait_for_tasks` 挂起期间暂停主管 Watchdog；已通过屏障交付的子任务回执不会再重复唤醒主管。主管提前结束本轮时由 Fan-In 计数闩在 N/N 专员到达终态后统一唤醒。
 - **单成员 FIFO 同步占位**：`TaskScheduler` 在任何异步准备前同步获取 `roomId:agentId` 队列槽位，准备阶段异常自动释放槽位；不同成员之间完全独立并行。
-- **审批归口与终态保护**：`ApprovalService` 统一托管审批决议与超时自动驳回；已进入终态（`completed` / `failed` / `cancelled` / `stalled`）的任务不会被延迟回调重新激活。
+- **审批归口与终态保护**：`ApprovalService` 统一托管审批决议与超时关闭（超时记为 `expired`，不视为驳回）；已进入终态（`completed` / `failed` / `cancelled` / `stalled`）的任务不会被延迟回调重新激活。
 - **快照驱动断线恢复**：`GET /api/snapshot` 提供带 `revision` 的权威全量状态投影；WebSocket `snapshot-invalidated` 事件触发增量拉取，断线重连始终拉取完整快照对齐。
 - **桌面端端口就绪保证**：Electron 桌面端在完成实际绑定端口的 MCP 配置刷新后才宣告服务就绪。
 - **SHA-256 防误删回滚**：每次撤销合并前均校验目标文件当前的 SHA-256 与合并后快照一致，若文件在合并后又被人工或其他任务修改则拒绝回滚以防丢失新改动。

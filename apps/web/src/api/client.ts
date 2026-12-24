@@ -2,8 +2,8 @@ import type {
   OfficeSnapshot,
   AgentMemorySnapshot,
   AgentProfile,
+  ApprovalDecision,
   ApprovalRequest,
-  ApprovalStatus,
   CliProvider,
   DispatchTaskRequest,
   DispatchTaskResponse,
@@ -547,7 +547,7 @@ export const api = {
   resolveApproval: (
     roomId: string,
     approvalId: string,
-    decision: Exclude<ApprovalStatus, 'pending'>,
+    decision: ApprovalDecision,
     responseText?: string,
   ) =>
     request<ApprovalRequest>(

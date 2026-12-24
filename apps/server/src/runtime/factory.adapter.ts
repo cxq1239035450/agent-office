@@ -315,6 +315,7 @@ export class FactoryAdapter implements CliRuntimeAdapter {
       request.skillContext,
       !review && request.memoryContext,
       request.mandate && `[Mandate]\n${request.mandate}`,
+      !review && request.teamBrief,
       !review &&
         !sessionId &&
         request.priorSummary &&

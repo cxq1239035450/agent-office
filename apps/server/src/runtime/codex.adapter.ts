@@ -311,6 +311,7 @@ export class CodexAdapter extends BaseCliAdapter {
           ]
         : []),
       ...(request.mandate ? [`[Mandate / 授权边界]\n${request.mandate}`] : []),
+      ...(!review && request.teamBrief ? [request.teamBrief] : []),
       ...(!review && request.priorSummary && !request.sessionId
         ? [`[近期线程上下文]\n${request.priorSummary}`]
         : []),

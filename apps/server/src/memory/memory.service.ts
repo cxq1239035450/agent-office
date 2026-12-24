@@ -10,6 +10,7 @@ import type {
 } from '@agent-office/shared';
 import { atomicWriteFile, withFileLock } from '../common/fs-safety';
 import { LEAD_REVIEW_PROTOCOL } from '../common/orchestrator-tools';
+import { trimMemoryForPrompt } from './prompt-trim';
 
 const MAX_MEMORY_FILE_CHARS = 6500;
 const MAX_PLAYBOOK_FILE_CHARS = 4500;
@@ -754,11 +755,7 @@ export class MemoryService {
       this.readTextSafe(paths.memoryPath),
     ]);
 
-    const trimBlock = (text: string, limit: number) => {
-      const clean = text.trim();
-      if (clean.length <= limit) return clean;
-      return `${clean.slice(0, limit)}\n...(完整内容见磁盘文件)`;
-    };
+    const trimBlock = trimMemoryForPrompt;
 
     const eachBudget = Math.max(500, Math.floor(maxChars / 3));
     const memorySections = [

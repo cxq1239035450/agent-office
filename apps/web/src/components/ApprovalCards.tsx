@@ -1,6 +1,32 @@
+import { useEffect, useState } from "react";
 import type { ApprovalRequest } from "@agent-office/shared";
 import { Icon } from "./Icon";
 import { Button } from "./ui/button";
+
+/** 剩余答复时间；到期后专员把问题记为待确认事项继续工作，不算驳回。 */
+function ApprovalCountdown({ expiresAt }: { expiresAt?: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!expiresAt) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [expiresAt]);
+  const deadline = expiresAt ? Date.parse(expiresAt) : NaN;
+  if (!Number.isFinite(deadline)) return null;
+  const left = Math.max(0, deadline - now);
+  const minutes = Math.floor(left / 60_000);
+  const seconds = Math.floor((left % 60_000) / 1000);
+  return (
+    <em
+      className="approval-card-countdown"
+      title="超时未答复时，专员会把它列为待确认事项继续工作，不视为驳回"
+    >
+      {left > 0
+        ? `剩余 ${minutes}:${String(seconds).padStart(2, "0")}`
+        : "即将超时"}
+    </em>
+  );
+}
 
 interface Props {
   preview: boolean;
@@ -64,6 +90,7 @@ export function ApprovalCards({
             <Icon name="shield" size={15} />
             待确认审批
             <span title={ap.agentName}>{ap.agentName}</span>
+            <ApprovalCountdown expiresAt={ap.expiresAt} />
           </div>
           <div className="approval-card-desc">{ap.question}</div>
           <input

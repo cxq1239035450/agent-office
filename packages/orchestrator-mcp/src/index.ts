@@ -19,6 +19,7 @@ import {
   dispatchAndWait,
   textResult,
   toToolResult,
+  waitForApprovalChunked,
   waitForTasksChunked,
   type ToolResult,
 } from './api.js';
@@ -52,8 +53,7 @@ const ID_MAX = 200;
 const TEXT_MAX = 64_000;
 const id = () => z.string().trim().min(1).max(ID_MAX);
 
-/** Ask-user approvals wait up to the server default (180 s) before auto-resolving. */
-const APPROVAL_WAIT_TIMEOUT_MS = 200_000;
+const APPROVAL_DEFAULT_TIMEOUT_SECONDS = 600;
 const SYNC_DISPATCH_TIMEOUT_MS = 1_800_000;
 
 const server = new McpServer({
@@ -177,7 +177,7 @@ server.tool(
 if (AGENT_ROLE === 'lead')
   server.tool(
     'delegate_task',
-    'Assign a scoped task to an isolated worker. Dispatch independent tasks in parallel, then call wait_for_tasks with the returned IDs, even for one assignment. A different model reviews changes. Clear first-round defects go directly to the original worker for one repair and another review. The lead handles blockers and repeated failures. Do not duplicate QA or repair tasks, edit the main folder or merge changes yourself.',
+    'Assign a scoped task to an isolated worker. Dispatch independent tasks in parallel, then call wait_for_tasks with the returned IDs, even for one assignment. For a step that needs earlier results, pass dependsOn with those task IDs: the server starts it after they settle and pass review, and gives the worker their delivery reports. The worker also receives the user goal and its sibling assignments. A queueNotice in the result means the task will not start right away (worker busy, room limit or dependencies). A different model reviews changes. Clear first-round defects go directly to the original worker for one repair and another review. The lead handles blockers and repeated failures. Do not duplicate QA or repair tasks, edit the main folder or merge changes yourself.',
     {
       agentId: id().describe('Target worker agent ID'),
       instruction: z
@@ -211,6 +211,13 @@ if (AGENT_ROLE === 'lead')
         .describe(
           'Automatically wake the Lead Agent with an Inline Summary callback once this background worker completes (default: false)',
         ),
+      dependsOn: z
+        .array(id())
+        .max(20)
+        .optional()
+        .describe(
+          'Task IDs (from earlier delegate_task results) that must finish and pass review first. Their delivery reports are added to this task. If one fails, this task is not started.',
+        ),
     },
     SAFE_ORCHESTRATOR_WRITE_TOOL,
     async ({
@@ -220,6 +227,7 @@ if (AGENT_ROLE === 'lead')
       wait = false,
       isolateWorktree = true,
       autoWakeLead = false,
+      dependsOn,
     }) => {
       const denied = leadOnly(
         'Workers cannot recursively delegate tasks. Complete your Mandate or report back to the Router.',
@@ -234,6 +242,7 @@ if (AGENT_ROLE === 'lead')
         async: !wait,
         isolateWorktree,
         autoWakeLead,
+        ...(dependsOn?.length ? { dependsOn } : {}),
       };
       if (wait) {
         return toToolResult(
@@ -259,7 +268,11 @@ if (AGENT_ROLE === 'lead')
         body,
       );
       // Inline & Spill: return structured task metadata + concise Inline summary + Spill log handle
-      return toToolResult(result, (data) => data?.task ?? data);
+      return toToolResult(result, (data) =>
+        data?.queue
+          ? { ...data.task, queueNotice: data.queue.message }
+          : (data?.task ?? data),
+      );
     },
   );
 
@@ -302,7 +315,7 @@ if (AGENT_ROLE === 'lead') {
 if (AGENT_ROLE === 'lead')
   server.tool(
     'wait_for_tasks',
-    'Wait without polling for all delegated tasks, including automatic review and rework. On timeout wait again only for pending ids. Inspect each task’s effectiveTaskId, status, summary and review (issues, checks, evidence). allCompleted means settled, not accepted: for changes require status=completed and review.status=passed for the effective version. Never interpret this as merged.',
+    'Wait without polling for delegated tasks, including automatic review and rework. returnWhen="any" returns as soon as one task settles so you can act on it early; then wait again with pendingTaskIds. On timeout wait again only for pendingTaskIds. Inspect each task’s effectiveTaskId, status, report (or summary) and review (issues, checks, evidence). allCompleted means settled, not accepted: for changes require status=completed and review.status=passed for the effective version. Never interpret this as merged.',
     {
       taskIds: z
         .array(id())
@@ -321,9 +334,15 @@ if (AGENT_ROLE === 'lead')
         .describe(
           'Maximum seconds to wait before returning partial progress (default: 900)',
         ),
+      returnWhen: z
+        .enum(['all', 'any'])
+        .optional()
+        .describe(
+          "'all' (default) waits for every task; 'any' returns when at least one settles",
+        ),
     },
     READ_ONLY_LOCAL_TOOL,
-    async ({ taskIds, timeoutSeconds = 900 }) => {
+    async ({ taskIds, timeoutSeconds = 900, returnWhen }) => {
       const denied = leadOnly(
         'Workers cannot await delegated tasks; only the Lead Router coordinates worker barriers.',
       );
@@ -334,6 +353,7 @@ if (AGENT_ROLE === 'lead')
           taskIds,
           waiterTaskId: CURRENT_TASK_ID,
           timeoutMs: timeoutSeconds * 1000,
+          returnWhen,
         }),
       );
     },
@@ -408,7 +428,7 @@ server.tool(
 
 server.tool(
   'ask_user',
-  'Raise an interactive human approval / clarification bubble in the 2D Office and wait for the user decision (approved / rejected + comment).',
+  'Raise an interactive human approval / clarification bubble in the 2D Office and wait for the user decision (approved / rejected + comment). If nobody answers in time the result is status "expired": that is not a rejection. Do not perform the action that needed confirmation, finish the unaffected work and list the open question in your delivery report.',
   {
     question: z
       .string()
@@ -427,22 +447,43 @@ server.tool(
       .boolean()
       .optional()
       .describe('Wait for human resolution before returning (default: true)'),
+    timeoutSeconds: z
+      .number()
+      .int()
+      .min(30)
+      .max(1800)
+      .optional()
+      .describe(
+        `Seconds the user has to answer before the request expires (default: ${APPROVAL_DEFAULT_TIMEOUT_SECONDS})`,
+      ),
   },
   SAFE_ORCHESTRATOR_WRITE_TOOL,
-  async ({ question, agentId, wait = true }) =>
-    toToolResult(
-      await api.request<ApprovalRequest>(
-        'POST',
-        `${roomPath}/approvals`,
-        {
-          agentId: agentId ?? SELF_AGENT_ID,
-          taskId: CURRENT_TASK_ID,
-          question,
-          wait,
-        },
-        wait ? APPROVAL_WAIT_TIMEOUT_MS : undefined,
+  async ({
+    question,
+    agentId,
+    wait = true,
+    timeoutSeconds = APPROVAL_DEFAULT_TIMEOUT_SECONDS,
+  }) => {
+    const created = await api.request<ApprovalRequest>(
+      'POST',
+      `${roomPath}/approvals`,
+      {
+        agentId: agentId ?? SELF_AGENT_ID,
+        taskId: CURRENT_TASK_ID,
+        question,
+        wait: false,
+        timeoutMs: timeoutSeconds * 1000,
+      },
+    );
+    if (!created.ok || !wait || !created.data?.id) return toToolResult(created);
+    return toToolResult(
+      await waitForApprovalChunked(
+        api,
+        `${roomPath}/approvals/${encodeURIComponent(created.data.id)}/wait`,
+        timeoutSeconds * 1000,
       ),
-    ),
+    );
+  },
 );
 
 server.tool(

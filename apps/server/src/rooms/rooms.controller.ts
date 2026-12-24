@@ -39,6 +39,7 @@ import {
   UpdateAgentMemoryDto,
   UpdateRoomDto,
   UpsertSkillDto,
+  WaitApprovalDto,
   WaitForTasksDto,
 } from './dto';
 import { parseIntQuery, parseOptionalIntQuery } from './query-params';
@@ -315,6 +316,7 @@ export class RoomsController {
       isolateWorktree: body.isolateWorktree,
       autoWakeLead: body.autoWakeLead,
       sessionId: sanitizeCliIdentifier(body.sessionId, 'sessionId'),
+      dependsOn: body.dependsOn,
       async: body.async ?? true,
     });
   }
@@ -544,6 +546,7 @@ export class RoomsController {
       taskIds: body?.taskIds,
       waiterTaskId: body?.waiterTaskId,
       timeoutMs: body?.timeoutMs,
+      returnWhen: body?.returnWhen,
     });
   }
 
@@ -666,6 +669,16 @@ export class RoomsController {
       wait: body.wait,
       timeoutMs: body.timeoutMs,
     });
+  }
+
+  @Post('rooms/:roomId/approvals/:approvalId/wait')
+  waitApproval(
+    @Param('roomId') roomId: string,
+    @Param('approvalId') approvalId: string,
+    @Body() body: WaitApprovalDto,
+  ) {
+    const room = this.roomsService.getRoom(roomId);
+    return this.runtimeService.waitApproval(room, approvalId, body?.timeoutMs);
   }
 
   @Post('rooms/:roomId/approvals/:approvalId/resolve')

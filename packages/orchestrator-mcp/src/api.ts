@@ -1,4 +1,5 @@
 import type {
+  ApprovalRequest,
   DispatchTaskRequest,
   DispatchTaskResponse,
   TaskRecord,
@@ -188,6 +189,7 @@ export async function waitForTasksChunked(
         taskIds: params.taskIds,
         waiterTaskId: params.waiterTaskId,
         timeoutMs: sliceMs,
+        ...(params.returnWhen ? { returnWhen: params.returnWhen } : {}),
       },
       sliceMs + WAIT_REQUEST_GRACE_MS,
     );
@@ -195,6 +197,41 @@ export async function waitForTasksChunked(
     const data = result.data;
     const done = !data || data.allCompleted || !data.timedOut;
     if (done || deadline - now() <= 0) return result;
+  }
+}
+
+/** Extra time for the server's own expiry timer to close an unanswered approval. */
+const APPROVAL_EXPIRY_GRACE_MS = 30_000;
+
+/**
+ * Waits for a human decision in chunks below undici's 300 s `headersTimeout`. The server closes an
+ * unanswered request as `expired` at its deadline, so this normally ends with a final status.
+ */
+export async function waitForApprovalChunked(
+  api: ApiClient,
+  path: string,
+  timeoutMs: number,
+  options: { chunkMs?: number; now?: () => number } = {},
+): Promise<ApiResult<ApprovalRequest>> {
+  const chunkMs = Math.max(
+    MIN_SERVER_WAIT_MS,
+    options.chunkMs ?? WAIT_CHUNK_MS,
+  );
+  const now = options.now ?? Date.now;
+  const deadline = now() + timeoutMs + APPROVAL_EXPIRY_GRACE_MS;
+  for (;;) {
+    const sliceMs = Math.max(
+      MIN_SERVER_WAIT_MS,
+      Math.min(chunkMs, deadline - now()),
+    );
+    const result = await api.request<ApprovalRequest>(
+      'POST',
+      path,
+      { timeoutMs: sliceMs },
+      sliceMs + WAIT_REQUEST_GRACE_MS,
+    );
+    if (!result.ok || result.data?.status !== 'pending') return result;
+    if (deadline - now() <= 0) return result;
   }
 }
 
