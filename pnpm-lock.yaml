@@ -75,6 +75,9 @@ importers:
       '@nestjs/websockets':
         specifier: ^11.1.0
         version: 11.2.11(@nestjs/common@11.2.11(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.11)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@openclaw/proc-safe':
+        specifier: 0.10.1
+        version: 0.10.1
       '@xterm/addon-serialize':
         specifier: ^0.14.0
         version: 0.14.0
@@ -813,6 +816,74 @@ packages:
   '@noble/hashes@1.8.0':
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
     engines: {node: ^14.21.3 || >=16}
+
+  '@openclaw/proc-safe-darwin-arm64@0.10.1':
+    resolution: {integrity: sha512-urwhJrpIgt63DbY8oH3Vv6tm2dy+bGr1Pj0+HbBlaGzzrz/doGMKljty0xHBbxapSDmd87WTcE8dCdABcPMDcg==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@openclaw/proc-safe-darwin-x64@0.10.1':
+    resolution: {integrity: sha512-ldzpRNRrNmgnRpS08aAA2xekC271Re+qbjabZh4uYCDfdzZexy3GJLGhUjwhoOM/l3Hq5MuzF8DGzsGAT2ldFA==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@openclaw/proc-safe-freebsd-arm64@0.10.1':
+    resolution: {integrity: sha512-mrNrn71lQwwFAg53UNPMrE9/F+8GBXAU75elf1y32tKsnPWiXOFJ4QFWgYMV2Ty5vnOgBZDl8WeJdCTsFEovbA==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [freebsd]
+
+  '@openclaw/proc-safe-freebsd-x64@0.10.1':
+    resolution: {integrity: sha512-ypjnB/HFIxcbQmZioncssZcFXtL6enEG66XfWqbCZwdg2E4KQjU9H5xOzAGojSXI5MU33Wt060wqcPZKSkksAg==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@openclaw/proc-safe-linux-arm64-gnu@0.10.1':
+    resolution: {integrity: sha512-ioQP88SuFaH6pal6k+anVe7TbaGXXqs6yv8McutpqpcutQjRTMz5SiCOfBH5d8Mak16Z4vT2efUYEs8UMRzWeA==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@openclaw/proc-safe-linux-arm64-musl@0.10.1':
+    resolution: {integrity: sha512-BnYByLijpzQCI2QHo7AoJ20+HirsxOfvFxm+fHIAY7FROW6s8Sswvod0mFh2lE9NjP4lsnaorHZcjoeLJPQzzw==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@openclaw/proc-safe-linux-x64-gnu@0.10.1':
+    resolution: {integrity: sha512-veCoP0wwQ8RQIpDzCrB2rvMDlTV9MefcRGs16gaYT3Fn4EfN3MQ2WIlMsAm2jodIMa9FXpjA8cvO0zGI0jaX0Q==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@openclaw/proc-safe-linux-x64-musl@0.10.1':
+    resolution: {integrity: sha512-ZMBODoXzf25XrTdhRi1iVayEbWhraV2qCmRNAZNvLvJGQtOGVfRjgkM+LUfEJlFW8NIxjtMN0R4qiJKBh5l8Yw==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@openclaw/proc-safe-win32-arm64-msvc@0.10.1':
+    resolution: {integrity: sha512-3cHzTLUqsjkMuIlSWjr0lXFByheIl1HD6qKknOGe2Ew9nrLwOXlbipZ379efzbyAIatdoRkxzrK37bd8ZQD/yQ==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@openclaw/proc-safe-win32-x64-msvc@0.10.1':
+    resolution: {integrity: sha512-tXCM6PIE7N/VhNYcGihu1NVqf0dgQCC0hIKysjAiolT/ca1VfUD6J3N1uOmv7PJai2lq90B7hcJ5VTvvtT3JxQ==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [win32]
+
+  '@openclaw/proc-safe@0.10.1':
+    resolution: {integrity: sha512-9RlEQwre7GiQ/xW89yIjm4uVfESOavYiIBVp3bVh+YyxHdJUgNzwK9rwJTFTsYVxgSXVtqoAoiBqNKRGYISy3Q==}
+    engines: {node: '>=22'}
 
   '@oxc-project/types@0.163.0':
     resolution: {integrity: sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w==}
@@ -4280,6 +4351,49 @@ snapshots:
       tslib: 2.8.1
 
   '@noble/hashes@1.8.0': {}
+
+  '@openclaw/proc-safe-darwin-arm64@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-darwin-x64@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-freebsd-arm64@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-freebsd-x64@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-linux-arm64-gnu@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-linux-arm64-musl@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-linux-x64-gnu@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-linux-x64-musl@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-win32-arm64-msvc@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe-win32-x64-msvc@0.10.1':
+    optional: true
+
+  '@openclaw/proc-safe@0.10.1':
+    optionalDependencies:
+      '@openclaw/proc-safe-darwin-arm64': 0.10.1
+      '@openclaw/proc-safe-darwin-x64': 0.10.1
+      '@openclaw/proc-safe-freebsd-arm64': 0.10.1
+      '@openclaw/proc-safe-freebsd-x64': 0.10.1
+      '@openclaw/proc-safe-linux-arm64-gnu': 0.10.1
+      '@openclaw/proc-safe-linux-arm64-musl': 0.10.1
+      '@openclaw/proc-safe-linux-x64-gnu': 0.10.1
+      '@openclaw/proc-safe-linux-x64-musl': 0.10.1
+      '@openclaw/proc-safe-win32-arm64-msvc': 0.10.1
+      '@openclaw/proc-safe-win32-x64-msvc': 0.10.1
 
   '@oxc-project/types@0.163.0': {}
 

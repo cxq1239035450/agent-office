@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildElectronMain } from './build-electron.mjs';
 import { bundlePty } from './bundle-pty.mjs';
+import { bundleServer, nodeBundleOptions } from './bundle-server.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = resolve(__dirname, '..');
@@ -25,18 +26,6 @@ rmSync(bundleDir, { recursive: true, force: true });
 mkdirSync(resolve(bundleDir, 'server'), { recursive: true });
 mkdirSync(resolve(bundleDir, 'orchestrator-mcp'), { recursive: true });
 
-// NestJS derives module tokens and injector diagnostics from class names, so minification must keep them.
-const nodeBundleOptions = {
-  bundle: true,
-  platform: 'node',
-  target: 'node22',
-  format: 'cjs',
-  minify: true,
-  keepNames: true,
-  legalComments: 'none',
-  sourcemap: 'linked',
-};
-
 await Promise.all([
   build({
     ...nodeBundleOptions,
@@ -53,21 +42,7 @@ await Promise.all([
     outfile: resolve(bundleDir, 'server', 'terminal-host.cjs'),
     external: ['node-pty'],
   }),
-  build({
-    ...nodeBundleOptions,
-    entryPoints: [resolve(repoRoot, 'apps', 'server', 'dist', 'main.js')],
-    outfile: resolve(bundleDir, 'server', 'main.cjs'),
-    // Keep @nestjs/websockets/socket-module bundled. Without it Nest silently
-    // skips both the office event gateway and the member terminal gateway.
-    external: [
-      '@nestjs/microservices',
-      '@nestjs/microservices/*',
-      '@nestjs/platform-socket.io', // The server explicitly uses WsAdapter.
-      'bufferutil',
-      'utf-8-validate',
-      'node-pty',
-    ],
-  }),
+  bundleServer(resolve(bundleDir, 'server')),
   build({
     ...nodeBundleOptions,
     entryPoints: [

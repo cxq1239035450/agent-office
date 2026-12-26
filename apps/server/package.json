@@ -16,6 +16,7 @@
     "@nestjs/platform-express": "^11.1.0",
     "@nestjs/platform-ws": "^11.1.0",
     "@nestjs/websockets": "^11.1.0",
+    "@openclaw/proc-safe": "0.10.1",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
     "class-transformer": "^0.5.1",

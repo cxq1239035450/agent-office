@@ -1,10 +1,10 @@
 /** Run fixed setup and verification steps in an explicitly trusted isolated checkout. */
-import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import type { QualityCheck } from '@agent-office/shared';
 import { assertPathInsideRoot, readBoundedTextFile } from '../common/fs-safety';
+import { spawnProjectProcess } from './project-process';
 
 const locks = {
   pnpm: 'pnpm-lock.yaml',
@@ -41,27 +41,6 @@ async function program(manager: Manager): Promise<Program | undefined> {
       }
     }
   }
-}
-
-function terminate(child: ChildProcess) {
-  if (!child.pid) return;
-  if (!windows) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      child.kill('SIGKILL');
-    }
-    return;
-  }
-  const killer = spawn(
-    join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
-    ['/PID', String(child.pid), '/T', '/F'],
-    { windowsHide: true, stdio: 'ignore' },
-  );
-  killer.on('error', () => child.kill('SIGKILL'));
-  killer.on('exit', (code) => {
-    if (code) child.kill('SIGKILL');
-  });
 }
 
 // Do not copy raw output from package scripts into logs or model prompts.
@@ -135,14 +114,12 @@ function execute(
   delete env.NODE_ENV;
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
   return new Promise((resolveResult) => {
-    const child = spawn(bin.command, [...bin.prefix, ...args], {
+    const { child, stop: stopProcess } = spawnProjectProcess(
+      bin.command,
+      [...bin.prefix, ...args],
       cwd,
       env,
-      windowsHide: true,
-      detached: !windows,
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    );
     let tail = '',
       interruption = '';
     const capture = (data: Buffer) => {
@@ -153,7 +130,7 @@ function execute(
     const stop = (reason: string) => {
       if (!interruption) {
         interruption = reason;
-        terminate(child);
+        stopProcess();
       }
     };
     const abort = () => stop('已取消');
