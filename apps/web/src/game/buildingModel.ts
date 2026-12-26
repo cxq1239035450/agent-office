@@ -2,6 +2,7 @@ import type { AgentWorkStatus, RoomConfig } from '@agent-office/shared';
 
 export const STATUS_LABELS: Record<AgentWorkStatus, string> = {
   idle: '待命',
+  queued: '排队中',
   thinking: '处理中',
   reading: '查阅资料',
   writing: '制作中',

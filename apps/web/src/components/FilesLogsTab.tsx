@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  ApprovalPolicy,
   RoomConfig,
   TaskLogRecallResult,
   TaskRecord,
@@ -8,6 +9,7 @@ import type {
 import { api, isAbortError, type FileEntry } from "../api/client";
 import { STATUS_LABELS } from "../game/buildingModel";
 import { useRoomEvents } from "../store/officeStore";
+import { APPROVAL_POLICY_OPTIONS } from "./ApprovalPolicyMenu";
 import { Icon } from "./Icon";
 import { mergeBlockReason, ReviewBadge } from "./TaskReviewPanel";
 import { taskGoal } from "./taskPresentation";
@@ -135,9 +137,13 @@ export function FilesLogsTab({
   const events = useRoomEvents(room.id);
   const [subPath, setSubPath] = useState("");
   const [showClutter, setShowClutter] = useState(false);
-  const [copiedPath, setCopiedPath] = useState(false);
+  const [copyPathState, setCopyPathState] = useState<"idle" | "done" | "failed">(
+    "idle",
+  );
   const [previewUrlDraft, setPreviewUrlDraft] = useState(room.previewUrl ?? "");
-  const [files, setFiles] = useState<FileEntry[]>([]);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
+  const [files, setFiles] = useState<FileEntry[] | null>(null);
   const tasks = roomTasks
     .filter((task) => task.roomId === room.id)
     .slice(0, TASK_LIST_LIMIT);
@@ -174,6 +180,7 @@ export function FilesLogsTab({
   const [syncedListingKey, setSyncedListingKey] = useState(listingKey);
   if (syncedListingKey !== listingKey) {
     setSyncedListingKey(listingKey);
+    setFiles(null);
     setError("");
   }
 
@@ -184,10 +191,41 @@ export function FilesLogsTab({
       .then(setFiles)
       .catch((err) => {
         if (isAbortError(err) || controller.signal.aborted) return;
+        setFiles([]);
         setError(err instanceof Error ? err.message : String(err));
       });
     return () => controller.abort();
   }, [room.id, subPath]);
+
+  const commitPreviewUrl = async () => {
+    const nextUrl = previewUrlDraft.trim();
+    if ((room.previewUrl ?? "") === nextUrl) return;
+    setSettingsError("");
+    try {
+      await api.updateRoom(room.id, { previewUrl: nextUrl });
+      await onRefreshRoom();
+    } catch (err) {
+      setSettingsError(
+        `保存预览网址失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const commitApprovalPolicy = async (next: ApprovalPolicy) => {
+    if (savingPolicy || (room.approvalPolicy ?? "auto") === next) return;
+    setSavingPolicy(true);
+    setSettingsError("");
+    try {
+      await api.updateRoom(room.id, { approvalPolicy: next });
+      await onRefreshRoom();
+    } catch (err) {
+      setSettingsError(
+        `更新操作批准策略失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
 
   const handleRecallLog = async (taskId: string, grep?: string) => {
     setSelectedTaskId(taskId);
@@ -379,22 +417,39 @@ export function FilesLogsTab({
                 <Icon name="close" size={14} />
               </button>
             </div>
-            <div style={{ display: "flex", gap: 6 }}>
+            <form
+              style={{ display: "flex", gap: 6 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRecallLog(selectedTaskId, logSearch);
+              }}
+            >
               <input
                 className="field-input"
                 aria-label="日志关键词"
-                placeholder="搜索日志"
+                placeholder="搜索日志（Enter 检索）"
                 value={logSearch}
                 onChange={(e) => setLogSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    if (logSearch) {
+                      setLogSearch("");
+                    } else {
+                      setSelectedTaskId(null);
+                      setRecalledLog(null);
+                    }
+                  }
+                }}
               />
               <button
-                type="button"
+                type="submit"
                 className="btn btn-sm btn-primary"
-                onClick={() => handleRecallLog(selectedTaskId, logSearch)}
+                disabled={loadingLog}
               >
                 检索
               </button>
-            </div>
+            </form>
             <pre className="code-log-box">
               {loadingLog
                 ? "读取中…"
@@ -420,18 +475,20 @@ export function FilesLogsTab({
                 返回上级
               </button>
             )}
-            {subPath === "" && files.some((f) => isClutterEntry(f.name)) && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setShowClutter((v) => !v)}
-                title="切换是否显示 .xxx 隐藏工具目录与临时缓存目录"
-              >
-                {showClutter
-                  ? "隐藏缓存/配置项"
-                  : `显示隐藏项 (${files.filter((f) => isClutterEntry(f.name)).length})`}
-              </button>
-            )}
+            {subPath === "" &&
+              files &&
+              files.some((f) => isClutterEntry(f.name)) && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowClutter((v) => !v)}
+                  title="切换是否显示 .xxx 隐藏工具目录与临时缓存目录"
+                >
+                  {showClutter
+                    ? "隐藏缓存/配置项"
+                    : `显示隐藏项 (${files.filter((f) => isClutterEntry(f.name)).length})`}
+                </button>
+              )}
             {typeof window !== "undefined" &&
               window.agentOfficeDesktop?.isDesktop && (
                 <button
@@ -454,18 +511,27 @@ export function FilesLogsTab({
             type="button"
             className="btn-link-mini"
             onClick={() => {
-              void navigator.clipboard
-                .writeText(room.folderPath)
-                .catch(() => {});
-              setCopiedPath(true);
+              const write = navigator.clipboard?.writeText(room.folderPath);
+              if (!write) {
+                setCopyPathState("failed");
+              } else {
+                write.then(
+                  () => setCopyPathState("done"),
+                  () => setCopyPathState("failed"),
+                );
+              }
               window.clearTimeout(copyTimer.current);
               copyTimer.current = window.setTimeout(
-                () => setCopiedPath(false),
+                () => setCopyPathState("idle"),
                 1500,
               );
             }}
           >
-            {copiedPath ? "已复制" : "复制"}
+            {copyPathState === "done"
+              ? "已复制"
+              : copyPathState === "failed"
+                ? "复制失败"
+                : "复制"}
           </button>
         </div>
 
@@ -475,8 +541,15 @@ export function FilesLogsTab({
           </p>
         )}
         <div className="file-browser-box">
-          {files.length === 0 && <span className="muted">当前目录为空</span>}
-          {files
+          {files === null && (
+            <span className="muted" role="status">
+              正在读取目录…
+            </span>
+          )}
+          {files && files.length === 0 && (
+            <span className="muted">当前目录为空</span>
+          )}
+          {(files ?? [])
             .filter((f) =>
               subPath === "" && !showClutter ? !isClutterEntry(f.name) : true,
             )
@@ -554,6 +627,24 @@ export function FilesLogsTab({
               移除楼层
             </button>
           </div>
+          <label className="field-label">
+            操作批准策略
+            <select
+              className="field-input"
+              aria-label="操作批准策略"
+              value={room.approvalPolicy ?? "auto"}
+              disabled={savingPolicy}
+              onChange={(e) =>
+                void commitApprovalPolicy(e.target.value as ApprovalPolicy)
+              }
+            >
+              {APPROVAL_POLICY_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label} — {option.description}
+                </option>
+              ))}
+            </select>
+          </label>
           <ProjectEnvironmentSetting
             key={room.id}
             room={room}
@@ -566,15 +657,20 @@ export function FilesLogsTab({
               placeholder="例如 http://127.0.0.1:3002/zh"
               value={previewUrlDraft}
               onChange={(e) => setPreviewUrlDraft(e.target.value)}
-              onBlur={() => {
-                if ((room.previewUrl ?? "") !== previewUrlDraft.trim()) {
-                  void api
-                    .updateRoom(room.id, { previewUrl: previewUrlDraft.trim() })
-                    .then(onRefreshRoom);
+              onBlur={() => void commitPreviewUrl()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void commitPreviewUrl();
                 }
               }}
             />
           </label>
+          {settingsError && (
+            <p className="form-error" role="alert">
+              {settingsError}
+            </p>
+          )}
           <label className="field-label">
             主题
             <select

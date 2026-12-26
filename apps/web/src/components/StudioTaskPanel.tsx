@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { RoomConfig, TaskRecord } from "@agent-office/shared";
 import { ListChecks, UserRound } from "lucide-react";
+import { ENGINE_LABELS } from "../engines";
 import { sampleTasks, type TaskRow } from "../game/preview";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import { Character } from "./Character";
@@ -10,17 +11,20 @@ import { useRoomEvents } from "../store/officeStore";
 import { isActiveTask } from "./agentFeedbackModel";
 import { roleOverview, taskResult, TASK_LABELS } from "./roleOverview";
 import {
+  assignmentOutcome,
   getSourceReview,
   reviewHandoff,
   reviewVerdict,
   taskGoal,
 } from "./taskPresentation";
+import { resolveUpstreamDeps } from "./taskLineageModel";
 import { mergeBlockReason, ReviewBadge, reviewStatus } from "./TaskReviewPanel";
 import "../styles/studioTaskPanel.css";
 
 interface Props {
   room: RoomConfig;
   tasks: TaskRecord[];
+  selectedAgentId?: string;
   loading: boolean;
   error: string;
   preview: boolean;
@@ -57,17 +61,24 @@ function reviewGroup(task: TaskRow): keyof typeof REVIEW_FILTERS | undefined {
 
 function MemberProgress({
   rows,
+  selectedAgentId,
   onOpen,
   onAgent,
 }: {
   rows: ReturnType<typeof roleOverview>;
+  selectedAgentId?: string;
   onOpen?: (id: string) => void;
   onAgent: (id: string) => void;
 }) {
   const assigned = rows.filter(({ task }) => task);
   const idle = rows.filter(({ task }) => !task);
+  const listed = assigned.length ? assigned : idle;
   const active = assigned.filter(
-    ({ task }) => task && isActiveTask(task),
+    ({ task, status }) =>
+      task &&
+      (isActiveTask(task) ||
+        status?.includes("协作中") ||
+        reviewGroup(task) === "processing"),
   ).length;
   return (
     <details className="role-progress" open>
@@ -80,9 +91,9 @@ function MemberProgress({
             : `${rows.length} 名成员`}
         </span>
       </summary>
-      {assigned.length > 0 && (
+      {listed.length > 0 && (
         <ul>
-          {assigned.map(({ agent, task, queued, status, goal, detail }) => {
+          {listed.map(({ agent, task, queued, status, goal, detail }) => {
             const group = task && reviewGroup(task);
             const attention =
               task &&
@@ -90,7 +101,11 @@ function MemberProgress({
                 ["waiting_approval", "failed", "stalled"].includes(
                   task.status,
                 ));
-            const busy = task && (isActiveTask(task) || group === "processing");
+            const busy =
+              task &&
+              (isActiveTask(task) ||
+                group === "processing" ||
+                status?.includes("协作中"));
             const label =
               agent.title && agent.title !== agent.name
                 ? `${agent.name} · ${agent.title}`
@@ -98,7 +113,7 @@ function MemberProgress({
             const content = (
               <>
                 <Character
-                  size={30}
+                  size={38}
                   id={resolveSpriteKey(
                     agent.avatar?.sprite,
                     agent.roleType,
@@ -109,7 +124,9 @@ function MemberProgress({
                   <span className="role-progress-head">
                     <strong title={label}>
                       {agent.name}
-                      {label !== agent.name && <small> · {agent.title}</small>}
+                      {task && label !== agent.name && (
+                        <small> · {agent.title}</small>
+                      )}
                     </strong>
                     <span
                       className="role-status"
@@ -119,12 +136,15 @@ function MemberProgress({
                       {status}
                     </span>
                   </span>
-                  {goal && (
-                    <span className="role-progress-goal" title={goal}>
-                      {goal}
+                  {(goal || (!task && agent.title)) && (
+                    <span
+                      className="role-progress-goal"
+                      title={goal || agent.title}
+                    >
+                      {goal || agent.title}
                     </span>
                   )}
-                  {detail && (
+                  {detail && (busy || attention || !goal) && (
                     <span className="role-progress-step" title={detail}>
                       {detail}
                     </span>
@@ -133,11 +153,17 @@ function MemberProgress({
                 </span>
               </>
             );
+            const isSelected = agent.id === selectedAgentId;
             return (
               <li
                 key={agent.id}
                 data-status={task?.status}
-                className={attention ? "is-attention" : busy ? "is-busy" : ""}
+                className={[
+                  attention ? "is-attention" : busy ? "is-busy" : "",
+                  isSelected ? "is-selected" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
               >
                 {task && onOpen ? (
                   <button
@@ -149,14 +175,22 @@ function MemberProgress({
                     <Icon name="chevron-right" size={13} />
                   </button>
                 ) : (
-                  <div>{content}</div>
+                  <button
+                    type="button"
+                    title={`切换到 ${agent.name}`}
+                    aria-pressed={isSelected}
+                    onClick={() => onAgent(agent.id)}
+                  >
+                    {content}
+                    <Icon name="chevron-right" size={13} />
+                  </button>
                 )}
               </li>
             );
           })}
         </ul>
       )}
-      {idle.length > 0 && (
+      {assigned.length > 0 && idle.length > 0 && (
         <div className="role-idle">
           <span>近期无任务</span>
           <div className="flex min-w-0 flex-wrap gap-x-1">
@@ -180,6 +214,7 @@ function MemberProgress({
 export function StudioTaskPanel({
   room,
   tasks,
+  selectedAgentId,
   loading,
   error,
   preview,
@@ -204,14 +239,45 @@ export function StudioTaskPanel({
   const counts = { pending: 0, processing: 0, attention: 0, passed: 0 };
   const tasksById = new Map(roomTasks.map((task) => [task.id, task]));
   const members = roleOverview(room, tasksById, preview ? [] : events);
+  const focusedMember = selectedAgentId
+    ? members.find((m) => m.agent.id === selectedAgentId)
+    : undefined;
+  const focusedTask = focusedMember?.task;
+  const focusedSprite = focusedMember
+    ? resolveSpriteKey(
+        focusedMember.agent.avatar?.sprite,
+        focusedMember.agent.roleType,
+        focusedMember.agent.provider,
+      )
+    : undefined;
+  const focusedMergeReason = focusedTask ? mergeBlockReason(focusedTask) : null;
   for (const task of roomTasks) {
     const group = reviewGroup(task);
     if (group) counts[group]++;
   }
   const byReview = filter !== "all" && filter !== "active";
+  const coordinating = new Set(
+    roomTasks
+      .filter(
+        (task) =>
+          task.parentTaskId &&
+          task.routeMode === "delegated" &&
+          !task.reviewOf &&
+          !task.reworkOf &&
+          !assignmentOutcome(task, tasksById).settled,
+      )
+      .map((task) => task.parentTaskId),
+  );
   const filtered = roomTasks.filter((task) => {
+    if (preview && task.agentId === room.leadAgentId) return false;
     if (filter === "all") return true;
-    if (filter === "active") return isActiveTask(task);
+    if (filter === "active")
+      return (
+        isActiveTask(task) ||
+        coordinating.has(task.id) ||
+        reviewGroup(task) === "processing" ||
+        reviewGroup(task) === "pending"
+      );
     return reviewGroup(task) === filter;
   });
 
@@ -227,10 +293,125 @@ export function StudioTaskPanel({
           </button>
         </div>
       )}
+
+      {!preview &&
+        focusedMember &&
+        focusedSprite &&
+        focusedTask?.worktreePath && (
+          <div className="focus-member-card" aria-label="当前焦点成员">
+            <div className="focus-member-head">
+              <span className="focus-member-avatar" data-sprite={focusedSprite}>
+                <Character size={36} id={focusedSprite} />
+              </span>
+              <div className="focus-member-meta">
+                <div className="focus-member-title">
+                  <strong>{focusedMember.agent.name}</strong>
+                  {focusedMember.agent.title &&
+                    focusedMember.agent.title !== focusedMember.agent.name && (
+                      <span>{focusedMember.agent.title}</span>
+                    )}
+                </div>
+                <span
+                  className="focus-member-sub"
+                  title={
+                    focusedMember.goal ||
+                    focusedMember.agent.model ||
+                    ENGINE_LABELS[focusedMember.agent.provider]
+                  }
+                >
+                  {focusedMember.goal ||
+                    focusedMember.agent.model ||
+                    ENGINE_LABELS[focusedMember.agent.provider]}
+                </span>
+              </div>
+              <span
+                className="focus-member-badge"
+                data-status={
+                  focusedMember.status?.includes("协作中")
+                    ? "running"
+                    : (focusedTask?.status ?? "idle")
+                }
+              >
+                {focusedMember.status}
+              </span>
+            </div>
+            {focusedTask?.worktreeBranch && (
+              <div
+                className="focus-member-branch"
+                title={focusedTask.worktreeBranch}
+              >
+                <Icon name="branch" size={12} />
+                <code>{focusedTask.worktreeBranch}</code>
+              </div>
+            )}
+            {!preview && focusedTask && (
+              <div className="focus-member-actions">
+                {onOpenTaskDetail && (
+                  <button
+                    type="button"
+                    className="tl-file-chip"
+                    onClick={() => onOpenTaskDetail(focusedTask.id)}
+                  >
+                    <span>任务详情</span>
+                  </button>
+                )}
+                {focusedTask.worktreePath &&
+                  !focusedTask.reviewOf &&
+                  !isActiveTask(focusedTask) && (
+                    <>
+                      {onInspectDiff && (
+                        <button
+                          type="button"
+                          className="tl-file-chip"
+                          onClick={() => onInspectDiff(focusedTask.id)}
+                        >
+                          <Icon name="branch" size={11} />
+                          <span>查看变更</span>
+                        </button>
+                      )}
+                      {focusedTask.mergedAt
+                        ? onRollbackMerge && (
+                            <button
+                              type="button"
+                              className="tl-file-chip"
+                              onClick={() => onRollbackMerge(focusedTask.id)}
+                            >
+                              <span>撤销合并</span>
+                            </button>
+                          )
+                        : onMergeWorktree && (
+                            <button
+                              type="button"
+                              className="tl-file-chip is-action"
+                              disabled={Boolean(focusedMergeReason)}
+                              title={
+                                focusedMergeReason ??
+                                "将该专员改动合并回主工作区目录"
+                              }
+                              onClick={() => onMergeWorktree(focusedTask.id)}
+                            >
+                              <Icon name="check" size={11} />
+                              <span>合并到主目录</span>
+                            </button>
+                          )}
+                    </>
+                  )}
+              </div>
+            )}
+          </div>
+        )}
+
       {members.length > 0 &&
         (preview || roomTasks.length > 0 || (!loading && !error)) && (
           <MemberProgress
-            rows={members}
+            rows={
+              preview
+                ? members.filter(
+                    (member) => member.agent.id !== room.leadAgentId,
+                  )
+                : members
+            }
+            selectedAgentId={selectedAgentId}
             onOpen={preview ? undefined : onOpenTaskDetail}
             onAgent={onAgent}
           />
@@ -322,12 +503,16 @@ export function StudioTaskPanel({
             const group = reviewGroup(task);
             const originalReview = getSourceReview(task, tasksById);
             const verdict = originalReview && reviewVerdict(originalReview);
+            const inProgress =
+              coordinating.has(task.id) && task.status === "completed";
             const isDone =
+              !inProgress &&
               task.status === "completed" &&
               (!group || group === "passed") &&
               task.review?.status !== "superseded" &&
               (!task.reviewOf || verdict === "passed");
             const isActive =
+              inProgress ||
               task.status === "running" ||
               task.status === "waiting_approval" ||
               group === "processing";
@@ -340,12 +525,16 @@ export function StudioTaskPanel({
             const mergeReason = mergeBlockReason(task);
             const sourceId = task.reviewOf ?? task.reworkOf;
             const prompt = taskGoal(task, tasksById);
-            const createdAt = Date.parse(task.createdAt);
+            const eventAt = task.completedAt ?? task.createdAt;
+            const eventTime = new Date(eventAt);
             const handoff =
               group === "attention" ? reviewHandoff(task) : undefined;
             const summary = [handoff, taskResult(task, tasksById)]
               .filter(Boolean)
               .join(" · ");
+            const upstreamDeps = !preview
+              ? resolveUpstreamDeps(task, tasksById)
+              : [];
 
             return (
               <article
@@ -377,9 +566,17 @@ export function StudioTaskPanel({
                         <span className="tl-title">{prompt}</span>
                       )}
                     </h3>
-                    {!preview && Number.isFinite(createdAt) && (
-                      <time dateTime={task.createdAt}>
-                        {taskTime.format(createdAt)}
+                    {Number.isFinite(eventTime.getTime()) && (
+                      <time
+                        dateTime={eventAt}
+                        title={`${task.completedAt ? "结束" : "创建"}时间 · ${eventTime.toLocaleString("zh-CN")}`}
+                      >
+                        {preview
+                          ? eventTime.toLocaleTimeString("zh-CN", {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : taskTime.format(eventTime)}
                       </time>
                     )}
                   </div>
@@ -403,7 +600,7 @@ export function StudioTaskPanel({
                       </span>
                       {!task.artifactHint && (
                         <span className="tl-state">
-                          · {TASK_LABELS[task.status]}
+                          · {inProgress ? "协作中" : TASK_LABELS[task.status]}
                         </span>
                       )}
                     </button>
@@ -424,6 +621,23 @@ export function StudioTaskPanel({
                       task.routeMode === "delegated" && (
                         <span className="tl-meta-tag">主管拆单</span>
                       )
+                    )}
+                    {upstreamDeps.map((dep) =>
+                      onOpenTaskDetail ? (
+                        <button
+                          key={dep.id}
+                          type="button"
+                          className="tl-file-chip"
+                          onClick={() => onOpenTaskDetail(dep.id)}
+                          title={`前置依赖：${dep.agentName} · ${dep.goal}`}
+                        >
+                          <span>依赖 {dep.agentName}</span>
+                        </button>
+                      ) : (
+                        <span key={dep.id} className="tl-meta-tag">
+                          依赖 {dep.agentName}
+                        </span>
+                      ),
                     )}
                     {!preview && (
                       <ReviewBadge

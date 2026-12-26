@@ -3,6 +3,7 @@ import type {
   CliProvider,
   ReasoningEffort,
   RoomConfig,
+  WorktreeDiffFile,
 } from './workspace.js';
 import type { OfficeEvent } from './events.js';
 
@@ -59,6 +60,54 @@ export interface TaskReview {
   updatedAt: string;
 }
 
+/** Structured handoff expectations supplied when delegating or chaining a task. */
+export interface TaskHandoffMetadata {
+  /** Files or path globs this worker is expected to own/edit (used to prevent sibling collisions). */
+  expectedFiles?: string[];
+  /** Verification command(s) the worker should run before delivering. */
+  verifyCommand?: string;
+  /** Additional structured handoff context, decisions, or constraints from Lead or upstream. */
+  handoffNotes?: string;
+}
+
+/** Parsed sections of a worker's `[交付报告]` delivery report. */
+export interface ParsedDeliveryReport {
+  conclusion?: string;
+  changes?: string;
+  verification?: string;
+  risks?: string;
+  raw: string;
+}
+
+/** Compact task node used to render clickable handoff lineage across parent/upstream/children/review/rework. */
+export interface TaskLineageNode {
+  id: string;
+  agentId: string;
+  agentName: string;
+  routeMode: TaskRouteMode;
+  status: TaskStatus;
+  promptPreview: string;
+  summaryPreview?: string;
+  worktreeBranch?: string;
+  changedFilesCount?: number;
+  reviewStatus?: TaskReview['status'];
+  reviewRound?: number;
+  mergedAt?: string;
+  createdAt: string;
+  completedAt?: string;
+}
+
+/** Complete clickable handoff lineage around a task (returned in TaskDetailResponse). */
+export interface TaskHandoffLineage {
+  parent?: TaskLineageNode;
+  upstream: TaskLineageNode[];
+  children: TaskLineageNode[];
+  reviewOf?: TaskLineageNode;
+  reworkOf?: TaskLineageNode;
+  reviews: TaskLineageNode[];
+  rework?: TaskLineageNode;
+}
+
 export interface TaskRecord {
   id: string;
   roomId: string;
@@ -94,6 +143,10 @@ export interface TaskRecord {
   dependsOn?: string[];
   /** Structured delivery report handed to the lead and dependent tasks (longer than `summary`). */
   report?: string;
+  /** Structured handoff contract passed at dispatch (file ownership, verify command, notes). */
+  handoff?: TaskHandoffMetadata;
+  /** Verified worktree changed files captured when the task settled (bounded snapshot). */
+  changedFiles?: WorktreeDiffFile[];
   error?: string;
   heartbeatAt: string;
   createdAt: string;
@@ -154,10 +207,17 @@ export interface TaskDetailResponse {
     cachedInputTokens?: number;
     outputTokens?: number;
   };
+  /** Parsed `[交付报告]` sections when present on the task report or final response. */
+  deliveryReport?: ParsedDeliveryReport;
+  /** Server-resolved clickable handoff lineage (parent, upstream deps, children, review/rework). */
+  lineage?: TaskHandoffLineage;
 }
 
+/** One instruction for the room router or a specialist. */
 export interface DispatchTaskRequest {
   prompt: string;
+  /** Enable hive coordination for a new lead turn only. Does not grant any additional permissions. */
+  hive?: boolean;
   routeMode?: TaskRouteMode;
   parentTaskId?: string;
   mandate?: string;
@@ -171,6 +231,12 @@ export interface DispatchTaskRequest {
   sessionId?: string;
   /** Delegated only: start after these tasks in the same room settle, with their reports in context. */
   dependsOn?: string[];
+  /** Expected file paths/globs this worker owns (prevents sibling edit collisions). */
+  expectedFiles?: string[];
+  /** Verification command(s) the worker should run before delivering. */
+  verifyCommand?: string;
+  /** Structured handoff notes, decisions, or integration constraints for the worker. */
+  handoffNotes?: string;
 }
 
 /** Body of `POST /api/rooms/:roomId/tasks/wait` (Fork-Join barrier). */
@@ -202,12 +268,18 @@ export interface WaitForTasksResult {
           | 'worktreeBranch'
           | 'logPath'
           | 'completedAt'
+          | 'mergedAt'
           | 'review'
           | 'report'
+          | 'dependsOn'
+          | 'handoff'
+          | 'changedFiles'
         >
       > & {
         /** ID of the latest attempt (a rework replacement) whose result is reported here. */
         effectiveTaskId?: string;
+        /** Parsed concise conclusion from the delivery report when available. */
+        conclusion?: string;
       }
   >;
   /** Targets that have not settled yet, to pass to the next wait. */

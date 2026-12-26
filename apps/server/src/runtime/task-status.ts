@@ -28,6 +28,16 @@ export interface TaskSettlement {
   settled(task: TaskRecord): boolean;
 }
 
+/** Apply only to the latest validated attempt. An unresolved replacement is not a reply. */
+export function isDeliverySettled(latest: TaskRecord): boolean {
+  return (
+    isTerminalTaskStatus(latest.status) &&
+    !['pending', 'reviewing', 'reworking', 'superseded'].includes(
+      latest.review?.status ?? '',
+    )
+  );
+}
+
 export const TERMINAL_SETTLEMENT: TaskSettlement = {
   latest: (task) => task,
   settled: (task) => isTerminalTaskStatus(task.status),

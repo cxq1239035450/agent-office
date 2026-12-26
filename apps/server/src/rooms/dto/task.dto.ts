@@ -30,6 +30,10 @@ export class DispatchTaskDto implements DispatchTaskRequest {
   prompt: string;
 
   @IsOptional()
+  @IsBoolean()
+  hive?: boolean;
+
+  @IsOptional()
   @IsIn(TASK_ROUTE_MODES)
   routeMode?: TaskRouteMode;
 
@@ -62,6 +66,20 @@ export class DispatchTaskDto implements DispatchTaskRequest {
   @ArrayMaxSize(20)
   @IsString({ each: true })
   dependsOn?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(40)
+  @IsString({ each: true })
+  expectedFiles?: string[];
+
+  @IsOptional()
+  @IsString()
+  verifyCommand?: string;
+
+  @IsOptional()
+  @IsString()
+  handoffNotes?: string;
 }
 
 /** `POST /api/rooms/:roomId/agents/:agentId/run` body. */

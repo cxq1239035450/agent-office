@@ -104,6 +104,7 @@ export const useOfficeStore = create<OfficeStore>((set) => ({
         const prevSameActiveTask =
           Boolean(prev) &&
           prev.status !== 'idle' &&
+          prev.status !== 'queued' &&
           prev.status !== 'error' &&
           prev.taskId === nextState.taskId &&
           prev.status !== 'waiting_approval' &&

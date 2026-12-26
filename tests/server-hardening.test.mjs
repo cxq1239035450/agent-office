@@ -202,6 +202,15 @@ test('snapshot is cached per store revision and room roster', (t) => {
     fourth.agentStates['room:other'],
     'new agents appear without a store change',
   );
+  store.createTask({
+    ...store.getTask('t1'), id: 'queued', agentId: 'other',
+    status: 'queued', summary: '等待其他专员释放主目录',
+  });
+  const waiting = snapshots.getSnapshot().agentStates['room:other'];
+  assert.equal(waiting.status, 'queued');
+  assert.equal(waiting.bubbleText, '等待其他专员释放主目录');
+  store.updateTask('queued', { status: 'running', summary: undefined });
+  assert.equal(snapshots.getSnapshot().agentStates['room:other'].status, 'thinking');
 });
 
 test('snapshot reports pending approvals from a single cross-room query', (t) => {
@@ -525,6 +534,7 @@ test('request DTOs reject missing names and unknown providers; whitelist strips 
   const pipe = new ValidationPipe({ whitelist: true, transform: true });
   const mcpBody = {
     prompt: 'go',
+    hive: false,
     routeMode: 'delegated',
     parentTaskId: 'p',
     mandate: 'm',
@@ -533,6 +543,9 @@ test('request DTOs reject missing names and unknown providers; whitelist strips 
     autoWakeLead: false,
     sessionId: 's',
     dependsOn: ['upstream-task'],
+    expectedFiles: ['apps/server/src/app.ts'],
+    verifyCommand: 'pnpm test',
+    handoffNotes: 'Preserve API contract',
     injected: 'drop me',
   };
   const out = await pipe.transform(mcpBody, {
@@ -544,6 +557,13 @@ test('request DTOs reject missing names and unknown providers; whitelist strips 
     { ...out },
     expected,
     'every orchestrator-MCP field survives the whitelist',
+  );
+  const router = { type: 'body', metatype: dto.DispatchTaskDto };
+  const hive = await pipe.transform({ prompt: 'go', routeMode: 'router', hive: true }, router);
+  assert.equal(hive.hive, true);
+  await assert.rejects(
+    pipe.transform({ prompt: 'go', hive: 'true' }, router),
+    (err) => err.getStatus?.() === 400,
   );
   await assert.rejects(
     pipe.transform({}, { type: 'body', metatype: dto.CreateRoomDto }),

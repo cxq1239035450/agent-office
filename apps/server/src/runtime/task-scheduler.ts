@@ -7,16 +7,29 @@ export class TaskScheduler {
     const done = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const chain = (previous ?? Promise.resolve()).then(() => done);
-    this.queues.set(key, chain);
+    // A queued caller can fail during setup before it awaits the preceding
+    // slot. Its release must not make a still-busy key appear available.
+    let ready = !previous;
     let released = false;
+    const cleanup = () => {
+      if (ready && released && this.queues.get(key) === chain)
+        this.queues.delete(key);
+    };
+    const chain: Promise<void> = previous
+      ? previous.then(() => {
+          ready = true;
+          cleanup();
+          return done;
+        })
+      : done;
+    this.queues.set(key, chain);
     return {
       previous,
       release: () => {
         if (released) return;
         released = true;
         release();
-        if (this.queues.get(key) === chain) this.queues.delete(key);
+        cleanup();
       },
     };
   }

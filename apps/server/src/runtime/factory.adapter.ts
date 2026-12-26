@@ -22,6 +22,10 @@ import {
   resolveSafeCliBinary,
   sanitizeCliIdentifier,
 } from '../common/fs-safety';
+import {
+  approvalPolicyPromptNotice,
+  resolveApprovalPolicy,
+} from '../common/approval-policy';
 import { scratchEnv, scratchNotice } from './task-scratch';
 import { getServerSessionToken } from '../common/local-auth';
 import { cliEffort, supportedEfforts } from '../common/cli-effort';
@@ -275,6 +279,10 @@ export class FactoryAdapter implements CliRuntimeAdapter {
     onOutput?: HeartbeatListener,
   ): Promise<RunTaskResult> {
     const review = request.readOnlyReview === true;
+    const policy = resolveApprovalPolicy(request.room);
+    const policyNotice = review
+      ? undefined
+      : approvalPolicyPromptNotice(policy);
     const taskId = request.taskId ?? randomUUID();
     let command: string,
       model: string | undefined,
@@ -314,6 +322,7 @@ export class FactoryAdapter implements CliRuntimeAdapter {
       `[Role: ${request.agent.title}]\n${request.agent.instructions}`,
       request.skillContext,
       !review && request.memoryContext,
+      policyNotice,
       request.mandate && `[Mandate]\n${request.mandate}`,
       !review && request.teamBrief,
       !review &&
@@ -345,11 +354,13 @@ export class FactoryAdapter implements CliRuntimeAdapter {
       'MCP:agent-office-orchestrator',
     ].join(',');
     // Default Droid exec is read-only. Restrict reviews to file inspection without MCP or shell.
+    const workerAuto =
+      policy === 'full_access' ? 'high' : policy === 'ask' ? 'low' : 'medium';
     const permissions = review
       ? ['--only-tools', 'Read,Grep,Glob,LS']
       : [
           '--auto',
-          isLead ? 'high' : 'medium',
+          isLead ? 'high' : workerAuto,
           ...(isLead ? ['--only-tools', routerTools] : []),
         ];
     const args = [

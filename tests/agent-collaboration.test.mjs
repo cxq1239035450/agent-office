@@ -21,6 +21,7 @@ const {
 } = require('../apps/server/dist/runtime/worktree.service.js');
 const {
   RoomSlots,
+  TaskScheduler,
   roomWorkerLimit,
 } = require('../apps/server/dist/runtime/task-scheduler.js');
 const {
@@ -76,9 +77,14 @@ function gatedAdapter() {
         active -= 1;
       }
     },
-    stopTask: async () => {
-      for (const resolve of gates.values())
-        resolve({ success: false, output: '', error: 'stopped' });
+    stopTask: async (_room, _agent, taskId) => {
+      for (const [prompt, resolve] of gates) {
+        if (
+          !taskId ||
+          requests.some((r) => r.taskId === taskId && r.prompt === prompt)
+        )
+          resolve({ success: false, output: '', error: 'stopped' });
+      }
     },
   };
   const release = async (prompt, outcome) => {
@@ -200,10 +206,120 @@ test('final message extraction prefers the agent answer over later error and rea
     JSON.stringify({ type: 'error', message: 'Reconnecting... 1/5' }),
   ].join('\n');
   assert.equal(extractFinalMessage(raw), '最终答复：已完成登录页');
+  assert.equal(extractFinalMessage('已汇总\n[Barrier] 收到完成通知'), '已汇总');
   assert.equal(
     extractFinalMessage('plain one\nplain two'),
     'plain one\nplain two',
   );
+});
+
+test('hive is scoped to a new lead goal and cannot create a circular or cross-room assignment', async (t) => {
+  const { store, room, dispatch, gated, status } = fixture(t);
+  const root = await dispatch('lead', '改善工作台', {
+    hive: true,
+    routeMode: 'router',
+    mandate: '保留审批',
+  });
+  await waitFor(() => gated.started('改善工作台'), 'lead starts');
+  const request = gated.requests[0];
+  assert.equal(root.task.prompt, '改善工作台');
+  assert.match(request.mandate, /保留审批\n\[蜂巢模式\]/);
+  assert.match(request.mandate, /3 名专员/);
+  assert.match(request.mandate, /delegate_batch/);
+  assert.match(request.mandate, /wait_for_tasks/);
+  assert.equal(store.getTask(root.task.id).mandate, request.mandate);
+  await assert.rejects(dispatch('alpha', 'invalid', { hive: true }), /仅适用/);
+  await assert.rejects(
+    dispatch('alpha', 'cycle', { dependsOn: [root.task.id] }),
+    /互相等待/,
+  );
+  leadTask(store, { ...room, id: 'other' }, 'foreign', '不同工作室');
+  await assert.rejects(
+    dispatch('alpha', 'foreign', { parentTaskId: 'foreign' }),
+    /不在当前工作室/,
+  );
+  await gated.release('改善工作台');
+  await waitFor(() => status(root.task.id) === 'completed', 'lead finishes');
+  room.agents.splice(2);
+  await assert.rejects(
+    dispatch('lead', 'too small', { hive: true, routeMode: 'router' }),
+    /至少两名专员/,
+  );
+  assert.equal(gated.requests.length, 1);
+});
+
+test('early release of a failed queue tail cannot bypass a busy checkout', async () => {
+  const scheduler = new TaskScheduler();
+  const running = scheduler.reserve('shared');
+  const failed = scheduler.reserve('shared');
+  assert.ok(failed.previous);
+  // Setup can fail before the caller ever awaits its predecessor.
+  failed.release();
+  failed.release();
+  const next = scheduler.reserve('shared');
+  assert.ok(next.previous, 'the active slot still owns the checkout');
+  let admitted = false;
+  const ready = next.previous.then(() => {
+    admitted = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(admitted, false);
+  const independent = scheduler.reserve('isolated');
+  assert.equal(independent.previous, undefined);
+  independent.release();
+  running.release();
+  await ready;
+  assert.equal(admitted, true);
+  next.release();
+  const fresh = scheduler.reserve('shared');
+  assert.equal(fresh.previous, undefined);
+  const abandoned = scheduler.reserve('shared');
+  abandoned.release();
+  fresh.release();
+  await abandoned.previous;
+  const afterCleanup = scheduler.reserve('shared');
+  assert.equal(afterCleanup.previous, undefined);
+  afterCleanup.release();
+});
+
+test('workers requesting isolation serialize access to a non-Git checkout and cancel safely', async (t) => {
+  const { runtime, dispatch, gated, status } = fixture(t);
+  const options = { isolateWorktree: true };
+  const a = await dispatch('alpha', 'first', options);
+  const b = await dispatch('beta', 'cancelled', options);
+  const c = await dispatch('gamma', 'next', options);
+  assert.equal(b.task.status, 'queued');
+  assert.match(b.queue?.message, /主目录/);
+  assert.equal(c.task.status, 'queued');
+  assert.equal(gated.started('next'), false);
+  await runtime.stopAgentTask('codex', 'room', 'beta', b.task.id);
+  await gated.release('first');
+  await waitFor(
+    () => gated.started('next'),
+    'queue advances after cancellation',
+  );
+  assert.equal(status(a.task.id), 'completed');
+  assert.equal(gated.started('cancelled'), false);
+  assert.equal(gated.maxActive, 1);
+  await gated.release('next');
+  await waitFor(
+    () => status(c.task.id) === 'completed',
+    'second worker completes',
+  );
+});
+
+test('a queued dependency cannot silently switch models before it starts', async (t) => {
+  const { store, room, dispatch, gated, status } = fixture(t);
+  const up = await dispatch('alpha', 'contract');
+  const down = await dispatch('beta', 'implement', { dependsOn: [up.task.id] });
+  room.agents.find((a) => a.id === 'beta').model = 'changed-in-flight';
+  await gated.release('contract');
+  await waitFor(
+    () => status(down.task.id) === 'failed',
+    'stale dispatch is rejected',
+  );
+  assert.match(store.getTask(down.task.id).error, /执行人或模型已变化/);
+  assert.equal(gated.started('implement'), false);
 });
 
 test('delivery report parsing keeps the last report block and skips short replies', () => {

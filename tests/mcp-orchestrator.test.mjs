@@ -67,6 +67,135 @@ test('MCP server version stays in sync with package.json', () => {
   assert.equal(ORCHESTRATOR_MCP_VERSION, pkg.version);
 });
 
+test('hive checks the whole roster and ownership, returns accepted IDs on partial failure, and never retries a sibling', async (t) => {
+  const { Client } = await import(new URL('client/index.js', sdkRoot).href);
+  const { StdioClientTransport } = await import(
+    new URL('client/stdio.js', sdkRoot).href
+  );
+  let leadAgentId = 'lead';
+  const backend = await startMockBackend((req, res) => {
+    if (
+      req.method === 'GET' &&
+      req.url === '/api/rooms/r1/tasks/parent/delivery'
+    ) {
+      return sendJson(res, 200, {
+        taskId: 'parent',
+        settled: 1,
+        total: 2,
+        assignments: [{ id: 'task-a', effectiveTaskId: 'fixed' }],
+      });
+    }
+    if (req.method === 'GET' && req.url === '/api/rooms/r1') {
+      return sendJson(res, 200, {
+        id: 'r1',
+        leadAgentId,
+        agents: ['a', 'b', 'c', 'd'].map((id) => ({ id, roleType: 'worker' })),
+      });
+    }
+    if (req.url === '/api/rooms/r1/agents/a/dispatch')
+      return sendJson(res, 201, { task: { id: 'task-a', status: 'running' } });
+    if (req.url === '/api/rooms/r1/agents/b/dispatch')
+      return sendJson(res, 201, {
+        task: { id: 'task-b', status: 'queued' },
+        queue: { message: 'busy' },
+      });
+    if (req.url === '/api/rooms/r1/agents/c/dispatch')
+      return sendJson(res, 409, { message: 'conflict' });
+    return sendJson(res, 200, {});
+  });
+  t.after(() => backend.close());
+  const client = new Client({ name: 'hive-test', version: '0.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [entry],
+    stderr: 'pipe',
+    env: {
+      ...baseEnv(),
+      AGENT_OFFICE_SERVER_URL: backend.url,
+      AGENT_OFFICE_ROOM_ID: 'r1',
+      AGENT_OFFICE_AGENT_ID: 'lead',
+      AGENT_OFFICE_ROLE: 'lead',
+      AGENT_OFFICE_TASK_ID: 'parent',
+    },
+  });
+  await client.connect(transport);
+  t.after(() => client.close());
+  const { tools } = await client.listTools();
+  assert.ok(tools.some((tool) => tool.name === 'delegate_batch'));
+  const missing = await client.callTool({
+    name: 'check_task_status',
+    arguments: { view: 'delivery' },
+  });
+  assert.equal(missing.isError, true);
+  assert.equal(backend.requests.length, 0);
+  const restored = await client.callTool({
+    name: 'check_task_status',
+    arguments: { view: 'delivery', taskId: 'parent' },
+  });
+  assert.deepEqual(JSON.parse(restored.content[0].text), {
+    taskId: 'parent',
+    settled: 1,
+    total: 2,
+    assignments: [{ id: 'task-a', effectiveTaskId: 'fixed' }],
+  });
+  assert.equal(backend.requests[0].method, 'GET');
+  const call = (assignments) =>
+    client.callTool({
+      name: 'delegate_batch',
+      arguments: { assignments },
+    });
+  const first = {
+    agentId: 'a',
+    instruction: 'design',
+    expectedFiles: ['src/a.ts'],
+    handoffNotes: 'keep old exports',
+    verifyCommand: 'pnpm typecheck',
+  };
+  const second = {
+    agentId: 'b',
+    instruction: 'build',
+    expectedFiles: ['src/b.ts'],
+  };
+  const posts = () => backend.requests.filter((r) => r.method === 'POST');
+  for (const bad of [
+    { ...second, agentId: 'a' },
+    { ...second, agentId: 'missing' },
+    { ...second, expectedFiles: ['.\\src\\sub\\..\\A.ts'] },
+  ]) {
+    const result = await call([first, bad]);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /本批未派发/);
+  }
+  leadAgentId = 'new-lead';
+  assert.equal((await call([first, second])).isError, true);
+  assert.equal(posts().length, 0);
+  leadAgentId = 'lead';
+  const partial = await call([
+    first,
+    second,
+    { agentId: 'c', instruction: 'review' },
+    { agentId: 'd', instruction: 'docs' },
+  ]);
+  assert.ok(!partial.isError, partial.content[0].text);
+  const receipt = JSON.parse(partial.content[0].text);
+  assert.deepEqual(receipt.taskIds, ['task-a', 'task-b']);
+  assert.equal(receipt.results[1].queueNotice, 'busy');
+  assert.match(receipt.results[2].error, /conflict/);
+  assert.match(receipt.results[3].error, /任务 ID/);
+  assert.match(receipt.notice, /切勿重复/);
+  assert.equal(posts().length, 4);
+  const design = posts().find((r) => r.body.prompt === 'design').body;
+  assert.match(design.handoffNotes, /keep old exports/);
+  assert.match(design.handoffNotes, /build · src\/b.ts/);
+  assert.equal(design.verifyCommand, 'pnpm typecheck');
+  for (const { body } of posts()) {
+    assert.equal(body.parentTaskId, 'parent');
+    assert.equal(body.routeMode, 'delegated');
+    assert.equal(body.isolateWorktree, true);
+    assert.equal(body.async, true);
+  }
+});
+
 test('callApi maps network errors to an MCP isError result', async () => {
   const api = createApiClient(await unusedUrl());
   const raw = await api.request('GET', '/api/rooms/r1');
@@ -353,6 +482,7 @@ test('MCP tools over stdio return isError results instead of crashing', async ()
     // Lead-only coordination tools are not advertised to workers.
     assert.ok(!tools.some((t) => t.name === 'wait_for_tasks'));
     assert.ok(!tools.some((t) => t.name === 'delegate_task'));
+    assert.ok(!tools.some((t) => t.name === 'delegate_batch'));
     assert.ok(tools.some((t) => t.name === 'check_task_status'));
 
     const listed = await client.callTool({

@@ -6,14 +6,19 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import type {
+  ApprovalPolicy,
   LanAccessStatus,
   QuickPromptPreset,
   TaskRecord,
 } from "@agent-office/shared";
 import { api } from "./api/client";
+import { APPROVAL_POLICY_OPTIONS } from "./components/ApprovalPolicyMenu";
+import { MAX_ROOM_AGENTS } from "./components/teamPresets";
 import type { AgentWorkbenchTab } from "./components/AgentConfigModal";
 import type { CapabilityPage } from "./components/AbilityCenter";
 import { ApprovalCards } from "./components/ApprovalCards";
@@ -36,6 +41,7 @@ import { isActiveTask } from "./components/agentFeedbackModel";
 import "./styles/studioHome.css";
 import { Icon } from "./components/Icon";
 import {
+  DEFAULT_PREVIEW_ROOM,
   PREVIEW_ROOMS,
   previewAgentStates,
   previewSidebarTasks,
@@ -44,7 +50,13 @@ import { useEventCallback } from "./hooks/useEventCallback";
 import { usePanelCollapse } from "./hooks/usePanelCollapse";
 import { useWorktreeActions } from "./hooks/useWorktreeActions";
 import { resolveQuickPrompts } from "./quickPrompts";
-import { getDraftPrompt, setDraftPrompt } from "./store/draftStore";
+import {
+  draftKey,
+  selectDraft,
+  clearDraftWhenAccepted,
+  forgetRoomDrafts,
+} from "./store/draftStore";
+import { useHiveMode } from "./components/HiveModeMenu";
 import { useOfficeStore } from "./store/officeStore";
 import { useUiPrefs } from "./store/uiPrefs";
 
@@ -168,10 +180,21 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   const [zoom, setZoom] = useState(1);
   const [studioZoom, setStudioZoom] = useState(100);
   const [preview, setPreview] = useState(false);
-  const [previewRoom, setPreviewRoom] = useState("preview-3");
+  const [previewRoom, setPreviewRoom] = useState(DEFAULT_PREVIEW_ROOM);
   const [previewAgent, setPreviewAgent] = useState<string | null>(null);
+  const [mobileBroadcast, setMobileBroadcast] = useState(false);
+  const inFlight = useRef(new Set<string>());
   const [runs, setRuns] = useState<Record<string, boolean>>({});
   const [outputs, setOutputs] = useState<Record<string, string>>({});
+  const [recentTurn, setRecentTurn] = useState<{
+    key: string;
+    taskId: string;
+  }>();
+  const consumeRecentTurn = useCallback(() => setRecentTurn(undefined), []);
+  const [lastDispatch, setLastDispatch] = useState<{
+    key: string;
+    taskId: string;
+  }>();
   const [showOutput, setShowOutput] = useState(false);
 
   const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>(
@@ -186,6 +209,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     string | null
   >(null);
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const [savingApprovalPolicy, setSavingApprovalPolicy] = useState(false);
   const [showLanModal, setShowLanModal] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const theme = useUiPrefs((s) => s.theme);
@@ -255,7 +279,12 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     (a) => a.id === selectedRoom.leadAgentId,
   );
   const selectedMember = selectedRoom?.agents.find((a) => a.id === agentId);
-  const isBuildingBroadcast = view === "building";
+  const hive = useHiveMode(selectedRoom);
+  // The mobile picker is authoritative even if the desktop was on the building view.
+  const isBuildingBroadcast =
+    lan.mobileView && !preview
+      ? mobileBroadcast && visibleRooms.length > 1
+      : view === "building";
   const dockAgent = selectedMember ?? lead;
   const memberKey = JSON.stringify([roomId, dockAgent?.id]);
   const terminalActive =
@@ -266,26 +295,26 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   const isPassThrough =
     !isBuildingBroadcast &&
     Boolean(dockAgent && lead && dockAgent.id !== lead.id);
-  const runKey = isBuildingBroadcast
-    ? "building:broadcast"
-    : selectedRoom && dockAgent
-      ? `${selectedRoom.id}:${dockAgent.id}`
-      : "";
+  const runKey = draftKey(
+    selectedRoom?.id,
+    dockAgent?.id,
+    isBuildingBroadcast,
+    preview,
+  );
   const output = preview ? undefined : outputs[runKey];
   const canShowDock = isBuildingBroadcast
     ? visibleRooms.length > 0
     : Boolean(selectedRoom);
 
-  useEffect(() => {
-    setDraftPrompt("");
-    setShowOutput(false);
-  }, [roomId]);
+  useLayoutEffect(() => {
+    selectDraft(runKey);
+  }, [runKey]);
 
-  /** 把操作结果写入当前沟通对象的指令栏输出区并展开。 */
-  const reportToDock = useEventCallback((text: string) => {
-    if (!runKey) return;
-    setOutputs((v) => ({ ...v, [runKey]: text }));
-    setShowOutput(true);
+  /** A late action result belongs to its original recipient. */
+  const reportToDock = useEventCallback((text: string, key: string) => {
+    if (!key || key === "preview") return;
+    setOutputs((v) => ({ ...v, [key]: text }));
+    if (key === runKey) setShowOutput(true);
   });
 
   const worktree = useWorktreeActions({
@@ -293,7 +322,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     tasks,
     onTasksChanged: refreshTasks,
     onError: setError,
-    onReport: reportToDock,
+    onReport: (message) => reportToDock(message, runKey),
   });
 
   const openInspectorTab = (targetTab: InspectorTab) => {
@@ -303,14 +332,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
 
   const chooseRoom = useEventCallback((id: string, enterStudio: boolean) => {
     const changesTarget = id !== roomId || (isBuildingBroadcast && enterStudio);
-    if (
-      changesTarget &&
-      getDraftPrompt().trim() &&
-      !window.confirm("切换工作区会放弃当前未发送的内容，继续？")
-    )
-      return false;
     if (changesTarget) {
-      setDraftPrompt("");
       setShowOutput(false);
       if (preview) {
         setPreviewRoom(id);
@@ -325,14 +347,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   const chooseAgent = useEventCallback((id: string, member: string) => {
     const changesTarget =
       isBuildingBroadcast || id !== roomId || member !== dockAgent?.id;
-    if (
-      changesTarget &&
-      getDraftPrompt().trim() &&
-      !window.confirm("切换沟通对象会放弃当前未发送的内容，继续？")
-    )
-      return false;
     if (changesTarget) {
-      setDraftPrompt("");
       setShowOutput(false);
     }
     if (preview) {
@@ -369,11 +384,12 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   }
 
   async function handleResetDockSession() {
-    if (!selectedRoom || !dockAgent || preview) return;
+    if (!selectedRoom || !dockAgent || preview || isBuildingBroadcast) return;
     try {
       await api.resetAgentSession(selectedRoom.id, dockAgent.id);
       reportToDock(
         `已重置 ${dockAgent.name} 的短期 CLI 会话，文件夹内的长期记忆与 SOP 完整保留。`,
+        runKey,
       );
     } catch (e) {
       setError(`重置会话失败：${message(e)}`);
@@ -407,8 +423,30 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     }
   }
 
+  async function handleChangeApprovalPolicy(next: ApprovalPolicy) {
+    if (!selectedRoom || preview) return;
+    setSavingApprovalPolicy(true);
+    try {
+      const updated = await api.updateRoom(selectedRoom.id, {
+        approvalPolicy: next,
+      });
+      upsertRoom(updated);
+    } catch (e) {
+      setError(`更新权限策略失败：${message(e)}`);
+    } finally {
+      setSavingApprovalPolicy(false);
+    }
+  }
+
   function handleStopDockAgent(taskId: string | undefined) {
-    if (!selectedRoom || !dockAgent) return;
+    if (
+      !selectedRoom ||
+      !dockAgent ||
+      preview ||
+      !taskId ||
+      isBuildingBroadcast
+    )
+      return;
     api
       .stopAgent(selectedRoom.id, dockAgent.id, taskId)
       .catch((e) => setError(message(e)));
@@ -433,6 +471,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
       return;
     try {
       await api.removeRoom(id);
+      forgetRoomDrafts(id);
       removeRoomLocal(id);
       setTab("overview");
     } catch (e) {
@@ -444,17 +483,25 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     if (!preview && key === runKey) setShowOutput(true);
   });
 
-  async function handleSubmitPrompt(text: string, forceBroadcast = false) {
-    if (preview || !text) return;
-
-    if (isBuildingBroadcast || forceBroadcast) {
-      if (visibleRooms.length === 0) return;
-      const key = "building:broadcast";
-      setRuns((v) => ({ ...v, [key]: true }));
-      setShowOutput(true);
-      try {
+  async function handleSubmitPrompt(text: string) {
+    if (
+      preview ||
+      !text ||
+      !runKey ||
+      !canShowDock ||
+      inFlight.current.has(runKey)
+    )
+      return;
+    const key = runKey;
+    const accept = clearDraftWhenAccepted(key, text);
+    inFlight.current.add(key);
+    setRuns((v) => ({ ...v, [key]: true }));
+    setShowOutput(isBuildingBroadcast || view !== "workbench");
+    setOutputs((v) => ({ ...v, [key]: "正在提交任务…" }));
+    try {
+      if (isBuildingBroadcast) {
         const res = await api.broadcastToAllLeads({ prompt: text });
-        refreshTasks();
+        if (res.dispatchedCount > 0) accept();
         const lines = res.results.map((r) =>
           r.ok
             ? `• ${r.roomName}（${r.leadName}）→ 任务 ${r.task.id}`
@@ -464,37 +511,39 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
           ...v,
           [key]: `已向大楼 ${res.dispatchedCount}/${res.totalRooms} 位楼层主管同步派发：\n${lines.join("\n")}`,
         }));
-      } catch (e) {
-        setOutputs((v) => ({ ...v, [key]: `群发失败：${message(e)}` }));
-      } finally {
-        setRuns((v) => ({ ...v, [key]: false }));
+      } else if (selectedRoom && dockAgent) {
+        const { task, queue } = await api.dispatchTask(
+          selectedRoom.id,
+          dockAgent.id,
+          {
+            prompt: text,
+            routeMode: isPassThrough ? "pass_through" : "router",
+            ...(!isPassThrough && hive ? { hive: true } : {}),
+            isolateWorktree: isPassThrough,
+            async: true,
+          },
+        );
+        accept();
+        setLastDispatch({ key, taskId: task.id });
+        const receipt = [
+          `已发送给 ${dockAgent.name}`,
+          `任务: ${task.id}`,
+          queue?.message,
+          task.worktreeBranch && `分支: ${task.worktreeBranch}`,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        setOutputs((v) => ({ ...v, [key]: receipt }));
       }
-      return;
-    }
-
-    if (!selectedRoom || !dockAgent) return;
-    const key = runKey;
-    setRuns((v) => ({ ...v, [key]: true }));
-    setShowOutput(view !== "workbench");
-    try {
-      const { task } = await api.dispatchTask(selectedRoom.id, dockAgent.id, {
-        prompt: text,
-        routeMode: isPassThrough ? "pass_through" : "router",
-        isolateWorktree: isPassThrough,
-        async: true,
-      });
       refreshTasks();
-      const wtLine = task.worktreeBranch
-        ? `\n分支: ${task.worktreeBranch}`
-        : "";
+    } catch (e) {
       setOutputs((v) => ({
         ...v,
-        [key]: `已发送给 ${dockAgent.name}\n任务: ${task.id}${wtLine}`,
+        [key]: `${isBuildingBroadcast ? "群发" : "派发"}失败：${message(e)}`,
       }));
-    } catch (e) {
-      setOutputs((v) => ({ ...v, [key]: `派发失败：${message(e)}` }));
       revealFailedDispatch(key);
     } finally {
+      inFlight.current.delete(key);
       setRuns((v) => ({ ...v, [key]: false }));
     }
   }
@@ -515,14 +564,18 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         : (approvals ?? []).filter((approval) => approval.roomId === roomId),
     [approvals, roomId, preview],
   );
+  // Keep the same demo records in search, the live seat map and the sidebar until preview ends.
+  const previewTasks = useMemo(
+    () => (preview ? previewSidebarTasks() : NO_TASKS),
+    [preview],
+  );
+  const sidebarTasks = preview ? previewTasks : tasks;
   const visibleTasks = useMemo(
     () =>
-      preview
-        ? NO_TASKS
-        : tasks
-            .filter((t) => t.roomId === roomId)
-            .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    [tasks, roomId, preview],
+      sidebarTasks
+        .filter((t) => t.roomId === roomId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [sidebarTasks, roomId],
   );
   // Scene and dock represent people, not queue entries. Preserve FIFO for a queue without a runner.
   const activeRoomTasks = useMemo(() => {
@@ -536,6 +589,9 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     return [...current.values()];
   }, [visibleTasks]);
   const leadAgentId = selectedRoom?.leadAgentId;
+  const sampleApproval = preview
+    ? activeRoomTasks.find((task) => task.status === "waiting_approval")
+    : undefined;
   const activeWorkerTasks = useMemo(
     () =>
       leadAgentId
@@ -544,21 +600,10 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     [activeRoomTasks, leadAgentId],
   );
   const startCreate = useEventCallback(() => {
-    if (
-      getDraftPrompt().trim() &&
-      !window.confirm("创建并进入新工作区会放弃当前未发送的内容，继续？")
-    )
-      return;
     setError("");
     setShowCreate(true);
   });
   const togglePreview = () => {
-    if (
-      getDraftPrompt().trim() &&
-      !window.confirm("切换预览会放弃当前未发送的内容，继续？")
-    )
-      return;
-    setDraftPrompt("");
     setShowOutput(false);
     setPreview((value) => !value);
     if (view === "building") setView("workbench");
@@ -594,12 +639,6 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     setWorkbenchModal({ agentId: null, seatNumber: seatNo }),
   );
   const openTaskDetail = useCallback((id: string) => setDetailTaskId(id), []);
-  // Generated once per preview session; regenerating would move demo results past "seen" marks.
-  const previewTasks = useMemo(
-    () => (preview ? previewSidebarTasks() : NO_TASKS),
-    [preview],
-  );
-  const sidebarTasks = preview ? previewTasks : tasks;
   const openSidebarTask = useEventCallback((task: TaskRecord) => {
     if (!chooseAgent(task.roomId, task.agentId)) return;
     closeNavigation();
@@ -611,6 +650,19 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     setView("workbench");
     setDetailTaskId(task.id);
   });
+  const openRecentTurn = useEventCallback((task: TaskRecord) => {
+    if (!chooseAgent(task.roomId, task.agentId)) return;
+    closeNavigation();
+    setView("workbench");
+    const key = JSON.stringify([task.roomId, task.agentId]);
+    setTerminalTabs((previous) => {
+      if (!previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.delete(key);
+      return next;
+    });
+    setRecentTurn({ key, taskId: task.id });
+  });
   const handleSidebarAgent = useEventCallback((rId: string, id: string) => {
     if (chooseAgent(rId, id)) {
       setView("workbench");
@@ -618,16 +670,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     }
   });
   const changeView = useEventCallback((next: OfficeView) => {
-    // Never carry a private instruction across the broadcast boundary.
-    if ((next === "building") !== isBuildingBroadcast) {
-      if (
-        getDraftPrompt().trim() &&
-        !window.confirm("切换群发与单独对话会放弃当前草稿，继续？")
-      )
-        return;
-      setDraftPrompt("");
-      setShowOutput(false);
-    }
+    if ((next === "building") !== isBuildingBroadcast) setShowOutput(false);
     closeNavigation();
     setView(next);
   });
@@ -638,6 +681,19 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
   const canOpenLibrary = Boolean(selectedRoom) && !preview;
+  const allPendingApprovals = useMemo(
+    () => (preview ? [] : (approvals ?? [])),
+    [approvals, preview],
+  );
+  const openPendingApprovals = useEventCallback(() => {
+    const first = pendingApprovals[0] ?? allPendingApprovals[0];
+    if (first) {
+      chooseAgent(first.roomId, first.agentId);
+      setView("workbench");
+    }
+    openInspectorTab("overview");
+    closeNavigation();
+  });
   const paletteCommands: PaletteCommand[] = [
     {
       id: "create",
@@ -675,6 +731,20 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
       disabled: !selectedRoom || (preview && target !== "overview"),
       run: () => openInspectorTab(target),
     })),
+    {
+      id: "add-specialist",
+      label: "快速组建团队 / 新增专员",
+      icon: "team",
+      keywords: "team preset specialist add agent 团队 专员 组建",
+      hint: selectedRoom
+        ? `${selectedRoom.agents.length}/${MAX_ROOM_AGENTS} 工位`
+        : undefined,
+      disabled:
+        !selectedRoom ||
+        preview ||
+        selectedRoom.agents.length >= MAX_ROOM_AGENTS,
+      run: () => setWorkbenchModal({ agentId: null }),
+    },
     {
       id: "library",
       label: "打开公共能力库",
@@ -716,6 +786,18 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
       keywords: "preview demo",
       run: togglePreview,
     },
+    ...APPROVAL_POLICY_OPTIONS.map((option) => ({
+      id: `policy-${option.id}`,
+      label: `操作权限：${option.label}`,
+      icon: "shield" as const,
+      keywords: `approval permission policy 权限 批准 ${option.id} ${option.label}`,
+      hint:
+        (selectedRoom?.approvalPolicy ?? "auto") === option.id
+          ? "当前已启用"
+          : option.description,
+      disabled: !selectedRoom || preview || savingApprovalPolicy,
+      run: () => void handleChangeApprovalPolicy(option.id),
+    })),
     {
       id: "theme",
       label:
@@ -724,7 +806,12 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
           : "切换到深色模式",
       icon: document.documentElement.dataset.theme === "dark" ? "sun" : "moon",
       keywords: "theme dark light 主题 深色 浅色",
-      hint: theme === "system" ? "当前跟随系统" : undefined,
+      hint:
+        theme === "system"
+          ? "当前跟随系统"
+          : document.documentElement.dataset.theme === "dark"
+            ? "当前深色模式"
+            : "当前浅色模式",
       run: () =>
         setTheme(
           document.documentElement.dataset.theme === "dark" ? "light" : "dark",
@@ -737,7 +824,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
 
   const sharedModals = (
     <Suspense fallback={null}>
-      {!lan.isLanClient && showLanModal && (
+      {!preview && !lan.isLanClient && showLanModal && (
         <LanPairingModal
           open={showLanModal}
           status={lanStatus}
@@ -838,8 +925,6 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   );
 
   if (lan.mobileView && !preview) {
-    const mobileDispatchKey =
-      selectedRoom && dockAgent ? `${selectedRoom.id}:${dockAgent.id}` : "";
     return (
       <>
         {sharedModals}
@@ -862,10 +947,12 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
             }
             onResolveApproval={handleResolveApproval}
             connection={connection}
-            dispatching={
-              Boolean(runs[mobileDispatchKey]) ||
-              Boolean(runs["building:broadcast"])
-            }
+            error={error}
+            onDismissError={() => setError("")}
+            dispatching={Boolean(runs[runKey])}
+            broadcastMode={isBuildingBroadcast}
+            setBroadcastMode={setMobileBroadcast}
+            receipt={output}
             quickPrompts={availableQuickPrompts}
             isLanClient={lan.isLanClient}
             onSelectRoom={(id) => {
@@ -874,15 +961,17 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
             onSelectAgent={(rId, aId) => {
               chooseAgent(rId, aId);
             }}
-            onSubmitPrompt={(txt, broadcastAll) =>
-              handleSubmitPrompt(txt, broadcastAll)
-            }
+            onSubmitPrompt={handleSubmitPrompt}
             onStopAgent={handleStopDockAgent}
             onResetSession={handleResetDockSession}
             onOpenTaskDetail={openTaskDetail}
             onInspectDiff={worktree.inspectDiff}
             onMergeWorktree={worktree.mergeWorktree}
-            onExitMobileView={() => lan.setMobileView(false)}
+            onExitMobileView={() => {
+              setMobileBroadcast(false);
+              setShowOutput(false);
+              lan.setMobileView(false);
+            }}
             onLogoutLan={lan.isLanClient ? lan.logout : undefined}
           />
         </Suspense>
@@ -896,6 +985,16 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
       <StudioHeader
         connection={connection}
         folderPath={view !== "building" ? selectedRoom?.folderPath : undefined}
+        workspaceLabel={
+          selectedRoom
+            ? [selectedRoom.name, dockAgent?.name].filter(Boolean).join(" / ")
+            : undefined
+        }
+        approvalPolicy={
+          view !== "building" && selectedRoom
+            ? (selectedRoom.approvalPolicy ?? "auto")
+            : undefined
+        }
         leftCollapsed={leftCollapsed}
         onToggleLeft={toggleLeft}
         onRefreshHealth={refreshHealth}
@@ -939,6 +1038,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         selectedAgentId={view !== "building" ? dockAgent?.id : undefined}
         terminalActive={terminalActive}
         onAgent={handleSidebarAgent}
+        onRecent={openRecentTurn}
         onOpenPalette={openPalette}
         onTogglePreview={togglePreview}
         onRenameRoom={preview ? undefined : renameRoom}
@@ -947,6 +1047,8 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         onOpenLan={
           lan.isLanClient || preview ? undefined : () => setShowLanModal(true)
         }
+        pendingApprovalCount={allPendingApprovals.length}
+        onOpenApprovals={openPendingApprovals}
         onInspect={openInspectorTab}
         onConfigureAgent={
           preview
@@ -1062,6 +1164,13 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
                 key={`${memberKey}:${preview}`}
                 room={selectedRoom}
                 agent={dockAgent}
+                recentTurn={
+                  recentTurn?.key === memberKey ? recentTurn : undefined
+                }
+                onRecentShown={consumeRecentTurn}
+                submittedTaskId={
+                  lastDispatch?.key === runKey ? lastDispatch.taskId : undefined
+                }
                 terminalActive={terminalActive}
                 onTerminalChange={(active) => {
                   setTerminalTabs((previous) => {
@@ -1075,9 +1184,21 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
                 preview={preview}
                 loading={tasksLoading}
                 prompts={availableQuickPrompts}
+                approvals={pendingApprovals}
+                approvalNotes={approvalNotes}
+                onApprovalNoteChange={(id, note) =>
+                  setApprovalNotes((prev) => ({ ...prev, [id]: note }))
+                }
+                onResolveApproval={handleResolveApproval}
+                onInspectDiff={worktree.inspectDiff}
+                onMergeWorktree={worktree.mergeWorktree}
+                onRollbackMerge={worktree.rollbackMerge}
+                onStopTask={handleStopDockAgent}
                 onSelect={handleSceneAgent}
                 onOpenTask={openTaskDetail}
                 onSettings={handleSceneConfigure}
+                onAddSpecialist={() => setWorkbenchModal({ agentId: null })}
+                onRefreshRoom={refreshRoom}
                 onOffice={() => setView("studio")}
                 onFeedback={() => openInspectorTab("feedback")}
               />
@@ -1135,6 +1256,14 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
             onOpenFeedback={() => openInspectorTab("feedback")}
             onOpenWorkflows={() => openInspectorTab("workflows")}
             onStopAgent={handleStopDockAgent}
+            onReturnToLead={
+              selectedRoom && isPassThrough && lead
+                ? () => chooseAgent(selectedRoom.id, lead.id)
+                : undefined
+            }
+            approvalPolicy={selectedRoom?.approvalPolicy}
+            savingApprovalPolicy={savingApprovalPolicy}
+            onChangeApprovalPolicy={handleChangeApprovalPolicy}
           />
         )}
       </main>
@@ -1152,9 +1281,13 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         tasksError={tasksError}
         selectedAgentId={dockAgent?.id}
         approvals={
-          selectedRoom && (
+          selectedRoom &&
+          (!preview ||
+            sampleApproval ||
+            selectedRoom.id === DEFAULT_PREVIEW_ROOM) && (
             <ApprovalCards
               preview={preview}
+              previewMessage={sampleApproval?.prompt}
               roomName={selectedRoom.name}
               approvals={pendingApprovals}
               notes={approvalNotes}
@@ -1183,7 +1316,6 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         onCreated={(created) => {
           upsertRoom(created);
           selectRoom(created.id);
-          setDraftPrompt("");
           setPreview(false);
           setView("workbench");
           setTab("overview");

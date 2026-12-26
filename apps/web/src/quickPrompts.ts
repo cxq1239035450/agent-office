@@ -10,7 +10,7 @@ const LEAD_DEFAULT_PROMPTS: QuickPromptPreset[] = [
     label: '拆解需求并分配任务',
     target: 'lead',
     prompt:
-      '请先结合项目现状拆解可并行的子任务，通过 delegate_task 分配给对应专员执行，并在完成后汇总验收结论与关键架构认知。',
+      '请结合项目现状拆分任务，明确每位专员的文件范围、依赖和验收方法。独立任务可并行派发，完成后汇总改动、验证结果和未解决的问题。',
   },
   {
     id: 'def-distill',

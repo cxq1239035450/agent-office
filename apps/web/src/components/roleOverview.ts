@@ -7,6 +7,7 @@ import type {
 import { STATUS_LABELS } from '../game/buildingModel';
 import { isActiveTask, pickLatestFeedback } from './agentFeedbackModel';
 import {
+  assignmentOutcome,
   getSourceReview,
   isLeadCallback,
   reviewHandoff,
@@ -26,10 +27,27 @@ export const TASK_LABELS: Record<TaskStatus, string> = {
 
 type Tasks = ReadonlyMap<string, TaskRecord>;
 
+export function sanitizeSummary(raw: string | undefined): string | undefined {
+  if (!raw) return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  // Filter truncated tool-call JSON fragments stored by earlier Antigravity stream parses.
+  if (
+    /^[:,"{}[\]]*\s*"(?:Path|CommandLine|step_update|tool_info|conversation_id|event)"\s*:/.test(
+      trimmed,
+    ) ||
+    (trimmed.startsWith('{') &&
+      /"(?:step_update|tool_info|tool_name|conversation_id)"/.test(trimmed))
+  ) {
+    return '已完成分析并生成详细报告（点击查看任务详情）';
+  }
+  return raw;
+}
+
 export function taskResult(task: TaskRecord, tasks: Tasks) {
   if (task.error) return task.error;
   if (task.reviewOf) return reviewSummary(task, tasks);
-  return task.review?.issues[0] || task.summary;
+  return task.review?.issues[0] || sanitizeSummary(task.summary);
 }
 
 function statusText(task: TaskRecord, tasks: Tasks) {
@@ -79,24 +97,7 @@ export function liveStep(
 function isPendingAssignment(task: TaskRecord, tasks: Tasks) {
   if (task.routeMode !== 'delegated' || task.reviewOf || task.reworkOf)
     return false;
-  const seen = new Set<string>();
-  while (task.review?.status === 'superseded' && task.review.reworkTaskId) {
-    const next = tasks.get(task.review.reworkTaskId);
-    if (
-      !next ||
-      seen.has(next.id) ||
-      next.reworkOf !== task.id ||
-      next.roomId !== task.roomId ||
-      next.agentId !== task.agentId
-    )
-      return false;
-    seen.add(task.id);
-    task = next;
-  }
-  return (
-    isActiveTask(task) ||
-    ['reviewing', 'reworking', 'pending'].includes(task.review?.status ?? '')
-  );
+  return !assignmentOutcome(task, tasks).settled;
 }
 
 /** Select one current assignment per member, keeping the studio's seating order stable. */

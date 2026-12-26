@@ -18,8 +18,9 @@
   gap: 12px;
   padding: 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--bg-card);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-sm);
 }
 .workflow-form h2 svg {
   color: var(--accent);
@@ -29,7 +30,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.55;
   color: var(--text-muted);
   overflow-wrap: anywhere;
@@ -37,10 +38,38 @@
 .workflow-runtime[data-state='offline'] {
   display: grid;
   gap: 4px;
-  padding: 9px;
-  border-radius: 6px;
-  background: #fffbeb;
-  color: #854d0e;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--accent-amber);
+}
+.workflow-policy-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.workflow-policy-note.is-ask {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--accent-amber);
+}
+.workflow-policy-note.is-full-access {
+  border-color: var(--rust-border);
+  background: var(--rust-soft);
+  color: var(--rust);
+}
+.workflow-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 .workflow-runtime button {
   flex-shrink: 0;
@@ -134,28 +163,35 @@
   color: var(--text-muted);
 }
 .workflow-status {
-  padding: 2px 7px;
-  border-radius: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
-  background: var(--bg-card-hover);
+  background: var(--bg-card);
 }
-.workflow-status[data-status='running'] {
+.workflow-status[data-status='running'],
+.workflow-status[data-status='reviewing'] {
   color: var(--accent);
   background: var(--accent-soft);
 }
 .workflow-status[data-status='suspended'] {
-  color: #92400e;
-  background: #fef3c7;
+  color: var(--accent-amber);
+  background: var(--amber-soft);
 }
 .workflow-status[data-status='completed'] {
-  color: #166534;
-  background: #dcfce7;
+  color: var(--success);
+  background: var(--success-soft);
 }
-.workflow-status[data-status='failed'] {
+.workflow-status[data-status='failed'],
+.workflow-status[data-status='changes_requested'],
+.workflow-status[data-status='blocked'] {
   color: var(--danger);
   background: var(--danger-soft);
+}
+.workflow-status[data-status='rejected'] {
+  color: var(--text-muted);
+  background: var(--bg-card);
 }
 .workflow-decision {
   display: grid;

@@ -522,6 +522,70 @@ export class WorktreeService {
   }
 
   /**
+   * Compact best-effort `git diff --stat` relative to the worktree's `baseCommit` (plus untracked
+   * file hints), bounded for upstream handoff briefs without loading full patches.
+   */
+  async getWorktreeDiffStat(
+    worktreePath?: string,
+    maxLines = 14,
+  ): Promise<string | undefined> {
+    if (!worktreePath || !existsSync(worktreePath)) return undefined;
+    try {
+      const meta = await this.readWorktreeMeta(worktreePath);
+      const baseRef = isCommitId(meta?.baseCommit) ? meta.baseCommit : 'HEAD';
+      const lines: string[] = [];
+      try {
+        const { stdout } = await execFileAsync(
+          gitBin(),
+          [
+            'diff',
+            '--stat=80',
+            '--no-ext-diff',
+            baseRef,
+            '--',
+            '.',
+            ':(exclude)AGENTS.md',
+            `:(exclude)${WT_META_FILENAME}`,
+            ':(exclude).agents',
+            ':(exclude).codex',
+            ':(exclude).factory/mcp.json',
+            ':(exclude).agent-office',
+          ],
+          {
+            cwd: worktreePath,
+            timeout: 5000,
+            maxBuffer: 512 * 1024,
+            windowsHide: true,
+          },
+        );
+        for (const raw of stdout.split(/\r?\n/)) {
+          const trimmed = raw.trimEnd();
+          if (trimmed.trim()) lines.push(trimmed);
+        }
+      } catch {
+        // Ignore git diff failures and fall back to untracked list below
+      }
+      const files = await this.listChangedFiles(worktreePath);
+      const untracked = files.filter(
+        (f) =>
+          f.status === 'A' &&
+          !lines.some((line) => line.includes(f.path.replace(/\\/g, '/'))),
+      );
+      for (const f of untracked.slice(0, 6)) {
+        lines.push(` ${f.path} | (new untracked file)`);
+      }
+      if (!lines.length) return undefined;
+      if (lines.length <= maxLines) return lines.join('\n');
+      return [
+        ...lines.slice(0, maxLines - 1),
+        ` ... (+${lines.length - (maxLines - 1)} lines)`,
+      ].join('\n');
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Explicitly discards a worker worktree: removes the directory and deletes its
    * `agent-office/*` branch (resolved from the worktree's HEAD when not passed in), so discarded
    * work does not accumulate as orphan branches. Branches outside that prefix are never deleted.

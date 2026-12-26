@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { CHARACTER_PRESETS, type CliProvider } from "@agent-office/shared";
 import { ModelSelector } from "../ModelSelector";
 import { ReasoningSelector } from "../ReasoningSelector";
@@ -11,11 +11,17 @@ export const CREATE_SPECIALIST_FORM_ID = "create-specialist-form";
 
 interface Props {
   draft: SpecialistDraft;
+  header?: ReactNode;
   onChange: (patch: Partial<SpecialistDraft>) => void;
   onSubmit: (e: FormEvent) => void;
 }
 
-export function CreateSpecialistForm({ draft, onChange, onSubmit }: Props) {
+export function CreateSpecialistForm({
+  draft,
+  header,
+  onChange,
+  onSubmit,
+}: Props) {
   /** 姓名 / 头衔仍是上一个预设的默认值（或为空）时跟随新预设，用户手动改过则保留。 */
   const pickSprite = (presetId: string) => {
     const prevPreset = CHARACTER_PRESETS.find((x) => x.id === draft.sprite);
@@ -42,6 +48,7 @@ export function CreateSpecialistForm({ draft, onChange, onSubmit }: Props) {
       className="memory-modal-body task-detail-scroll"
       onSubmit={onSubmit}
     >
+      {header}
       <div className="agent-cfg-grid">
         <div className="field-label">
           <span>选择角色形象</span>

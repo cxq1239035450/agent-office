@@ -12,6 +12,7 @@ import type {
   WorkflowRun,
 } from "@agent-office/shared";
 import { api } from "../api/client";
+import { approvalPolicyLabel } from "./ApprovalPolicyMenu";
 import { Icon } from "./Icon";
 import { reviewTitle, reviewVerdict } from "./TaskReviewPanel";
 import "../styles/workflows.css";
@@ -142,11 +143,21 @@ export function WorkflowRunCard({ run, onResume, onOpenTask }: RunCardProps) {
           <input
             className="field-input"
             aria-label="审批意见"
-            placeholder="审批意见（选填）"
+            placeholder="审批意见（选填，Ctrl+Enter 批准）"
             maxLength={4000}
             value={comment}
             disabled={saving}
             onChange={(event) => setComment(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                (event.ctrlKey || event.metaKey) &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                void decide(true);
+              }
+            }}
           />
           <div className="workflow-actions">
             <button
@@ -326,6 +337,21 @@ export function WorkflowPanel({ room, onOpenTask }: WorkflowPanelProps) {
     }
   }
 
+  const workers = room.agents.filter((agent) => agent.roleType === "worker");
+  const roomPolicy = room.approvalPolicy ?? "auto";
+  const handleTextareaSubmit = (
+    event: React.KeyboardEvent<HTMLTextAreaElement>,
+  ) => {
+    if (
+      event.key === "Enter" &&
+      (event.ctrlKey || event.metaKey) &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  };
+
   return (
     <section className="workflow-panel" aria-label="工作室工作流">
       <form className="workflow-form" onSubmit={start}>
@@ -354,6 +380,12 @@ export function WorkflowPanel({ room, onOpenTask }: WorkflowPanelProps) {
               重新检查
             </button>
           )}
+        </div>
+        <div
+          className={`workflow-policy-note${roomPolicy === "full_access" ? " is-full-access" : roomPolicy === "ask" ? " is-ask" : ""}`}
+        >
+          <Icon name="shield" size={12} />
+          <span>当前工作区权限：{approvalPolicyLabel(roomPolicy)}</span>
         </div>
         <div
           className="workflow-templates"
@@ -399,6 +431,7 @@ export function WorkflowPanel({ room, onOpenTask }: WorkflowPanelProps) {
               template ? templates[template].placeholder : "希望团队完成什么？"
             }
             onChange={(event) => setPrompt(event.target.value)}
+            onKeyDown={handleTextareaSubmit}
           />
         </label>
         {template && (
@@ -416,6 +449,7 @@ export function WorkflowPanel({ room, onOpenTask }: WorkflowPanelProps) {
                   [template]: event.target.value,
                 })
               }
+              onKeyDown={handleTextareaSubmit}
             />
           </label>
         )}
@@ -433,15 +467,18 @@ export function WorkflowPanel({ room, onOpenTask }: WorkflowPanelProps) {
             onChange={(event) => setWorkerId(event.target.value)}
           >
             <option value="">由主管拆单</option>
-            {room.agents
-              .filter((agent) => agent.roleType === "worker")
-              .map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  交给{agent.name} · {agent.title}
-                </option>
-              ))}
+            {workers.map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                交给{agent.name} · {agent.title}
+              </option>
+            ))}
           </select>
         </label>
+        {workers.length === 0 && (
+          <p className="workflow-hint">
+            当前工作区暂无专员，将由主管执行；添加专员后可在此直接指派。
+          </p>
+        )}
         <label className="workflow-review">
           <input
             type="checkbox"

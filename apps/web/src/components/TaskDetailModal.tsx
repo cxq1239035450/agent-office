@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   RoomConfig,
   TaskDetailResponse,
@@ -6,6 +6,7 @@ import type {
   TaskRecord,
   TaskStatus,
 } from "@agent-office/shared";
+import { ChevronRight } from "lucide-react";
 import { api, isAbortError } from "../api/client";
 import { useOfficeStore } from "../store/officeStore";
 import { Character } from "./Character";
@@ -17,6 +18,12 @@ import {
   reviewReport,
   TaskReviewPanel,
 } from "./TaskReviewPanel";
+import {
+  buildTaskLineage,
+  extractTaskHandoff,
+  hasStructuredDeliveryReport,
+  type LineageDisplayNode,
+} from "./taskLineageModel";
 import {
   getSourceReview,
   isLeadCallback,
@@ -65,6 +72,61 @@ const ROUTE_TEXT: Record<string, string> = {
   delegated: "主管拆单",
   pass_through: "直通指令",
 };
+
+function lineageTone(status?: TaskStatus): string {
+  if (status === "completed") return "is-completed";
+  if (status === "running") return "is-running";
+  if (status === "failed" || status === "stalled") return "is-failed";
+  if (status === "waiting_approval") return "is-warning";
+  return "is-muted";
+}
+
+function LineageNodeCard({
+  node,
+  onOpen,
+}: {
+  node: LineageDisplayNode;
+  onOpen: (id: string) => void;
+}) {
+  const isCurrent = node.relation === "current";
+  const cls = `task-lineage-node${isCurrent ? " is-current" : ""}${node.attention ? " is-attention" : ""}`;
+  const content = (
+    <>
+      <span className="task-lineage-node-head">
+        <strong>{node.agentName}</strong>
+        <span className="task-lineage-tag">{node.relationLabel}</span>
+        <span className={`task-lineage-status ${lineageTone(node.status)}`}>
+          {node.statusLabel}
+        </span>
+      </span>
+      <span className="task-lineage-node-goal" title={node.goal}>
+        {node.goal}
+      </span>
+      {Boolean(node.changedFilesCount && node.changedFilesCount > 0) && (
+        <span className="task-lineage-tag">
+          {node.changedFilesCount} 个文件改动
+        </span>
+      )}
+    </>
+  );
+  if (isCurrent) {
+    return (
+      <div className={cls} aria-current="step">
+        {content}
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={cls}
+      title={`跳转到 ${node.agentName} · ${node.goal}`}
+      onClick={() => onOpen(node.id)}
+    >
+      {content}
+    </button>
+  );
+}
 
 export function TaskDetailModal({
   room,
@@ -221,6 +283,31 @@ export function TaskDetailModal({
   };
 
   const task = detail?.task;
+  const lineage = useMemo(
+    () => (task ? buildTaskLineage(task, tasks, detail?.lineage) : null),
+    [task, tasks, detail?.lineage],
+  );
+  const handoff = useMemo(
+    () => (task ? extractTaskHandoff(task) : null),
+    [task],
+  );
+  const deliveryReport = detail?.deliveryReport;
+  const hasParsedDelivery = hasStructuredDeliveryReport(deliveryReport);
+  const distinctReport =
+    !hasParsedDelivery &&
+    handoff?.report &&
+    handoff.report.trim() !== (detail?.fullResponse ?? "").trim()
+      ? handoff.report
+      : undefined;
+  const hasHandoffContext = Boolean(
+    hasParsedDelivery ||
+    (handoff &&
+      (handoff.expectedFiles.length > 0 ||
+        handoff.changedFiles.length > 0 ||
+        handoff.verifyCommand ||
+        handoff.handoffNotes ||
+        distinctReport)),
+  );
   const internal =
     task && (task.reviewOf || task.reworkOf || isLeadCallback(task));
   const sourceReview = task && getSourceReview(task, tasks);
@@ -252,11 +339,16 @@ export function TaskDetailModal({
     if (!detail) return;
     const text = [
       "# 任务指令\n" + detail.task.prompt,
+      distinctReport && "# 结构化交付报告\n" + distinctReport,
       "# 执行结果\n" + detail.fullResponse,
       detail.task.review && reviewReport(detail.task.review),
     ]
       .filter(Boolean)
       .join("\n\n");
+    if (!navigator.clipboard?.writeText) {
+      setError("复制失败，当前环境不支持剪贴板 API。");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -421,6 +513,74 @@ export function TaskDetailModal({
             <div className="memory-empty">正在读取完整任务报告…</div>
           ) : tab === "report" && detail ? (
             <div className="task-detail-sections">
+              {lineage && lineage.hasLinks && (() => {
+                const stages: Array<{
+                  key: string;
+                  label: string;
+                  nodes: LineageDisplayNode[];
+                }> = [];
+                if (lineage.origins.length > 0) {
+                  stages.push({
+                    key: "origins",
+                    label: "上级 / 来源",
+                    nodes: lineage.origins,
+                  });
+                }
+                if (lineage.upstreams.length > 0) {
+                  stages.push({
+                    key: "upstreams",
+                    label: "前置依赖",
+                    nodes: lineage.upstreams,
+                  });
+                }
+                stages.push({
+                  key: "current",
+                  label: "当前任务",
+                  nodes: [lineage.current],
+                });
+                if (lineage.followUps.length > 0) {
+                  stages.push({
+                    key: "followups",
+                    label: "后续传递",
+                    nodes: lineage.followUps,
+                  });
+                }
+                return (
+                  <section
+                    className="task-detail-box task-lineage-card"
+                    aria-label="任务传递链路"
+                  >
+                    <div className="task-detail-box-label">任务传递链路</div>
+                    <div className="task-lineage-flow">
+                      {stages.map((stage, idx) => (
+                        <Fragment key={stage.key}>
+                          {idx > 0 && (
+                            <ChevronRight
+                              size={15}
+                              className="task-lineage-arrow"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <div className="task-lineage-stage">
+                            <span className="task-lineage-stage-label">
+                              {stage.label}
+                            </span>
+                            <div className="task-lineage-nodes">
+                              {stage.nodes.map((node) => (
+                                <LineageNodeCard
+                                  key={`${stage.key}:${node.id}`}
+                                  node={node}
+                                  onOpen={onOpen}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        </Fragment>
+                      ))}
+                    </div>
+                  </section>
+                );
+              })()}
               <TaskReviewPanel
                 task={detail.task}
                 busy={loading || submitting}
@@ -449,6 +609,105 @@ export function TaskDetailModal({
                   </div>
                 )}
               </section>
+
+              {hasHandoffContext && handoff && (
+                <section
+                  className="task-detail-box task-handoff-box"
+                  aria-label="交接上下文与交付摘要"
+                >
+                  <div className="task-detail-box-label">
+                    交接上下文与交付摘要
+                  </div>
+                  <div className="task-handoff-grid">
+                    {handoff.expectedFiles.length > 0 && (
+                      <div className="task-handoff-row">
+                        <span className="muted">目标文件范围</span>
+                        <div className="task-handoff-chips">
+                          {handoff.expectedFiles.map((file) => (
+                            <span key={file} className="diff-file-pill">
+                              {file}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {handoff.changedFiles.length > 0 && (
+                      <div className="task-handoff-row">
+                        <span className="muted">实际变更文件</span>
+                        <div className="task-handoff-chips">
+                          {handoff.changedFiles.map((file) => (
+                            <span key={file.path} className="diff-file-pill">
+                              <em>
+                                {file.status === "??" ? "A" : file.status}
+                              </em>
+                              {file.path}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {handoff.verifyCommand && (
+                      <div className="task-handoff-row">
+                        <span className="muted">验证命令</span>
+                        <code className="task-handoff-cmd">
+                          {handoff.verifyCommand}
+                        </code>
+                      </div>
+                    )}
+                    {handoff.handoffNotes && (
+                      <div className="task-handoff-row">
+                        <span className="muted">交接备注</span>
+                        <p className="task-prompt-full">
+                          {handoff.handoffNotes}
+                        </p>
+                      </div>
+                    )}
+                    {hasParsedDelivery && deliveryReport && (
+                      <div className="task-handoff-row">
+                        <span className="muted">结构化交付报告</span>
+                        <div className="task-handoff-list">
+                          {deliveryReport.conclusion && (
+                            <div className="task-handoff-section">
+                              <strong>核心结论</strong>
+                              <FormattedMarkdown
+                                content={deliveryReport.conclusion}
+                              />
+                            </div>
+                          )}
+                          {deliveryReport.changes && (
+                            <div className="task-handoff-section">
+                              <strong>变更内容</strong>
+                              <FormattedMarkdown
+                                content={deliveryReport.changes}
+                              />
+                            </div>
+                          )}
+                          {deliveryReport.verification && (
+                            <div className="task-handoff-section">
+                              <strong>验证结果</strong>
+                              <FormattedMarkdown
+                                content={deliveryReport.verification}
+                              />
+                            </div>
+                          )}
+                          {deliveryReport.risks && (
+                            <div className="task-handoff-section">
+                              <strong>待决风险与后续</strong>
+                              <FormattedMarkdown content={deliveryReport.risks} />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    {distinctReport && (
+                      <div className="task-handoff-row">
+                        <span className="muted">结构化交付报告</span>
+                        <FormattedMarkdown content={distinctReport} />
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
 
               {detail.task.error && (
                 <section className="task-detail-box is-err">

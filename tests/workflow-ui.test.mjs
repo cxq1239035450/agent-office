@@ -59,6 +59,7 @@ const run = {
 test('workflow composer offers lead routing and specialist branches', () => {
   const room = {
     id: run.roomId,
+    approvalPolicy: 'full_access',
     agents: [
       { id: 'lead', name: '主管', title: '主管', roleType: 'lead' },
       { id: 'audit', name: '林工', title: '审核', roleType: 'worker' },
@@ -72,7 +73,68 @@ test('workflow composer offers lead routing and specialist branches', () => {
   assert.doesNotMatch(html, /value="lead"/);
   assert.match(html, /派发前暂停，等待我的审批/);
   assert.match(html, /正在检查 内置工作流 运行时/);
+  assert.match(html, /当前工作区权限：完全访问权限/);
+  assert.match(html, /workflow-policy-note is-full-access/);
   assert.match(html, /<button[^>]*type="submit"[^>]*disabled/);
+
+  const soloHtml = render(WorkflowPanel, {
+    room: {
+      id: run.roomId,
+      agents: [{ id: 'lead', name: '主管', title: '主管', roleType: 'lead' }],
+    },
+    onOpenTask() {},
+  });
+  assert.match(soloHtml, /当前工作区暂无专员/);
+  assert.match(soloHtml, /当前工作区权限：帮我批准/);
+});
+
+test('files tab exposes approval policy control and loading directory state, and timeline shows upstream deps', () => {
+  const upstream = {
+    ...branch,
+    id: 'up-task',
+    agentName: '后端开发',
+    prompt: '提供接口字段',
+  };
+  const downstream = {
+    ...branch,
+    id: 'down-task',
+    agentName: '前端开发',
+    dependsOn: ['up-task'],
+  };
+  const room = {
+    id: run.roomId,
+    folderPath: 'E:/demo',
+    theme: 'modern',
+    approvalPolicy: 'ask',
+    agents: [],
+  };
+  const filesHtml = render(FilesLogsTab, {
+    room,
+    tasks: [upstream, downstream],
+    onRefreshTasks() {},
+    onRefreshRoom: async () => {},
+    onRemoveRoom: async () => {},
+    onOpenFilePreview() {},
+    onInspectDiff() {},
+    onMergeWorktree: async () => {},
+  });
+  assert.match(filesHtml, /操作批准策略/);
+  assert.match(filesHtml, /value="ask" selected/);
+  assert.match(filesHtml, /正在读取目录/);
+  assert.doesNotMatch(filesHtml, /当前目录为空/);
+
+  const timelineHtml = render(StudioTaskPanel, {
+    room,
+    tasks: [upstream, downstream],
+    loading: false,
+    error: '',
+    preview: false,
+    onRetry() {},
+    onTasks() {},
+    onAgent() {},
+    onOpenTaskDetail() {},
+  });
+  assert.match(timelineHtml, /依赖 后端开发/);
 });
 
 const review = {

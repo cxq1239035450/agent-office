@@ -14,6 +14,7 @@ import {
   TERMINAL_SETTLEMENT,
   type TaskSettlement,
 } from './task-status';
+import { parseDeliveryReport } from './team-brief';
 import type { WatchdogService } from './watchdog.service';
 
 function formatWaitResult(
@@ -23,6 +24,7 @@ function formatWaitResult(
 ): WaitForTasksResult {
   const tasks = records.map((original) => {
     const t = settlement.latest(original);
+    const parsed = parseDeliveryReport(t.report ?? t.summary);
     return {
       id: original.id,
       effectiveTaskId: t.id,
@@ -32,8 +34,13 @@ function formatWaitResult(
       status: t.status,
       // The report already covers the summary; sending both only costs the lead tokens.
       ...(t.report ? { report: t.report } : { summary: t.summary }),
+      ...(parsed?.conclusion ? { conclusion: parsed.conclusion } : {}),
+      ...(t.changedFiles?.length ? { changedFiles: t.changedFiles } : {}),
+      ...(original.dependsOn?.length ? { dependsOn: original.dependsOn } : {}),
+      ...(original.handoff ? { handoff: original.handoff } : {}),
       error: t.error,
       worktreeBranch: t.worktreeBranch,
+      ...(t.mergedAt ? { mergedAt: t.mergedAt } : {}),
       logPath: t.logPath,
       completedAt: t.completedAt,
     };
@@ -130,6 +137,9 @@ export class TaskWaitCoordinator {
     } else if (resolvedWaiterTaskId) {
       targetIds = this.stateStore
         .listChildTasks(room.id, resolvedWaiterTaskId)
+        .filter(
+          (t) => t.routeMode === 'delegated' && !t.reviewOf && !t.reworkOf,
+        )
         .map((t) => t.id);
     }
 

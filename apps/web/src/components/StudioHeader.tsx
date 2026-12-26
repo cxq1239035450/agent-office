@@ -1,11 +1,13 @@
 import { useState } from "react";
 import type {
+  ApprovalPolicy,
   CliProvider,
   LanAccessStatus,
   TaskRecord,
 } from "@agent-office/shared";
 import type { HealthResponse } from "../api/client";
 import { ENGINE_IDS, ENGINE_LABELS } from "../engines";
+import { approvalPolicyLabel } from "./ApprovalPolicyMenu";
 import { Icon } from "./Icon";
 import { PanelsTopLeft } from "lucide-react";
 import { Button } from "./ui/button";
@@ -18,6 +20,8 @@ interface Props {
   view: OfficeView;
   connection: string;
   folderPath?: string;
+  workspaceLabel?: string;
+  approvalPolicy?: ApprovalPolicy;
   leftCollapsed: boolean;
   onToggleLeft: () => void;
   onViewChange: (view: OfficeView) => void;
@@ -54,6 +58,8 @@ export function StudioHeader({
   view,
   connection,
   folderPath,
+  workspaceLabel,
+  approvalPolicy,
   leftCollapsed,
   onToggleLeft,
   onViewChange,
@@ -251,10 +257,20 @@ export function StudioHeader({
         </span>
         {folderPath && (
           <span className="status-folder" title={folderPath}>
-            <Icon name="folder" size={13} /> <span>{folderPath}</span>
+            <Icon name="folder" size={13} />{" "}
+            <span>{workspaceLabel ?? folderPath}</span>
           </span>
         )}
-        {lanActive && lanStatus?.port && (
+        {!preview && approvalPolicy && (
+          <span
+            className={`status-policy-chip${approvalPolicy === "full_access" ? " is-full-access" : approvalPolicy === "ask" ? " is-ask" : ""}`}
+            title={`当前工作区操作批准策略：${approvalPolicyLabel(approvalPolicy)}`}
+          >
+            <Icon name="shield" size={12} />
+            <span>{approvalPolicyLabel(approvalPolicy)}</span>
+          </span>
+        )}
+        {!preview && lanActive && lanStatus?.port && (
           <button
             type="button"
             className="status-lan-chip"
@@ -263,9 +279,11 @@ export function StudioHeader({
             aria-label="管理手机局域网连接"
           >
             <Icon name="wifi" size={12} />
-            {lanStatus.addresses[0]?.ip
-              ? `${lanStatus.addresses[0].ip}:${lanStatus.port}`
-              : `LAN :${lanStatus.port}`}
+            <span>
+              {lanStatus.addresses[0]?.ip
+                ? `${lanStatus.addresses[0].ip}:${lanStatus.port}`
+                : `LAN :${lanStatus.port}`}
+            </span>
           </button>
         )}
         <div className="header-engines" aria-label="引擎状态">

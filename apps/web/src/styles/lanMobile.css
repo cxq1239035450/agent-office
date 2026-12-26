@@ -1,17 +1,41 @@
 /* ==================== LAN PAIRING MODAL (HOST DESKTOP) ==================== */
 
 .lan-modal {
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
   padding: 0;
   background: var(--bg-panel);
   color: var(--text-main);
   width: 580px;
   max-width: calc(100vw - 28px);
   box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.mob-quick-strip .hive-trigger {
+  flex: none;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.mob-receipt {
+  max-height: 12dvh;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 5px 14px;
+}
+.mob-receipt summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  line-height: 22px;
 }
 .lan-modal::backdrop {
-  background: rgba(24, 26, 31, 0.38);
+  background: var(--backdrop);
+  backdrop-filter: blur(3px);
 }
 .lan-modal-inner {
   padding: 18px 20px 20px;
@@ -24,6 +48,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 .lan-modal-title-wrap {
   display: flex;
@@ -47,8 +73,8 @@
 }
 .lan-modal-error {
   padding: 8px 11px;
-  border-radius: 7px;
-  border: 1px solid #fecaca;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--danger-border);
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 12px;
@@ -113,7 +139,9 @@
   padding: 8px;
   border: 1px solid var(--border-strong);
   border-radius: 10px;
+  /* Pure white quiet zone is intentionally preserved in Dark Mode so phone cameras scan reliably. */
   background: #ffffff;
+  color: #16181d;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -250,7 +278,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 @media (max-width: 540px) {
@@ -272,7 +301,7 @@
 }
 .studio-lan-btn.is-live {
   background: var(--success-soft);
-  border-color: #9ddac5;
+  border-color: var(--success-border);
   color: var(--success);
   font-weight: 600;
 }
@@ -291,7 +320,7 @@
   font-weight: 600;
 }
 .status-lan-chip:hover {
-  background: #d0efe4;
+  background: color-mix(in srgb, var(--success) 18%, var(--success-soft));
 }
 
 /* ==================== MOBILE PIN GATE ==================== */
@@ -398,8 +427,8 @@
 }
 .lan-pin-error {
   padding: 8px 10px;
-  border-radius: 7px;
-  border: 1px solid #fecaca;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--danger-border);
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 12px;
@@ -436,16 +465,20 @@
 }
 .lan-submit-btn {
   height: 42px;
-  border-radius: 8px;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: #ffffff;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-solid);
+  background: var(--accent-solid);
+  color: var(--on-accent);
   font-size: 13.5px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
+}
+.lan-submit-btn:hover:not(:disabled) {
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
 }
 .lan-submit-btn:disabled {
   opacity: 0.45;
@@ -522,6 +555,10 @@
   align-items: center;
   gap: 4px;
 }
+.mob-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
 
 .mob-conn-banner {
   padding: 5px 12px;
@@ -563,6 +600,7 @@
 }
 .mob-member-chip {
   flex: 0 0 auto;
+  max-width: min(68vw, 232px);
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -578,6 +616,7 @@
   background: var(--accent-soft);
 }
 .mob-member-chip-text {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   line-height: 1.25;
@@ -588,6 +627,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  overflow-wrap: anywhere;
 }
 .mob-member-chip-text strong em {
   font-style: normal;
@@ -660,6 +700,8 @@
 }
 .mob-turn {
   display: flex;
+  flex: none;
+  min-width: 0;
   flex-direction: column;
   gap: 7px;
 }
@@ -667,9 +709,9 @@
   align-self: flex-end;
   max-width: 88%;
   padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--bg-card);
-  font-size: 13.5px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--accent-soft);
+  font-size: 14px;
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -681,6 +723,14 @@
   background: var(--bg-panel);
   overflow-wrap: anywhere;
 }
+.mob-turn-reply .dtree-card {
+  margin: 10px 0 0;
+  background: var(--bg-canvas);
+  border-color: var(--border-subtle);
+  border-radius: 9px;
+}
+.mob-turn-reply .dtree-chip-btn { min-height: 32px; }
+.mob-turn-reply .dtree-row-main { min-height: 38px; }
 .mob-turn-meta {
   display: flex;
   align-items: center;
@@ -691,7 +741,12 @@
 }
 .mob-turn-meta strong {
   color: var(--text-main);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.mob-turn-meta > :not(strong) { flex-shrink: 0; }
 .mob-turn-meta .is-live {
   color: var(--accent);
   font-weight: 600;
@@ -771,6 +826,7 @@
 .mob-composer textarea:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
   background: var(--bg-panel);
 }
 .mob-send-btn {
@@ -779,11 +835,14 @@
   height: 40px;
   border-radius: 8px;
   border: 0;
-  background: var(--ink-primary);
-  color: #ffffff;
+  background: var(--accent-solid);
+  color: var(--on-accent);
   display: flex;
   align-items: center;
   justify-content: center;
+}
+.mob-send-btn:hover:not(:disabled) {
+  background: var(--accent-solid-hover);
 }
 .mob-send-btn:disabled {
   background: var(--border-subtle);
@@ -956,8 +1015,8 @@
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--danger);
-  color: #ffffff;
+  background: var(--danger-solid);
+  color: var(--on-accent);
   font-style: normal;
   font-size: 10px;
   font-weight: 700;

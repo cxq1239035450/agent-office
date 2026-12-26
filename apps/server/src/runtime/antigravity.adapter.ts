@@ -11,6 +11,10 @@ import {
   resolveSafeCliBinary,
   sanitizeCliIdentifier,
 } from '../common/fs-safety';
+import {
+  approvalPolicyPromptNotice,
+  resolveApprovalPolicy,
+} from '../common/approval-policy';
 import { scratchEnv, scratchNotice } from './task-scratch';
 import { getServerSessionToken } from '../common/local-auth';
 import { BaseCliAdapter, type CoalescingEmitter } from './base-cli.adapter';
@@ -187,6 +191,10 @@ export class AntigravityAdapter extends BaseCliAdapter {
     onOutput?: HeartbeatListener,
   ): Promise<RunTaskResult> {
     const review = request.readOnlyReview === true;
+    const policy = resolveApprovalPolicy(request.room);
+    const policyNotice = review
+      ? undefined
+      : approvalPolicyPromptNotice(policy);
     const cwd = request.workingDir ?? request.room.folderPath;
 
     const sections = [
@@ -194,6 +202,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
       request.agent.instructions,
       ...(request.skillContext ? [request.skillContext] : []),
       ...(!review && request.memoryContext ? [request.memoryContext] : []),
+      ...(policyNotice ? [policyNotice] : []),
       ...(request.mandate ? [`[Mandate / 授权边界]\n${request.mandate}`] : []),
       ...(!review && request.teamBrief ? [request.teamBrief] : []),
       ...(!review && request.priorSummary && !request.sessionId
@@ -231,7 +240,11 @@ export class AntigravityAdapter extends BaseCliAdapter {
     // Plan mode and terminal sandboxing are best-effort; the server also verifies the tree.
     const workspaceFlags = review
       ? ['--mode', 'plan', '--sandbox', '--disable-slash-commands']
-      : ['--add-dir', cwd];
+      : policy === 'full_access'
+        ? ['--add-dir', cwd, '--mode', 'auto', '--dangerously-skip-permissions']
+        : policy === 'ask'
+          ? ['--add-dir', cwd, '--mode', 'accept-edits', '--sandbox']
+          : ['--add-dir', cwd, '--mode', 'auto'];
     const commonArgs = [
       ...workspaceFlags,
       ...(selectedModel ? ['--model', selectedModel] : []),

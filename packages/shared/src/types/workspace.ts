@@ -1,6 +1,15 @@
 /** Local CLI used to execute a task; the built-in workflow service handles orchestration. */
 export type CliProvider = 'antigravity' | 'codex' | 'factory';
 
+/**
+ * Workspace operation approval policy (Codex-style 3-tier permission selector):
+ * - `ask`: Always ask before editing external files or accessing the internet.
+ * - `auto`: Workspace-scoped auto approval; only prompt on detected risky actions.
+ * - `full_access`: Unrestricted internet & filesystem access (requires explicit local grant).
+ */
+export const APPROVAL_POLICIES = ['ask', 'auto', 'full_access'] as const;
+export type ApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
+
 /** CLI-level allowlists. A specific model can support a smaller selection. */
 export const CLI_EFFORTS = {
   codex: [
@@ -89,6 +98,8 @@ export interface QuickPromptPreset {
 export interface RoomConfig {
   /** Local opt-in for running dependency installation and project checks in isolated worktrees. */
   projectEnvironment?: boolean;
+  /** Workspace operation approval policy (`ask` | `auto` | `full_access`); defaults to `auto`. */
+  approvalPolicy?: ApprovalPolicy;
   id: string;
   name: string;
   /** Absolute path to the local workspace folder managed by this room */

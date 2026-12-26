@@ -224,7 +224,7 @@ export class ConfigSyncService {
       ...(!lead?.instructions?.includes(LEAD_REVIEW_PROTOCOL)
         ? [`- **主管派单与验收**: ${LEAD_REVIEW_PROTOCOL}`]
         : []),
-      '- 涉及人工确认或需要跨重启追踪的子任务，优先用 start_workflow 指定专员和审批要求，将运行 ID 交给用户在“工作流”中跟进。等待批准期间不要重复派单。普通并行拆单继续使用 delegate_task 与 wait_for_tasks。',
+      '- 涉及人工确认或需要跨重启追踪的子任务，优先用 start_workflow 指定专员和审批要求，将运行 ID 交给用户在“工作流”中跟进。等待批准期间不要重复派单。蜂巢模式使用 delegate_batch 并行拆单，单个任务使用 delegate_task，派单后用 wait_for_tasks 等待回执。',
       '- **任务回执**: 先核对 `wait_for_tasks` 返回的摘要、复查状态和证据；仅在需要排查细节时调用 `recall_task_log` 按行或关键词查阅日志。',
       '- **Folder Long-Term Memory & Self-Optimization**: 工作室公共记忆存放在 `.agent-office/memory/shared.md`，每位员工的专属长期记忆与进化 SOP 存放在 `.agent-office/agents/<agentId>/{playbook.md,memory.md,lessons.jsonl}`。执行过程中探明新路径、踩坑结论或流程改进项时，调用 `record_memory` / `evolve_playbook` 持久化沉淀。',
       '- **Mandate & Human Approval**: 遇到高危变更或模糊决策，调用 `ask_user` 在办公区发起人工确认气泡。',

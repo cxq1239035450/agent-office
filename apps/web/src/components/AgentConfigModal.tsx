@@ -21,10 +21,9 @@ import {
 } from "./agentWorkbench/profileDraft";
 import { useAgentMemory } from "./agentWorkbench/useAgentMemory";
 import { WorkbenchHeader } from "./agentWorkbench/WorkbenchHeader";
-import {
-  WorkbenchTabs,
-  type AgentWorkbenchTab,
-} from "./agentWorkbench/WorkbenchTabs";
+import { WorkbenchTabs, type AgentWorkbenchTab } from "./agentWorkbench/WorkbenchTabs";
+import { TeamPresetPicker } from "./TeamPresetPicker";
+import { MAX_ROOM_AGENTS } from "./teamPresets";
 import "../styles/memoryModal.css";
 
 export type { AgentWorkbenchTab } from "./agentWorkbench/WorkbenchTabs";
@@ -41,7 +40,6 @@ interface Props {
   onOpenGlobalLibrary?: (page: "skills" | "mcp", returnAgentId: string) => void;
 }
 
-const MAX_ROOM_AGENTS = 9;
 const errorText = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 const sameDraft = (a: ProfileDraft, b: ProfileDraft) =>
@@ -362,6 +360,21 @@ export function AgentConfigModal({
       return (
         <CreateSpecialistForm
           draft={specialist}
+          header={
+            canAddMore ? (
+              <TeamPresetPicker
+                compact
+                room={room}
+                onRefreshRoom={onRefreshRoom}
+                onCompleted={(presetName, addedCount) => {
+                  setNotice(
+                    `已一键组建「${presetName}」，新增 ${addedCount} 位专员入座`,
+                  );
+                  setIsCreateMode(false);
+                }}
+              />
+            ) : undefined
+          }
           onChange={patchSpecialist}
           onSubmit={handleCreateSpecialist}
         />

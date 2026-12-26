@@ -1,8 +1,22 @@
-import { useRef, type FormEvent, type RefObject } from "react";
-import { ArrowUp, Square } from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  type FormEvent,
+  type RefObject,
+} from "react";
+import {
+  ArrowUp,
+  ChevronDown,
+  Ellipsis,
+  ListPlus,
+  Loader2,
+  Square,
+} from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import type {
   AgentProfile,
+  ApprovalPolicy,
   QuickPromptPreset,
   RoomConfig,
   TaskRecord,
@@ -16,9 +30,12 @@ import {
   useDraftStore,
 } from "../store/draftStore";
 import { useAgentRuntime } from "../store/officeStore";
+import { ApprovalPolicyMenu } from "./ApprovalPolicyMenu";
 import { Character } from "./Character";
+import { HiveModeMenu, useHiveMode } from "./HiveModeMenu";
 import { Icon } from "./Icon";
 import { Button } from "./ui/button";
+import { promptHistory, recallCursor } from "./memberWorkbenchModel";
 import { taskGoal } from "./taskPresentation";
 import { liveStep, TASK_LABELS } from "./roleOverview";
 import "../styles/composer.css";
@@ -77,6 +94,11 @@ function QuickPromptMenu({
         >
           <Icon name="bolt" size={15} />
           <span>快捷指令</span>
+          <ChevronDown
+            size={12}
+            className="dock-policy-caret"
+            aria-hidden="true"
+          />
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
@@ -148,6 +170,10 @@ interface FloatingCommandDockProps {
   onOpenFeedback: () => void;
   onOpenWorkflows: () => void;
   onStopAgent: (taskId: string | undefined) => void;
+  onReturnToLead?: () => void;
+  approvalPolicy?: ApprovalPolicy;
+  savingApprovalPolicy?: boolean;
+  onChangeApprovalPolicy?: (next: ApprovalPolicy) => void;
 }
 
 /**
@@ -180,9 +206,27 @@ export function FloatingCommandDock({
   onOpenFeedback,
   onOpenWorkflows,
   onStopAgent,
+  onReturnToLead,
+  approvalPolicy,
+  savingApprovalPolicy,
+  onChangeApprovalPolicy,
 }: FloatingCommandDockProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const prompt = useDraftStore((state) => state.prompt);
+  const roomId = selectedRoom?.id;
+  const dockAgentId = dockAgent?.id;
+  const history = useMemo(
+    () =>
+      preview || isBuildingBroadcast || !roomId || !dockAgentId
+        ? []
+        : promptHistory(tasks, roomId, dockAgentId),
+    [preview, isBuildingBroadcast, roomId, dockAgentId, tasks],
+  );
+  /** Position in `history` while recalling with the arrow keys; -1 is the user's own draft. */
+  const recall = useRef(-1);
+  useEffect(() => {
+    recall.current = -1;
+  }, [roomId, dockAgentId, isBuildingBroadcast]);
   const dockRuntime = useAgentRuntime(
     preview || isBuildingBroadcast ? undefined : selectedRoom?.id,
     dockAgent?.id,
@@ -199,19 +243,41 @@ export function FloatingCommandDock({
   const hasTarget = isBuildingBroadcast
     ? visibleRoomsCount > 0
     : Boolean(selectedRoom && dockAgent);
+  const showMode =
+    !isBuildingBroadcast &&
+    !!dockAgent &&
+    dockAgent.id === selectedRoom?.leadAgentId;
+  const hive = useHiveMode(selectedRoom);
+  const stopId =
+    !dispatching &&
+    running &&
+    dockRuntime?.taskId &&
+    tasks.some(
+      (t) =>
+        t.id === dockRuntime.taskId &&
+        t.agentId === dockAgentId &&
+        t.roomId === roomId &&
+        (t.status === "running" || t.status === "waiting_approval"),
+    )
+      ? dockRuntime.taskId
+      : undefined;
   const trimmed = prompt.trim();
   const canSave =
     trimmed.length >= 6 &&
     !availableQuickPrompts.some((q) => q.prompt === trimmed);
-  const disabled = preview || !trimmed || running || !hasTarget;
+  // A running member owns a FIFO slot. Only the POST itself blocks another submission.
+  const enqueue = running && !dispatching && !isBuildingBroadcast;
+  const disabled = preview || !trimmed || dispatching || !hasTarget;
   const target = isBuildingBroadcast
     ? `全部主管（${visibleRoomsCount}）`
     : (dockAgent?.name ?? "未选择成员");
-  const action = isBuildingBroadcast
-    ? "群发主管"
-    : isPassThrough
-      ? "发送"
-      : "派发";
+  const action = enqueue
+    ? "加入队列"
+    : isBuildingBroadcast
+      ? "群发主管"
+      : isPassThrough
+        ? "发送"
+        : "派发";
   const engineWarning =
     !preview &&
     !isBuildingBroadcast &&
@@ -224,7 +290,7 @@ export function FloatingCommandDock({
   function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
     if (disabled) return;
-    setDraftPrompt("");
+    recall.current = -1;
     composerRef.current?.focus();
     void onSubmitPrompt(trimmed);
   }
@@ -300,7 +366,41 @@ export function FloatingCommandDock({
         </div>
       )}
 
-      <form className="studio-composer" onSubmit={handleFormSubmit}>
+      <form
+        className={`studio-composer${isPassThrough ? " is-pass-through" : ""}`}
+        aria-busy={dispatching}
+        onSubmit={handleFormSubmit}
+      >
+        {isPassThrough && dockAgent && selectedRoom && (
+          <div className="composer-passthrough-bar">
+            <span className="composer-passthrough-who">
+              <Character
+                id={resolveSpriteKey(
+                  dockAgent.avatar?.sprite,
+                  dockAgent.roleType,
+                  dockAgent.provider,
+                )}
+                size={20}
+              />
+              <span>直发给</span>
+              <strong>{dockAgent.name}</strong>
+            </span>
+            <span className="composer-passthrough-hint">
+              {dockAgent.model || ENGINE_LABELS[dockAgent.provider]} ·
+              复用独立会话
+            </span>
+            {onReturnToLead && (
+              <button
+                type="button"
+                className="composer-passthrough-back"
+                onClick={onReturnToLead}
+                title="返回与主管对话"
+              >
+                返回主管
+              </button>
+            )}
+          </div>
+        )}
         <textarea
           id="office-instruction"
           ref={composerRef}
@@ -310,9 +410,14 @@ export function FloatingCommandDock({
               ? "只读预览，退出预览后可发送指令"
               : isBuildingBroadcast
                 ? `向全部 ${visibleRoomsCount} 位楼层主管发送任务…`
-                : isPassThrough
-                  ? `给 ${target} 发送指令…`
-                  : "描述任务目标，由主管拆解并协调团队执行…"
+                : enqueue
+                  ? `给 ${target} 的下一条指令，按 Enter 加入队列…`
+                  : (isPassThrough
+                      ? `给 ${target} 发送指令…`
+                      : hive
+                        ? "描述任务目标，由主管拆解并协调团队执行…"
+                        : "给主管发送任务目标…") +
+                    (history.length ? "（按 ↑ 调出历史指令）" : "")
           }
           aria-label={
             isBuildingBroadcast
@@ -322,8 +427,32 @@ export function FloatingCommandDock({
                 : "给主管的任务"
           }
           value={prompt}
-          onChange={(e) => setDraftPrompt(e.target.value)}
+          onChange={(e) => {
+            recall.current = -1;
+            setDraftPrompt(e.target.value);
+          }}
           onKeyDown={(e) => {
+            if (
+              (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+              !e.shiftKey &&
+              !e.altKey &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              const next = recallCursor(
+                history,
+                recall.current,
+                prompt,
+                e.key === "ArrowUp" ? "older" : "newer",
+              );
+              if (next !== null) {
+                e.preventDefault();
+                recall.current = next;
+                setDraftPrompt(next === -1 ? "" : history[next]);
+              }
+              return;
+            }
             if (
               e.key === "Enter" &&
               !e.shiftKey &&
@@ -366,9 +495,23 @@ export function FloatingCommandDock({
                 <strong>{target}</strong>
                 {!preview && <Icon name="settings" size={14} />}
               </button>
+              {showMode && (
+                <>
+                  <span className="dock-divider" aria-hidden="true" />
+                  <HiveModeMenu room={selectedRoom} preview={preview} />
+                </>
+              )}
               {!preview && (
                 <>
                   <span className="dock-divider" aria-hidden="true" />
+                  {onChangeApprovalPolicy && (
+                    <ApprovalPolicyMenu
+                      value={approvalPolicy ?? selectedRoom.approvalPolicy}
+                      disabled={preview}
+                      saving={savingApprovalPolicy}
+                      onChange={onChangeApprovalPolicy}
+                    />
+                  )}
                   {(availableQuickPrompts.length > 0 || canSave) && (
                     <QuickPromptMenu
                       key={`${selectedRoom.id}:${dockAgent.id}`}
@@ -381,35 +524,46 @@ export function FloatingCommandDock({
                       }
                     />
                   )}
-                  {dockAgent.id === selectedRoom.leadAgentId && (
-                    <button
-                      type="button"
-                      onClick={onOpenWorkflows}
-                      aria-label="工作流"
-                      title="工作流"
-                    >
-                      <Icon name="branch" size={15} />
-                      <span>工作流</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onOpenFeedback}
-                    aria-label="查看反馈"
-                    title={`查看 ${target} 的反馈与历史对话`}
-                  >
-                    <Icon name="clock" size={15} />
-                    <span>反馈</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onResetDockSession}
-                    aria-label="轻装新会话"
-                    title="轻装新会话，清空短期 CLI 会话并保留长期记忆"
-                  >
-                    <Icon name="refresh" size={14} />
-                    <span>轻装新会话</span>
-                  </button>
+                  <DropdownMenu.Root modal={false}>
+                    <DropdownMenu.Trigger asChild>
+                      <button
+                        type="button"
+                        aria-label="更多对话操作"
+                        title="更多对话操作"
+                      >
+                        <Ellipsis size={17} aria-hidden="true" />
+                      </button>
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.Content
+                        className="dock-quick-list"
+                        aria-label="更多对话操作"
+                        side="top"
+                        sideOffset={8}
+                        collisionPadding={10}
+                        loop
+                      >
+                        {showMode && (
+                          <DropdownMenu.Item onSelect={onOpenWorkflows}>
+                            <Icon name="branch" size={15} />
+                            工作流
+                          </DropdownMenu.Item>
+                        )}
+                        <DropdownMenu.Item onSelect={onOpenFeedback}>
+                          <Icon name="clock" size={15} />
+                          查看反馈
+                        </DropdownMenu.Item>
+                        <DropdownMenu.Item
+                          onSelect={onResetDockSession}
+                          disabled={running}
+                          title="清空短期 CLI 会话，保留长期记忆"
+                        >
+                          <Icon name="refresh" size={15} />
+                          轻装新会话
+                        </DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Root>
                 </>
               )}
             </>
@@ -429,7 +583,7 @@ export function FloatingCommandDock({
                 <span>回执</span>
               </button>
             )}
-            {running && !preview && !isBuildingBroadcast && selectedRoom ? (
+            {stopId && (
               <Button
                 type="button"
                 variant="ghost"
@@ -437,7 +591,7 @@ export function FloatingCommandDock({
                 className="dock-stop-btn"
                 aria-label="停止"
                 title="停止"
-                onClick={() => onStopAgent(dockRuntime?.taskId)}
+                onClick={() => onStopAgent(stopId)}
               >
                 <Square
                   className="size-3"
@@ -446,21 +600,35 @@ export function FloatingCommandDock({
                 />
                 <span>停止</span>
               </Button>
-            ) : (
+            )}
+            {(!stopId || trimmed) && (
               <Button
                 type="submit"
                 size="icon"
-                className="dock-send-btn"
+                className={enqueue ? "dock-send-btn is-queue" : "dock-send-btn"}
                 disabled={disabled}
-                aria-label={action}
+                aria-label={dispatching ? "正在提交" : action}
                 aria-keyshortcuts="Enter"
                 title={`${action} (Enter) · 换行 (Shift+Enter)`}
               >
-                <ArrowUp
-                  className="size-4.5"
-                  strokeWidth={2.25}
-                  aria-hidden="true"
-                />
+                {dispatching ? (
+                  <Loader2
+                    className="dtree-spin"
+                    size={18}
+                    aria-hidden="true"
+                  />
+                ) : enqueue ? (
+                  <>
+                    <ListPlus aria-hidden="true" />
+                    <span>加入队列</span>
+                  </>
+                ) : (
+                  <ArrowUp
+                    className="size-4.5"
+                    strokeWidth={2.25}
+                    aria-hidden="true"
+                  />
+                )}
               </Button>
             )}
           </div>

@@ -21,11 +21,63 @@ import type {
   ApprovalStatus,
   TaskDetailResponse,
   TaskDetailStep,
+  TaskHandoffLineage,
+  TaskHandoffMetadata,
+  TaskLineageNode,
   TaskLogRecallResult,
   TaskRecord,
   TaskStatus,
+  WorktreeDiffFile,
 } from '@agent-office/shared';
-import { extractFinalMessage } from '../runtime/team-brief';
+import {
+  extractFinalMessage,
+  isRuntimeLogLine,
+  parseDeliveryReport,
+  stripHandoffNoise,
+} from '../runtime/team-brief';
+
+function parseJsonSafe<T>(value: unknown): T | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function previewText(text: string | undefined, max: number): string {
+  const clean = stripHandoffNoise(text).replace(/\s+/g, ' ').trim();
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+function toLineageNode(task: TaskRecord): TaskLineageNode {
+  const promptPreview = task.reviewOf
+    ? '独立复查'
+    : task.reworkOf
+      ? '按复查意见返工'
+      : task.routeMode === 'router' && task.parentTaskId
+        ? '汇总团队回执'
+        : previewText(task.prompt, 140);
+  const parsed = parseDeliveryReport(task.report ?? task.summary);
+  const summaryRaw = parsed?.conclusion ?? task.summary;
+  return {
+    id: task.id,
+    agentId: task.agentId,
+    agentName: task.agentName,
+    routeMode: task.routeMode,
+    status: task.status,
+    promptPreview,
+    summaryPreview:
+      !task.reviewOf && summaryRaw ? previewText(summaryRaw, 160) : undefined,
+    worktreeBranch: task.worktreeBranch,
+    changedFilesCount: task.changedFiles?.length,
+    reviewStatus: task.review?.status,
+    reviewRound: task.review?.round,
+    mergedAt: task.mergedAt,
+    createdAt: task.createdAt,
+    completedAt: task.completedAt,
+  };
+}
 
 function parseIdList(value: unknown): string[] | undefined {
   if (typeof value !== 'string' || !value) return undefined;
@@ -255,6 +307,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       'review_json',
       'depends_on',
       'report',
+      'handoff_json',
+      'changed_files_json',
     ]) {
       if (!columns.has(column))
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
@@ -359,8 +413,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
           heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json,
-          depends_on, report
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          depends_on, report, handoff_json, changed_files_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       task.id,
       task.roomId,
@@ -388,6 +442,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       task.review ? JSON.stringify(task.review) : null,
       task.dependsOn?.length ? JSON.stringify(task.dependsOn) : null,
       task.report ?? null,
+      task.handoff ? JSON.stringify(task.handoff) : null,
+      task.changedFiles?.length ? JSON.stringify(task.changedFiles) : null,
     );
     this.changed();
     return task;
@@ -410,6 +466,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         | 'heartbeatAt'
         | 'completedAt'
         | 'report'
+        | 'handoff'
+        | 'changedFiles'
       >
     >,
   ): TaskRecord | undefined {
@@ -436,7 +494,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           error = ?,
           heartbeat_at = ?,
           completed_at = ?,
-          report = ?
+          report = ?,
+          handoff_json = ?,
+          changed_files_json = ?
          WHERE id = ?`,
     ).run(
       next.status,
@@ -451,6 +511,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       next.heartbeatAt,
       next.completedAt ?? null,
       next.report ?? null,
+      next.handoff ? JSON.stringify(next.handoff) : null,
+      next.changedFiles?.length ? JSON.stringify(next.changedFiles) : null,
       taskId,
     );
     this.changed();
@@ -680,6 +742,18 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       `agent: ${task.agentName} (${task.agentId}) [${task.provider}${agentModel ? ` / ${agentModel}` : ''}]`,
       `route_mode: ${task.routeMode}`,
       ...(task.mandate ? [`mandate: ${task.mandate}`] : []),
+      ...(task.handoff?.expectedFiles?.length
+        ? [`expected_files: ${task.handoff.expectedFiles.join(', ')}`]
+        : []),
+      ...(task.handoff?.verifyCommand
+        ? [`verify_command: ${task.handoff.verifyCommand}`]
+        : []),
+      ...(task.handoff?.handoffNotes
+        ? [`handoff_notes: ${task.handoff.handoffNotes.replace(/\s+/g, ' ').slice(0, 400)}`]
+        : []),
+      ...(task.dependsOn?.length
+        ? [`depends_on: ${task.dependsOn.join(', ')}`]
+        : []),
       ...(task.worktreeBranch
         ? [`worktree_branch: ${task.worktreeBranch}`]
         : []),
@@ -884,13 +958,74 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
    * A bytes-after-last-newline tail is parsed into a throwaway copy so a write observed
    * mid-line is never committed to the cache.
    */
+  /** Resolves clickable parent / upstream / children / review / rework lineage directly from SQLite. */
+  buildTaskLineage(task: TaskRecord): TaskHandoffLineage {
+    const sameRoom = (id?: string): TaskRecord | undefined => {
+      if (!id) return undefined;
+      const found = this.getTask(id);
+      return found && found.roomId === task.roomId ? found : undefined;
+    };
+
+    const parent =
+      !task.reviewOf && !task.reworkOf
+        ? sameRoom(task.parentTaskId)
+        : undefined;
+    const upstream = task.dependsOn?.length
+      ? this.getTasksByIds(task.dependsOn).filter(
+          (dep) => dep.roomId === task.roomId,
+        )
+      : [];
+    const children = this.listChildTasks(task.roomId, task.id).filter(
+      (child) =>
+        child.routeMode === 'delegated' && !child.reviewOf && !child.reworkOf,
+    );
+    const reviewOf = sameRoom(task.reviewOf);
+    const reworkOf = sameRoom(task.reworkOf);
+
+    const reviewRows = this.stmt(
+      'SELECT * FROM tasks WHERE room_id = ? AND review_of = ? ORDER BY created_at ASC',
+    ).all(task.roomId, task.id) as Array<Record<string, unknown>>;
+    const reviews = reviewRows.map((row) => this.mapTaskRow(row));
+    if (
+      task.review?.reviewTaskId &&
+      !reviews.some((r) => r.id === task.review?.reviewTaskId)
+    ) {
+      const linked = sameRoom(task.review.reviewTaskId);
+      if (linked) reviews.push(linked);
+    }
+
+    const reworkRow = this.stmt(
+      'SELECT * FROM tasks WHERE room_id = ? AND rework_of = ? ORDER BY created_at DESC LIMIT 1',
+    ).get(task.roomId, task.id) as Record<string, unknown> | undefined;
+    const rework =
+      (reworkRow ? this.mapTaskRow(reworkRow) : undefined) ??
+      sameRoom(task.review?.reworkTaskId);
+
+    return {
+      ...(parent ? { parent: toLineageNode(parent) } : {}),
+      upstream: upstream.map(toLineageNode),
+      children: children.map(toLineageNode),
+      ...(reviewOf ? { reviewOf: toLineageNode(reviewOf) } : {}),
+      ...(reworkOf ? { reworkOf: toLineageNode(reworkOf) } : {}),
+      reviews: reviews.map(toLineageNode),
+      ...(rework ? { rework: toLineageNode(rework) } : {}),
+    };
+  }
+
   async extractTaskDetail(task: TaskRecord): Promise<TaskDetailResponse> {
-    const fallbackDetail = (): TaskDetailResponse => ({
-      task,
-      fullResponse: task.summary || task.error || '(暂无详细输出记录)',
-      messages: task.summary ? [task.summary] : [],
-      steps: [],
-    });
+    const lineage = this.buildTaskLineage(task);
+    const fallbackDetail = (): TaskDetailResponse => {
+      const fullResponse = task.summary || task.error || '(暂无详细输出记录)';
+      const deliveryReport = parseDeliveryReport(task.report ?? fullResponse);
+      return {
+        task,
+        fullResponse,
+        messages: task.summary ? [task.summary] : [],
+        steps: [],
+        ...(deliveryReport ? { deliveryReport } : {}),
+        lineage,
+      };
+    };
     if (!task.logPath || !existsSync(task.logPath)) return fallbackDetail();
 
     let size: number;
@@ -975,12 +1110,16 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           ? stripReflectionComments(view.plainOutLines.join('\n'))
           : task.summary || task.error || '(暂无输出内容)';
 
+    const deliveryReport = parseDeliveryReport(task.report ?? fullResponse);
+
     return {
       task,
       fullResponse,
       messages: [...view.messages],
       steps: Array.from(view.steps.values()),
       usage: view.usage ? { ...view.usage } : undefined,
+      ...(deliveryReport ? { deliveryReport } : {}),
+      lineage,
     };
   }
 
@@ -1057,12 +1196,13 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('[stderr]')) return;
+    if (!trimmed || trimmed.startsWith('[stderr]') || isRuntimeLogLine(trimmed)) return;
 
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
         const obj = JSON.parse(trimmed) as Record<string, unknown>;
         const evType = String(obj.type ?? '');
+        if (evType === 'error' || evType === 'turn.failed') return;
 
         if (
           provider === 'factory' &&
@@ -1164,6 +1304,68 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
               typeof u.output_tokens === 'number' ? u.output_tokens : undefined,
           };
         }
+        // Antigravity (`agy --output-format stream-json`) structured events: step_update & result
+        if (
+          obj.event === 'result' &&
+          obj.result &&
+          typeof obj.result === 'object'
+        ) {
+          const agyRes = obj.result as Record<string, unknown>;
+          if (typeof agyRes.response === 'string') {
+            const cleanMsg = stripReflectionComments(agyRes.response);
+            if (cleanMsg) state.messages.push(cleanMsg);
+          }
+          if (agyRes.usage && typeof agyRes.usage === 'object') {
+            const u = agyRes.usage as Record<string, unknown>;
+            state.usage = {
+              inputTokens:
+                typeof u.input_tokens === 'number' ? u.input_tokens : undefined,
+              cachedInputTokens:
+                typeof u.cache_read_tokens === 'number'
+                  ? u.cache_read_tokens
+                  : undefined,
+              outputTokens:
+                typeof u.output_tokens === 'number'
+                  ? u.output_tokens
+                  : undefined,
+            };
+          }
+          return;
+        }
+        if (
+          obj.event === 'step_update' &&
+          obj.step_update &&
+          typeof obj.step_update === 'object'
+        ) {
+          const su = obj.step_update as Record<string, unknown>;
+          if (su.step_type === 'tool') {
+            const stepId = `agy-${String(su.step_index ?? stepMap.size + 1)}`;
+            const toolName = String(su.tool_name ?? 'tool');
+            const info =
+              su.tool_info && typeof su.tool_info === 'object'
+                ? (su.tool_info as Record<string, unknown>)
+                : undefined;
+            const params =
+              info?.parameters && typeof info.parameters === 'object'
+                ? (info.parameters as Record<string, unknown>)
+                : undefined;
+            const isCmd = toolName === 'run_command';
+            const argHint =
+              (typeof params?.CommandLine === 'string' &&
+                params.CommandLine.slice(0, 120)) ||
+              (typeof params?.Path === 'string' && params.Path) ||
+              '';
+            stepMap.set(stepId, {
+              id: stepId,
+              kind: isCmd ? 'command' : 'mcp',
+              title: argHint ? `${toolName}: ${argHint}` : toolName,
+              status: su.state === 'DONE' ? 'done' : 'running',
+            });
+          }
+          return;
+        }
+        if (obj.event === 'init') return;
+
         // Antigravity / Factory / generic stream-json message fallback
         const directText =
           (typeof obj.finalText === 'string' && obj.finalText) ||
@@ -1227,6 +1429,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       completedAt: row.completed_at ? String(row.completed_at) : undefined,
       dependsOn: parseIdList(row.depends_on),
       report: row.report ? String(row.report) : undefined,
+      handoff: parseJsonSafe<TaskHandoffMetadata>(row.handoff_json),
+      changedFiles: parseJsonSafe<WorktreeDiffFile[]>(row.changed_files_json),
     };
   }
 

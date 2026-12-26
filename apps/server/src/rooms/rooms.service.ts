@@ -55,6 +55,7 @@ import type {
   UpsertSkillDto,
 } from './dto';
 import {
+  APPROVAL_POLICIES,
   CLI_PROVIDERS,
   isCliProvider,
   isSafeSkillId,
@@ -252,6 +253,14 @@ export class RoomsService implements OnModuleInit {
     return join(this.stateStore.dataDir, 'project-environments', key);
   }
 
+  // A checked-out room.json cannot silently grant unrestricted full_access on a new machine.
+  private fullAccessGrant(room: RoomConfig) {
+    const key = createHash('sha256')
+      .update(JSON.stringify([room.id, folderKey(room.folderPath)]))
+      .digest('hex');
+    return join(this.stateStore.dataDir, 'full-access-grants', key);
+  }
+
   async updateRoom(roomId: string, dto: UpdateRoomDto): Promise<RoomConfig> {
     return this.editRoom(roomId, async (room) => {
       if (dto.projectEnvironment !== undefined) {
@@ -266,6 +275,23 @@ export class RoomsService implements OnModuleInit {
           await atomicWriteFile(grant, 'enabled');
         } else await rm(grant, { force: true });
         room.projectEnvironment = dto.projectEnvironment;
+      }
+      if (dto.approvalPolicy !== undefined) {
+        if (
+          !(APPROVAL_POLICIES as readonly string[]).includes(dto.approvalPolicy)
+        ) {
+          throw new BadRequestException('无效的权限批准策略');
+        }
+        const grant = this.fullAccessGrant(room);
+        if (dto.approvalPolicy === 'full_access') {
+          await mkdir(join(this.stateStore.dataDir, 'full-access-grants'), {
+            recursive: true,
+          });
+          await atomicWriteFile(grant, 'enabled');
+        } else {
+          await rm(grant, { force: true });
+        }
+        room.approvalPolicy = dto.approvalPolicy;
       }
       if (typeof dto.name === 'string')
         room.name = dto.name.trim() || room.name;
@@ -992,6 +1018,19 @@ export class RoomsService implements OnModuleInit {
       room.projectEnvironment =
         room.projectEnvironment === true &&
         (await readOptional(this.environmentGrant(room))) === 'enabled';
+    }
+    if (room.approvalPolicy !== undefined) {
+      if (
+        !(APPROVAL_POLICIES as readonly string[]).includes(room.approvalPolicy)
+      ) {
+        delete room.approvalPolicy;
+      } else if (room.approvalPolicy === 'full_access') {
+        const granted =
+          (await readOptional(this.fullAccessGrant(room))) === 'enabled';
+        if (!granted) {
+          room.approvalPolicy = 'auto';
+        }
+      }
     }
     const previous = this.rooms.get(room.id);
     if (!previous)

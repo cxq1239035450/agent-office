@@ -329,6 +329,25 @@ async function storeFixture(t) {
   return { root, store, rec };
 }
 
+test('router diagnostics stay in the spill log without displacing the answer in conversation', async (t) => {
+  const { store, rec } = await storeFixture(t);
+  const task = { ...rec, status: 'completed', routeMode: 'router', summary: '两位专员均已回执。' };
+  await store.appendTaskSpillLog(rec.logPath, [
+    '[开发环境] 正在准备工作树',
+    '[Barrier] 主管进入挂起等待状态 (0/2)',
+    '[Barrier] 收到完成通知 (2/2)',
+    '[项目验证] 检查已完成',
+  ].join('\n'), 'stdout');
+  assert.equal((await store.extractTaskDetail(task)).fullResponse, task.summary);
+  await store.appendTaskSpillLog(rec.logPath, '完整回复\n[Barrier] 结束\n补充结论\n', 'stdout');
+  assert.equal((await store.extractTaskDetail(task)).fullResponse, '完整回复\n补充结论');
+  await store.appendTaskSpillLog(rec.logPath, msg('final', '真实结论') + '\n', 'stdout');
+  await store.appendTaskSpillLog(rec.logPath, '{"type":"error","message":"retrying"}\n', 'stdout');
+  const detail = await store.extractTaskDetail(task);
+  assert.equal(detail.fullResponse, '真实结论');
+  assert.deepEqual(detail.messages, ['真实结论']);
+});
+
 const msg = (id, text) =>
   JSON.stringify({
     type: 'item.completed',

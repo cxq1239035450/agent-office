@@ -26,10 +26,10 @@
 
 .fb-error {
   margin: 0;
-  padding: 6px 9px;
-  border-radius: 7px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
   background: var(--danger-soft);
-  border: 1px solid var(--danger-soft);
+  border: 1px solid var(--danger-border);
   color: var(--danger);
   font-size: 12px;
   white-space: pre-wrap;
@@ -196,7 +196,10 @@
   color: var(--text-main);
 }
 
-.fb-live:hover,
+.fb-live:hover {
+  background: color-mix(in srgb, var(--accent) 14%, var(--accent-soft));
+}
+
 .fb-queue button:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -310,10 +313,17 @@
 
 .fb-history-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-top: 4px;
+}
+
+.fb-history-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .fb-history-head h3 {
@@ -341,16 +351,19 @@
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
   flex-wrap: wrap;
 }
 
 .fb-conversation > summary:hover {
-  background: var(--bg-card-hover);
+  background: var(--bg-hover);
 }
 
 .fb-conversation[open] > summary {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
   border-bottom: 1px solid var(--border-subtle);
 }
 

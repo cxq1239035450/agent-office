@@ -18,11 +18,16 @@
   --color-muted-foreground: var(--text-muted);
   --color-accent: var(--bg-card-hover);
   --color-accent-foreground: var(--text-main);
+  --color-hover: var(--bg-hover);
   --color-destructive: var(--danger);
+  --color-destructive-solid: var(--danger-solid);
+  --color-destructive-solid-hover: var(--danger-solid-hover);
   --color-border: var(--border-subtle);
   --color-input: var(--border-strong);
   --color-ring: var(--accent);
   --color-brand: var(--accent);
+  --color-brand-solid: var(--accent-solid);
+  --color-brand-solid-hover: var(--accent-solid-hover);
 }
 
 @layer base {

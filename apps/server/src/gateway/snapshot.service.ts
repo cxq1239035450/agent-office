@@ -148,9 +148,11 @@ export class SnapshotService implements OnModuleInit, OnModuleDestroy {
         else if (pending) {
           status = 'delegating';
           bubbleText = `等待团队回执 (${assigned.length - pending}/${assigned.length})…`;
-        } else if (task?.status === 'queued' || task?.status === 'running') {
+        } else if (task?.status === 'queued') {
+          status = 'queued';
+          bubbleText = task.summary || '排队等待执行…';
+        } else if (task?.status === 'running') {
           status = 'thinking';
-          if (task.status === 'queued') bubbleText = '排队等待执行…';
         } else if (task?.status === 'failed' || task?.status === 'stalled')
           status = 'error';
         agentStates[key] = {

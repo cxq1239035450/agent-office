@@ -1,5 +1,42 @@
 import type { TaskRecord, TaskReview } from '@agent-office/shared';
 
+import { isActiveTask } from './agentFeedbackModel';
+
+/** Count original assignments only. Review and repair attempts stay attached to their source. */
+export function groupDelegations(tasks: readonly TaskRecord[], roomId: string) {
+  const groups = new Map<string, TaskRecord[]>();
+  for (const task of tasks) {
+    if (task.roomId !== roomId || !task.parentTaskId || task.routeMode !== 'delegated' ||
+        task.reviewOf || task.reworkOf) continue;
+    const list = groups.get(task.parentTaskId) ?? [];
+    list.push(task);
+    groups.set(task.parentTaskId, list);
+  }
+  for (const list of groups.values()) {
+    list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+  return groups;
+}
+
+/** Mirror the router's barrier without treating a missing repair as a success. */
+export function assignmentOutcome(original: TaskRecord, tasks: ReadonlyMap<string, TaskRecord>) {
+  let task = original;
+  const seen = new Set<string>();
+  while (task.review?.status === 'superseded' && task.review.reworkTaskId) {
+    seen.add(task.id);
+    const next = tasks.get(task.review.reworkTaskId);
+    if (!next || seen.has(next.id) || next.reworkOf !== task.id ||
+        next.roomId !== original.roomId || next.agentId !== original.agentId) break;
+    task = next;
+  }
+  const review = task.review && reviewVerdict(task.review);
+  const incomplete = review === 'superseded';
+  const settled = !isActiveTask(task) && !incomplete &&
+    review !== 'pending' && review !== 'reviewing' && review !== 'reworking';
+  const accepted = settled && task.status === 'completed' && (!review || review === 'passed');
+  return { task, settled, accepted, incomplete };
+}
+
 type Task = Pick<
   TaskRecord,
   | 'id'
@@ -56,9 +93,9 @@ export function reviewVerdict(review: TaskReview): TaskReview['status'] {
     review.status === 'passed' &&
     (!review.fingerprint ||
       !review.reviewTaskId ||
-      !review.evidence.length ||
-      review.issues.length ||
-      review.checks.some((check) => check.status === 'failed'))
+      !review.evidence?.length ||
+      review.issues?.length ||
+      review.checks?.some((check) => check.status === 'failed'))
   ) {
     return 'blocked';
   }

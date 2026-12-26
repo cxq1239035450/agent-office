@@ -9,7 +9,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 0 0 36px;
+  flex: 0 0 38px;
   padding: 0 10px 0 14px;
   color: var(--text-secondary);
   font-size: 12px;
@@ -141,13 +141,14 @@
   background: #56d39c;
 }
 .term-keycap.is-enter {
-  background: #2563be;
-  border-color: #3b76cf;
-  color: #ffffff;
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: var(--on-accent);
   min-width: 42px;
 }
 .term-keycap.is-enter:hover:not(:disabled) {
-  background: #1e54a6;
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
 }
 
 .term-line-form {
@@ -184,14 +185,15 @@
   height: 34px;
   padding: 0 12px;
   border-radius: 5px;
-  border: 1px solid #3b76cf;
-  background: #2563be;
-  color: #ffffff;
+  border: 1px solid var(--accent-solid);
+  background: var(--accent-solid);
+  color: var(--on-accent);
   font-size: 12px;
   font-weight: 600;
 }
 .term-line-send:hover:not(:disabled) {
-  background: #1e54a6;
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
 }
 
 @container (width < 520px) {

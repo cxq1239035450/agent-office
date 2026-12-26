@@ -12,7 +12,8 @@ import { resolveSpriteKey } from "../game/pixelSprites";
 import { STATUS_LABELS } from "../game/buildingModel";
 import { Character } from "./Character";
 import { FormattedMarkdown } from "./FormattedMarkdown";
-import { liveStep, TASK_LABELS } from "./roleOverview";
+import { hasWorktree } from "./memberWorkbenchModel";
+import { liveStep, sanitizeSummary, TASK_LABELS } from "./roleOverview";
 import {
   getSourceReview,
   reviewHandoff,
@@ -41,6 +42,7 @@ interface Props {
   selectedAgentId?: string;
   onSelectAgent: (agentId: string) => void;
   onOpenTaskDetail: (taskId: string) => void;
+  onInspectDiff?: (taskId: string) => void;
 }
 
 function formatTime(timestamp?: string) {
@@ -70,6 +72,7 @@ export function AgentFeedbackPanel({
   selectedAgentId,
   onSelectAgent,
   onOpenTaskDetail,
+  onInspectDiff,
 }: Props) {
   const agent =
     room.agents.find((a) => a.id === selectedAgentId) ??
@@ -105,6 +108,7 @@ export function AgentFeedbackPanel({
           tasks={tasks}
           runtime={agentStates[`${room.id}:${agent.id}`]}
           onOpenTaskDetail={onOpenTaskDetail}
+          onInspectDiff={onInspectDiff}
         />
       ) : (
         <p className="fb-empty">当前工作区还没有成员</p>
@@ -119,12 +123,14 @@ function AgentFeedbackBody({
   tasks,
   runtime,
   onOpenTaskDetail,
+  onInspectDiff,
 }: {
   room: RoomConfig;
   agent: AgentProfile;
   tasks: TaskRecord[];
   runtime?: AgentRuntimeState;
   onOpenTaskDetail: (taskId: string) => void;
+  onInspectDiff?: (taskId: string) => void;
 }) {
   const liveTasks = useMemo(
     () => tasks.filter((t) => t.roomId === room.id && t.agentId === agent.id),
@@ -259,6 +265,7 @@ function AgentFeedbackBody({
             room={room}
             tasks={byId}
             onOpen={onOpenTaskDetail}
+            onInspectDiff={onInspectDiff}
           />
         ) : (
           !active &&
@@ -269,11 +276,21 @@ function AgentFeedbackBody({
       {(conversations.length > 0 || !history || historyError) && (
         <div className="fb-history-head">
           <h3>历史对话</h3>
-          {conversations.length > 0 && (
-            <span className="fb-muted">
-              {conversations.length} 段 · {older.length} 轮
-            </span>
-          )}
+          <div className="fb-history-actions">
+            {conversations.length > 0 && (
+              <span className="fb-muted">
+                {conversations.length} 段 · {older.length} 轮
+              </span>
+            )}
+            <button
+              type="button"
+              className="fb-mini-btn"
+              onClick={loadHistory}
+              title="重新读取历史对话"
+            >
+              刷新
+            </button>
+          </div>
         </div>
       )}
       {historyError ? (
@@ -398,7 +415,7 @@ function replyText(
   if (task.reviewOf) {
     return reviewSummary(task, tasks) || "请查看本轮任务详情核对复查记录。";
   }
-  const reply = detail?.fullResponse || task.summary;
+  const reply = detail?.fullResponse || task.report || sanitizeSummary(task.summary);
   return reply && reply !== task.error ? reply : "";
 }
 
@@ -407,19 +424,31 @@ function LatestReply({
   room,
   tasks,
   onOpen,
-}: ReplyProps & { onOpen: (id: string) => void }) {
+  onInspectDiff,
+}: ReplyProps & {
+  onOpen: (id: string) => void;
+  onInspectDiff?: (taskId: string) => void;
+}) {
   const { detail, error } = useTaskReply(task);
   const [copyLabel, setCopyLabel] = useState("复制");
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const text = replyText(task, tasks, detail);
   const copyLatest = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyLabel("已复制");
-    } catch {
+    if (!navigator.clipboard?.writeText) {
       setCopyLabel("复制失败");
+    } else {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopyLabel("已复制");
+      } catch {
+        setCopyLabel("复制失败");
+      }
     }
-    setTimeout(() => setCopyLabel("复制"), 1500);
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopyLabel("复制"), 1500);
   };
 
   return (
@@ -433,6 +462,15 @@ function LatestReply({
         {text && (
           <button type="button" className="fb-mini-btn" onClick={copyLatest}>
             {copyLabel}
+          </button>
+        )}
+        {onInspectDiff && hasWorktree(task) && !task.reviewOf && (
+          <button
+            type="button"
+            className="fb-mini-btn"
+            onClick={() => onInspectDiff(task.id)}
+          >
+            查看变更
           </button>
         )}
         {task.reviewOf && (

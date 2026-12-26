@@ -20,6 +20,9 @@ interface UiPrefsState {
   /** `null` keeps the responsive default width from studioHome.css. */
   sidebarWidth: number | null;
   theme: ThemePreference;
+  /** Room-specific preference for this device. */
+  hive: Record<string, boolean>;
+  setHive: (roomId: string, enabled: boolean) => void;
   setFolder: (roomId: string, open: boolean) => void;
   togglePin: (roomId: string) => void;
   setSort: (sort: SidebarSort) => void;
@@ -39,6 +42,7 @@ type PersistedPrefs = Pick<
   | 'seenSince'
   | 'sidebarWidth'
   | 'theme'
+  | 'hive'
 >;
 
 const STORAGE_KEY = 'agent_office_ui_prefs';
@@ -83,6 +87,7 @@ function readPrefs(): PersistedPrefs {
   const v = isRecord(raw) ? raw : {};
   const width = typeof v.sidebarWidth === 'number' ? v.sidebarWidth : null;
   return {
+    hive: pickRecord(v.hive, (x): x is boolean => typeof x === 'boolean'),
     folders: pickRecord(
       v.folders ?? legacyFolders,
       (x): x is boolean => typeof x === 'boolean',
@@ -132,6 +137,7 @@ export const useUiPrefs = create<UiPrefsState>((set) => ({
   setSidebarWidth: (width) =>
     set({ sidebarWidth: width === null ? null : clampSidebarWidth(width) }),
   setTheme: (theme) => set({ theme }),
+  setHive: (roomId, enabled) => set((s) => ({ hive: { ...s.hive, [roomId]: enabled } })),
 }));
 
 useUiPrefs.subscribe((s) =>
@@ -144,6 +150,7 @@ useUiPrefs.subscribe((s) =>
     seenSince: s.seenSince,
     sidebarWidth: s.sidebarWidth,
     theme: s.theme,
+    hive: s.hive,
   }),
 );
 

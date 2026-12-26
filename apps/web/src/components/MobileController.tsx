@@ -3,13 +3,16 @@ import {
   memo,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
 import {
   ArrowUp,
   ListChecks,
+  ListPlus,
   MessageSquareText,
   Monitor,
   RefreshCw,
@@ -34,12 +37,17 @@ import { useTaskReply } from "../hooks/useTaskReply";
 import { setDraftPrompt, useDraftStore } from "../store/draftStore";
 import { useAgentRuntime } from "../store/officeStore";
 import { ApprovalCards } from "./ApprovalCards";
+import { HiveModeMenu } from "./HiveModeMenu";
 import { Character } from "./Character";
+import { DelegationTreeCard } from "./DelegationTreeCard";
 import { FormattedMarkdown } from "./FormattedMarkdown";
 import { Icon } from "./Icon";
 import { isActiveTask } from "./agentFeedbackModel";
 import { liveStep, TASK_LABELS, taskResult } from "./roleOverview";
-import { taskGoal } from "./taskPresentation";
+import { mergeBlockReason, ReviewBadge } from "./TaskReviewPanel";
+import { groupDelegations, taskGoal } from "./taskPresentation";
+import { turnProgress } from "./memberWorkbenchModel";
+import { DeliverySummaryButton } from "./DeliverySummarySheet";
 import { Button } from "./ui/button";
 import "../styles/lanMobile.css";
 
@@ -53,6 +61,9 @@ interface MobileTurnProps {
   agent: AgentProfile;
   byId: Map<string, TaskRecord>;
   latest: boolean;
+  childrenTasks?: TaskRecord[];
+  agentsById: ReadonlyMap<string, AgentProfile>;
+  onSelectAgent: (agentId: string) => void;
   onOpenTask: (taskId: string) => void;
 }
 
@@ -61,16 +72,19 @@ function MobileTurn({
   agent,
   byId,
   latest,
+  childrenTasks,
+  agentsById,
+  onSelectAgent,
   onOpenTask,
 }: MobileTurnProps) {
   const active = isActiveTask(task);
+  const { coordinating } = turnProgress(task, childrenTasks, byId);
   const runtime = useAgentRuntime(active ? task.roomId : undefined, agent.id);
   const step =
     runtime?.taskId === task.id ? liveStep(task, runtime) : undefined;
   const { detail } = useTaskReply(
-    latest && task.status === "completed" && !task.reviewOf && !task.error
-      ? task
-      : ({ ...task, status: "running" } as TaskRecord),
+    task,
+    latest && task.status === "completed" && !task.error,
   );
   const replyText =
     (latest && task.status === "completed" && detail?.fullResponse) ||
@@ -84,9 +98,15 @@ function MobileTurn({
         <div className="mob-turn-meta">
           <strong>{agent.name}</strong>
           <span
-            className={active ? "is-live" : task.error ? "is-err" : undefined}
+            className={
+              active || coordinating
+                ? "is-live"
+                : task.error
+                  ? "is-err"
+                  : undefined
+            }
           >
-            {TASK_LABELS[task.status]}
+            {coordinating ? "协作中" : TASK_LABELS[task.status]}
           </span>
           <time dateTime={task.createdAt}>
             {new Date(task.createdAt).toLocaleTimeString("zh-CN", {
@@ -107,7 +127,24 @@ function MobileTurn({
             <Reply content={replyText} />
           </div>
         ) : (
-          <p className="muted">等待成员输出…</p>
+          <p className="muted">{active ? "等待成员输出…" : "暂无回复内容"}</p>
+        )}
+        <DeliverySummaryButton
+          task={task}
+          byId={byId}
+          hasChildren={Boolean(childrenTasks?.length)}
+          onOpenTask={onOpenTask}
+        />
+        {childrenTasks && (
+          <DelegationTreeCard
+            parentTask={task}
+            childrenTasks={childrenTasks}
+            defaultCollapsed={!latest && !active && !coordinating}
+            agentsById={agentsById}
+            byId={byId}
+            onSelectAgent={onSelectAgent}
+            onOpenTask={onOpenTask}
+          />
         )}
       </div>
     </article>
@@ -129,7 +166,10 @@ function MemberChip({
 }) {
   const runtime = useAgentRuntime(room.id, agent.id);
   const busy =
-    runtime && runtime.status !== "idle" && runtime.status !== "error";
+    runtime &&
+    runtime.status !== "idle" &&
+    runtime.status !== "error" &&
+    runtime.status !== "queued";
   const waiting = runtime?.status === "waiting_approval";
   const isLead = agent.id === room.leadAgentId;
 
@@ -156,11 +196,13 @@ function MemberChip({
         <small>
           {waiting
             ? "待审批"
-            : busy
-              ? "执行中"
-              : hasLiveTerminal
-                ? "终端在线"
-                : ENGINE_LABELS[agent.provider]}
+            : runtime?.status === "queued"
+              ? "排队中"
+              : busy
+                ? "执行中"
+                : hasLiveTerminal
+                  ? "终端在线"
+                  : ENGINE_LABELS[agent.provider]}
         </small>
       </span>
       <i
@@ -181,12 +223,17 @@ export interface MobileControllerProps {
   onApprovalNoteChange: (id: string, note: string) => void;
   onResolveApproval: (id: string, decision: "approved" | "rejected") => void;
   connection: string;
+  error?: string;
+  onDismissError?: () => void;
   dispatching: boolean;
+  broadcastMode: boolean;
+  setBroadcastMode: (value: boolean) => void;
+  receipt?: string;
   quickPrompts: QuickPromptPreset[];
   isLanClient: boolean;
   onSelectRoom: (roomId: string) => void;
   onSelectAgent: (roomId: string, agentId: string) => void;
-  onSubmitPrompt: (prompt: string, broadcastAll?: boolean) => Promise<void>;
+  onSubmitPrompt: (prompt: string) => Promise<void>;
   onStopAgent: (taskId?: string) => void;
   onResetSession: () => void;
   onOpenTaskDetail: (taskId: string) => void;
@@ -210,7 +257,12 @@ export function MobileController({
   onApprovalNoteChange,
   onResolveApproval,
   connection,
+  error,
+  onDismissError,
   dispatching,
+  broadcastMode,
+  setBroadcastMode,
+  receipt,
   quickPrompts,
   isLanClient,
   onSelectRoom,
@@ -225,7 +277,8 @@ export function MobileController({
   onLogoutLan,
 }: MobileControllerProps) {
   const [tab, setTab] = useState<MobileTab>("agent");
-  const [broadcastMode, setBroadcastMode] = useState(false);
+  const feed = useRef<HTMLDivElement>(null);
+  const memberStrip = useRef<HTMLDivElement>(null);
   const [terminalKind, setTerminalKind] = useState<TerminalKind>("agent");
   const [terminalMountKey, setTerminalMountKey] = useState(0);
   const [activeTerminals, setActiveTerminals] = useState<
@@ -286,6 +339,33 @@ export function MobileController({
     return [map, list] as const;
   }, [tasks, selectedRoom?.id, selectedAgent?.id]);
 
+  const [assignments, agentsById] = useMemo(
+    () =>
+      [
+        groupDelegations(tasks, selectedRoom?.id ?? ""),
+        new Map(selectedRoom?.agents.map((agent) => [agent.id, agent])),
+      ] as const,
+    [tasks, selectedRoom],
+  );
+
+  const newest = memberTurns.at(-1)?.id;
+  useLayoutEffect(() => {
+    const el = feed.current;
+    if (el && newest && !broadcastMode) {
+      // Start at the newest goal even when the conversation history is taller than the screen.
+      const last = el.lastElementChild;
+      el.scrollTop = last ? el.scrollHeight - last.clientHeight - 20 : 0;
+    }
+  }, [tab, newest, broadcastMode]);
+  useLayoutEffect(() => {
+    memberStrip.current
+      ?.querySelector('[aria-pressed="true"]')
+      ?.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      });
+  }, [selectedAgent?.id, selectedRoom?.id, broadcastMode]);
+
   const roomTasks = useMemo(
     () =>
       tasks
@@ -295,12 +375,20 @@ export function MobileController({
     [tasks, selectedRoom?.id],
   );
 
+  const stopTask =
+    running && !dispatching && !broadcastMode && runtime?.taskId
+      ? memberTurns.find(
+          (task) =>
+            task.id === runtime.taskId &&
+            (task.status === "running" || task.status === "waiting_approval"),
+        )
+      : undefined;
+
   function handleSend(e: FormEvent) {
     e.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed || running) return;
-    setDraftPrompt("");
-    void onSubmitPrompt(trimmed, broadcastMode);
+    if (!trimmed || dispatching || (!broadcastMode && !selectedAgent)) return;
+    void onSubmitPrompt(trimmed);
   }
 
   function switchTerminalKind(kind: TerminalKind) {
@@ -382,21 +470,44 @@ export function MobileController({
         </div>
       )}
 
-      {allApprovals.length > 0 && tab !== "ops" && (
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            aria-label="关闭错误提示"
+            onClick={onDismissError}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+      )}
+
+      {allApprovals.length > 0 && (tab !== "ops" || !roomApprovals.length) && (
         <button
           type="button"
           className="mob-approval-alert"
-          onClick={() => setTab("ops")}
+          onClick={() => {
+            setBroadcastMode(false);
+            if (!roomApprovals.length) onSelectRoom(allApprovals[0].roomId);
+            setTab("ops");
+          }}
         >
           <ShieldAlert size={16} aria-hidden="true" />
-          <span>有 {allApprovals.length} 项待确认审批，点击立即处理</span>
+          <span>
+            {roomApprovals.length
+              ? `当前工作区有 ${roomApprovals.length} 项待审批`
+              : `其他工作区有 ${allApprovals.length} 项待审批`}
+            ，点击查看
+          </span>
         </button>
       )}
 
       {!broadcastMode && selectedRoom && (
         <div
           className="mob-member-strip"
-          role="tablist"
+          ref={memberStrip}
+          role="group"
           aria-label="切换控制成员"
         >
           {selectedRoom.agents.map((agent) => (
@@ -423,7 +534,7 @@ export function MobileController({
           </div>
         ) : tab === "agent" ? (
           <section className="mob-agent-pane" aria-label="智能体远程对话与调度">
-            <div className="mob-feed">
+            <div className="mob-feed" ref={feed}>
               {broadcastMode ? (
                 <div className="mob-empty-state">
                   <Icon name="building" size={32} />
@@ -440,6 +551,9 @@ export function MobileController({
                     agent={selectedAgent}
                     byId={byId}
                     latest={idx === memberTurns.length - 1}
+                    childrenTasks={assignments.get(task.id)}
+                    agentsById={agentsById}
+                    onSelectAgent={(id) => onSelectAgent(selectedRoom.id, id)}
                     onOpenTask={onOpenTaskDetail}
                   />
                 ))
@@ -462,8 +576,8 @@ export function MobileController({
                   </h2>
                   <p>
                     {selectedAgent?.id === selectedRoom.leadAgentId
-                      ? "向主管下达任务目标，主管会自动拆单调度专员并行执行"
-                      : "直通指令将在该专员独立 Git Worktree 中隔离执行"}
+                      ? "告诉主管你的目标，主管会按需分配给专员。"
+                      : "指令将直接发给这位专员。"}
                   </p>
                 </div>
               )}
@@ -471,6 +585,9 @@ export function MobileController({
 
             {!broadcastMode && selectedAgent && (
               <div className="mob-quick-strip">
+                {selectedAgent.id === selectedRoom.leadAgentId && (
+                  <HiveModeMenu room={selectedRoom} />
+                )}
                 {quickPrompts.slice(0, 4).map((qp) => (
                   <button
                     key={qp.id}
@@ -489,6 +606,7 @@ export function MobileController({
                   type="button"
                   className="mob-prompt-pill is-muted"
                   onClick={onResetSession}
+                  disabled={running}
                 >
                   <RefreshCw size={11} aria-hidden="true" />
                   轻装新会话
@@ -496,7 +614,22 @@ export function MobileController({
               </div>
             )}
 
-            <form className="mob-composer" onSubmit={handleSend}>
+            {receipt &&
+              (receipt.includes("\n") ? (
+                <details className="mob-receipt" key={receipt}>
+                  <summary>{receipt.split("\n", 1)[0]}</summary>
+                  {receipt.slice(receipt.indexOf("\n") + 1)}
+                </details>
+              ) : (
+                <p className="mob-receipt" role="status">
+                  {receipt}
+                </p>
+              ))}
+            <form
+              className="mob-composer"
+              onSubmit={handleSend}
+              aria-busy={dispatching}
+            >
               <textarea
                 rows={2}
                 value={prompt}
@@ -504,31 +637,44 @@ export function MobileController({
                 placeholder={
                   broadcastMode
                     ? `向全部 ${rooms.length} 位主管群发任务…`
-                    : selectedAgent?.id === selectedRoom.leadAgentId
-                      ? `给主管 ${selectedAgent.name} 发送任务目标…`
-                      : `给专员 ${selectedAgent?.name ?? ""} 发送直通指令…`
+                    : running
+                      ? "输入下一条指令加入队列…"
+                      : selectedAgent?.id === selectedRoom.leadAgentId
+                        ? `给主管 ${selectedAgent.name} 发送任务目标…`
+                        : `给专员 ${selectedAgent?.name ?? ""} 发送直通指令…`
                 }
                 aria-label="远程任务指令输入"
               />
-              {running ? (
+              {stopTask && (
                 <Button
                   type="button"
                   variant="destructive"
                   size="sm"
                   className="mob-stop-btn"
-                  onClick={() => onStopAgent(runtime?.taskId)}
+                  onClick={() => onStopAgent(stopTask.id)}
                 >
                   <Square size={13} fill="currentColor" aria-hidden="true" />
                   停止
                 </Button>
-              ) : (
+              )}
+              {(!stopTask || prompt.trim()) && (
                 <button
                   type="submit"
                   className="mob-send-btn"
-                  disabled={!prompt.trim()}
-                  aria-label="发送指令"
+                  disabled={
+                    dispatching ||
+                    !prompt.trim() ||
+                    (!broadcastMode && !selectedAgent)
+                  }
+                  aria-label={
+                    dispatching ? "正在提交" : running ? "加入队列" : "发送指令"
+                  }
                 >
-                  <ArrowUp size={18} strokeWidth={2.3} aria-hidden="true" />
+                  {running ? (
+                    <ListPlus size={18} aria-hidden="true" />
+                  ) : (
+                    <ArrowUp size={18} strokeWidth={2.3} aria-hidden="true" />
+                  )}
                 </button>
               )}
             </form>
@@ -640,9 +786,7 @@ export function MobileController({
                 <ul className="mob-task-list">
                   {roomTasks.map((t) => {
                     const canMerge =
-                      Boolean(t.worktreeBranch) &&
-                      !t.mergedAt &&
-                      t.status === "completed";
+                      Boolean(t.worktreeBranch) && !mergeBlockReason(t);
                     return (
                       <li key={t.id} className="mob-task-card">
                         <div className="mob-task-top">
@@ -668,6 +812,10 @@ export function MobileController({
                           {taskGoal(t, byId)}
                         </button>
                         <div className="mob-task-actions">
+                          <ReviewBadge
+                            task={t}
+                            onOpen={() => onOpenTaskDetail(t.id)}
+                          />
                           <Button
                             type="button"
                             variant="ghost"

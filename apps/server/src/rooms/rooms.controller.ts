@@ -310,6 +310,7 @@ export class RoomsController {
     }
     return this.runtimeService.dispatchTask(room, agent, {
       prompt: body.prompt,
+      hive: body.hive,
       routeMode: body.routeMode,
       parentTaskId: body.parentTaskId,
       mandate: body.mandate,
@@ -317,6 +318,9 @@ export class RoomsController {
       autoWakeLead: body.autoWakeLead,
       sessionId: sanitizeCliIdentifier(body.sessionId, 'sessionId'),
       dependsOn: body.dependsOn,
+      expectedFiles: body.expectedFiles,
+      verifyCommand: body.verifyCommand,
+      handoffNotes: body.handoffNotes,
       async: body.async ?? true,
     });
   }
@@ -554,6 +558,15 @@ export class RoomsController {
   getTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
     this.roomsService.getRoom(roomId);
     return this.runtimeService.getTaskOrThrow(roomId, taskId);
+  }
+
+  @Get('rooms/:roomId/tasks/:taskId/delivery')
+  getDeliverySummary(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+  ) {
+    this.roomsService.getRoom(roomId);
+    return this.runtimeService.getDeliverySummary(roomId, taskId);
   }
 
   @Get('rooms/:roomId/tasks/:taskId/detail')

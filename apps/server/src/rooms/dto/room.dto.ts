@@ -9,11 +9,12 @@ import {
   ValidateNested,
 } from 'class-validator';
 import type {
+  ApprovalPolicy,
   CliProvider,
   QuickPromptPreset,
   RoomConfig,
 } from '@agent-office/shared';
-import { CLI_PROVIDERS, ROOM_THEMES } from './constants';
+import { APPROVAL_POLICIES, CLI_PROVIDERS, ROOM_THEMES } from './constants';
 
 export class QuickPromptPresetDto implements QuickPromptPreset {
   @IsString()
@@ -78,6 +79,11 @@ export class UpdateRoomDto {
   @IsOptional()
   @IsBoolean()
   projectEnvironment?: boolean;
+
+  /** Workspace operation approval policy; `full_access` requires an explicit local grant. */
+  @IsOptional()
+  @IsIn(APPROVAL_POLICIES)
+  approvalPolicy?: ApprovalPolicy;
 
   @IsOptional()
   @IsString()

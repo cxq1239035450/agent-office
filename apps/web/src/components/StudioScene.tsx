@@ -42,19 +42,6 @@ interface Props {
   onEmptySeat?: (seatNumber: number) => void;
 }
 
-function previewState(
-  agent: AgentProfile,
-  lead: boolean,
-): { status: AgentWorkStatus; text: string } {
-  if (lead) return { status: "delegating", text: "统筹分工中" };
-  const sprite = agent.avatar?.sprite;
-  if (sprite === "writer") return { status: "writing", text: "撰写脚本" };
-  if (sprite === "designer") return { status: "writing", text: "设计界面" };
-  if (sprite === "editor") return { status: "idle", text: "待命" };
-  if (sprite === "ops") return { status: "waiting_approval", text: "待审批" };
-  return { status: "reading", text: "检索分析" };
-}
-
 const VIEW_X = 70;
 const VIEW_Y = 14;
 const SVG_W = 768;
@@ -97,16 +84,9 @@ interface EffectiveStatus {
 }
 
 function resolveEffectiveStatus(
-  agent: AgentProfile,
-  isLead: boolean,
-  preview: boolean,
   runtime: AgentRuntimeState | undefined,
   activeTask: TaskRecord | undefined,
 ): EffectiveStatus {
-  if (preview) {
-    const sample = previewState(agent, isLead);
-    return { status: sample.status, liveText: sample.text };
-  }
   const rtBusy =
     runtime && runtime.status !== "idle" && runtime.status !== "error";
   // A seat's runtime frame may still describe an earlier task; only trust it for the active one.
@@ -132,7 +112,7 @@ function resolveEffectiveStatus(
     }
     if (activeTask.status === "queued") {
       return {
-        status: "thinking",
+        status: "queued",
         liveText: "排队等待执行…",
         activeTask,
       };
@@ -155,7 +135,7 @@ function resolveEffectiveStatus(
 }
 
 const isWorkingStatus = (status: AgentWorkStatus) =>
-  status !== "idle" && status !== "error";
+  status !== "idle" && status !== "error" && status !== "queued";
 
 const LEFT_PLANT = isoPt(ORIGIN, 26, 376, 0);
 const RIGHT_PLANT = isoPt(ORIGIN, 380, 30, 0);
@@ -482,24 +462,16 @@ const DispatchLink = memo(function DispatchLink({
   slot,
   sender,
   agent,
-  preview,
   activeTask,
 }: {
   roomId: string;
   slot: SeatSlot;
   sender?: SeatSlot;
   agent: AgentProfile;
-  preview: boolean;
   activeTask?: TaskRecord;
 }) {
   const runtime = useAgentRuntime(roomId, agent.id);
-  const eff = resolveEffectiveStatus(
-    agent,
-    false,
-    preview,
-    runtime,
-    activeTask,
-  );
+  const eff = resolveEffectiveStatus(runtime, activeTask);
   if (!isWorkingStatus(eff.status) || !sender || sender === slot) return null;
   const [leadX, leadY] = isoPt(ORIGIN, sender.u + 10, sender.v - 4, 2);
   const [tx, ty] = isoPt(ORIGIN, slot.u, slot.v + 8, 2);
@@ -556,7 +528,6 @@ interface SeatStationProps {
   roomId: string;
   slot: SeatSlot;
   selected: boolean;
-  preview: boolean;
   activeTask?: TaskRecord;
   strike: number;
   menuOpen: boolean;
@@ -574,7 +545,6 @@ const SeatStation = memo(function SeatStation({
   roomId,
   slot,
   selected,
-  preview,
   activeTask,
   strike,
   menuOpen,
@@ -601,8 +571,7 @@ const SeatStation = memo(function SeatStation({
   const runtime = useAgentRuntime(roomId, agent?.id);
   const [sx, sy] = isoPt(ORIGIN, slot.u, slot.v, 0);
   const status = agent
-    ? resolveEffectiveStatus(agent, slot.isLead, preview, runtime, activeTask)
-        .status
+    ? resolveEffectiveStatus(runtime, activeTask).status
     : "idle";
   const isWorking = !!agent && isWorkingStatus(status);
   const spriteKey = agent
@@ -905,36 +874,22 @@ const SeatPill = memo(function SeatPill({
   const defaultModel = useOfficeStore(
     (s) => s.providerCatalog[agent.provider]?.defaultModel,
   );
-  const eff = resolveEffectiveStatus(
-    agent,
-    slot.isLead,
-    preview,
-    runtime,
-    activeTask,
-  );
+  const eff = resolveEffectiveStatus(runtime, activeTask);
   const status = eff.status;
   const text = eff.liveText;
   const isWorking = isWorkingStatus(status);
 
-  const shortModel =
-    agent.model?.trim() ||
-    (preview
-      ? agent.provider === "codex"
-        ? "gpt-6.2-astra"
-        : agent.provider === "antigravity"
-          ? "gemini-4-carbon"
-          : undefined
-      : defaultModel?.trim()) ||
-    ENGINE_LABELS[agent.provider];
+  const shortModel = agent.model?.trim() ||
+    (!preview && defaultModel?.trim()) || ENGINE_LABELS[agent.provider];
 
   const goal = eff.activeTask && taskGoal(eff.activeTask, tasks);
-  const subLineText = isWorking && !preview ? text : shortModel;
+  const subLineText = status === "queued" ? STATUS_LABELS.queued : isWorking ? text : shortModel;
   const hintTitle = `#${slot.seatNumber} ${agent.name} · ${agent.title}\n引擎: ${ENGINE_LABELS[agent.provider]} · ${engineTargetLabel(agent.provider)}: ${shortModel}\n状态: ${text}${preview ? "" : "\n（单击切换对话）"}`;
 
   return (
     <button
       type="button"
-      className={`iso-seat-pill is-two-line status-${status}${isWorking && !preview ? " is-working" : ""}${selected ? " is-selected" : ""}`}
+      className={`iso-seat-pill is-two-line status-${status}${isWorking ? " is-working" : ""}${selected ? " is-selected" : ""}`}
       style={pillPosition(slot)}
       aria-pressed={selected}
       aria-label={`#${slot.seatNumber} ${agent.name}，模型 ${shortModel}，${text}`}
@@ -1093,10 +1048,7 @@ export const StudioScene = memo(function StudioScene({
     agent ? activeTasks.find((t) => t.agentId === agent.id) : undefined;
   // Internal handoffs start at the previous participant. Direct chats have no lead dispatch.
   const senderFor = (task: TaskRecord | undefined) => {
-    if (
-      !preview &&
-      (task?.routeMode !== "delegated" || task.status === "queued")
-    )
+    if (task?.routeMode !== "delegated" || task.status === "queued")
       return undefined;
     const sourceId = task?.reviewOf ?? task?.reworkOf;
     const source = sourceId
@@ -1165,7 +1117,6 @@ export const StudioScene = memo(function StudioScene({
                   slot={slot}
                   sender={senderFor(taskFor(slot.agent))}
                   agent={slot.agent}
-                  preview={preview}
                   activeTask={taskFor(slot.agent)}
                 />
               ) : null,
@@ -1178,7 +1129,6 @@ export const StudioScene = memo(function StudioScene({
                 roomId={room.id}
                 slot={slot}
                 selected={!!slot.agent && selectedId === slot.agent.id}
-                preview={preview}
                 activeTask={taskFor(slot.agent)}
                 strike={slot.agent ? (strikes[slot.agent.id] ?? 0) : 0}
                 menuOpen={!!slot.agent && menuAgent?.id === slot.agent.id}

@@ -12,6 +12,14 @@ import type {
   RoomConfig,
   TaskRecord,
 } from "@agent-office/shared";
+import {
+  Circle,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  SquarePen,
+} from "lucide-react";
+import { recentGoals } from "./memberWorkbenchModel";
 import { Icon, type IconName } from "./Icon";
 import {
   Tooltip,
@@ -60,6 +68,7 @@ export interface WorkspaceSidebarProps {
   onRoom: (id: string) => void;
   onAgent: (roomId: string, agentId: string) => void;
   onInspect: (tab: InspectorTab) => void;
+  onRecent: (task: TaskRecord) => void;
   onCreate: () => void;
   onOpenPalette: () => void;
   onTogglePreview: () => void;
@@ -70,6 +79,8 @@ export interface WorkspaceSidebarProps {
   onRemoveRoom?: (roomId: string) => void;
   onOpenLibrary?: () => void;
   onOpenLan?: () => void;
+  pendingApprovalCount?: number;
+  onOpenApprovals?: () => void;
 }
 
 const tools: [InspectorTab, IconName, string][] = [
@@ -109,6 +120,7 @@ const STATUS_LABEL: Partial<
   Record<AgentWorkStatus, { label: string; tone: string }>
 > = {
   thinking: { label: "思考中", tone: "busy" },
+  queued: { label: "排队中", tone: "queued" },
   reading: { label: "阅读中", tone: "busy" },
   writing: { label: "编写中", tone: "busy" },
   running_cmd: { label: "执行中", tone: "busy" },
@@ -203,21 +215,24 @@ function FolderActivity({ room }: { room: RoomConfig }) {
   // A string selector keeps the subscription stable, so unrelated frames do not re-render the row.
   const summary = useOfficeStore((state) => {
     let busy = 0;
+    let queued = 0;
     let approval = 0;
     let error = 0;
     for (const agent of room.agents) {
       const status = state.agentStates[memberKey(room.id, agent.id)]?.status;
       if (status === "waiting_approval") approval += 1;
+      else if (status === "queued") queued += 1;
       else if (status === "error") error += 1;
       else if (status && BUSY_STATUSES.has(status)) busy += 1;
     }
-    return `${busy}:${approval}:${error}`;
+    return `${busy}:${approval}:${error}:${queued}`;
   });
-  const [busy, approval, error] = summary.split(":").map(Number);
+  const [busy, approval, error, queued] = summary.split(":").map(Number);
   const parts = [
     approval && `${approval} 位待审批`,
     error && `${error} 位异常`,
     busy && `${busy} 位运行中`,
+    queued && `${queued} 位排队中`,
   ].filter(Boolean);
   if (!parts.length) return null;
   // Show the item that most needs attention; the tooltip lists the full breakdown.
@@ -225,7 +240,9 @@ function FolderActivity({ room }: { room: RoomConfig }) {
     ? ["approval", `${approval} 待审批`]
     : error
       ? ["error", `${error} 异常`]
-      : ["busy", `${busy} 运行中`];
+      : busy
+        ? ["busy", `${busy} 运行中`]
+        : ["queued", `${queued} 排队中`];
   return (
     <span
       className="sb-member-status"
@@ -366,6 +383,7 @@ export function WorkspaceSidebar({
   onRoom,
   onAgent,
   onInspect,
+  onRecent,
   onCreate,
   onOpenPalette,
   onTogglePreview,
@@ -374,6 +392,8 @@ export function WorkspaceSidebar({
   onRemoveRoom,
   onOpenLibrary,
   onOpenLan,
+  pendingApprovalCount = 0,
+  onOpenApprovals,
 }: WorkspaceSidebarProps) {
   const navRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
@@ -397,6 +417,7 @@ export function WorkspaceSidebar({
   const { setFolder, togglePin, setSort, setOrder, markSeen, setSidebarWidth } =
     useUiPrefs.getState();
   const q = normalize(query);
+  const recent = useMemo(() => recentGoals(rooms, tasks), [rooms, tasks]);
 
   const activity = useMemo(() => {
     const lastResult = new Map<string, string>();
@@ -428,10 +449,11 @@ export function WorkspaceSidebar({
     : undefined;
   // Viewing a member reads its results, including ones that finish while it stays open.
   useEffect(() => {
-    if (activeKey) markSeen(activeKey);
-  }, [activeKey, activeResult, markSeen]);
+    if (!preview && activeKey) markSeen(activeKey);
+  }, [activeKey, activeResult, markSeen, preview]);
 
   const isUnread = (roomId: string, agentId: string) => {
+    if (preview) return false;
     const key = memberKey(roomId, agentId);
     const result = activity.lastResult.get(key);
     return Boolean(
@@ -566,6 +588,19 @@ export function WorkspaceSidebar({
             >
               <Icon name="search" size={17} />
             </button>
+            {onOpenApprovals && pendingApprovalCount > 0 && (
+              <button
+                type="button"
+                className="sb-rail-pending"
+                aria-label={`待我处理（${pendingApprovalCount} 条待确认）`}
+                title={`待我处理（${pendingApprovalCount} 条待确认）`}
+                disabled={preview}
+                onClick={onOpenApprovals}
+              >
+                <Icon name="shield" size={17} />
+                <span aria-hidden="true">{pendingApprovalCount}</span>
+              </button>
+            )}
             {tools.map(([tab, icon, label]) => (
               <Tooltip key={tab}>
                 <TooltipTrigger asChild>
@@ -620,12 +655,12 @@ export function WorkspaceSidebar({
           <div className="sb-nav">
             <button
               type="button"
-              className="sb-nav-row"
+              className="sb-nav-row sb-create"
               disabled={preview}
               title={preview ? "预览模式不可新建" : "新建工作区"}
               onClick={onCreate}
             >
-              <Icon name="plus" size={15} />
+              <SquarePen size={17} aria-hidden="true" />
               <span>新建工作区</span>
             </button>
             <button
@@ -638,18 +673,69 @@ export function WorkspaceSidebar({
               <span>搜索</span>
               <kbd>Ctrl K</kbd>
             </button>
-            {tools.map(([tab, icon, label]) => (
+            {onOpenApprovals && (
               <button
-                key={tab}
                 type="button"
-                className="sb-nav-row"
-                disabled={!selectedRoom || (preview && tab !== "overview")}
-                onClick={() => onInspect(tab)}
+                className={`sb-nav-row${pendingApprovalCount > 0 ? " is-pending-inbox" : ""}`}
+                disabled={preview}
+                title={
+                  pendingApprovalCount > 0
+                    ? `有 ${pendingApprovalCount} 条待确认审批`
+                    : "暂无待处理审批"
+                }
+                onClick={onOpenApprovals}
               >
-                <Icon name={icon} size={15} />
-                <span>{label}</span>
+                <Icon name="shield" size={15} />
+                <span>待我处理</span>
+                {pendingApprovalCount > 0 && (
+                  <strong className="sb-pending-pill">
+                    {pendingApprovalCount}
+                  </strong>
+                )}
               </button>
-            ))}
+            )}
+            <button
+              type="button"
+              className="sb-nav-row"
+              disabled={!selectedRoom}
+              onClick={() => onInspect("overview")}
+            >
+              <Icon name="clock" size={17} />
+              <span>任务动态</span>
+            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="sb-nav-row"
+                  aria-label="更多工具"
+                >
+                  <Icon name="layers" size={17} />
+                  <span>更多工具</span>
+                  <Icon name="chevron-right" size={14} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                side="right"
+                sideOffset={5}
+                className="w-44"
+              >
+                {tools.slice(1).map(([tab, icon, label]) => (
+                  <DropdownMenuItem
+                    key={tab}
+                    disabled={!selectedRoom || preview}
+                    onSelect={() => onInspect(tab)}
+                  >
+                    <Icon name={icon} size={16} />
+                    {label}
+                  </DropdownMenuItem>
+                ))}
+                {preview && (
+                  <DropdownMenuLabel>退出预览后可用</DropdownMenuLabel>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
           <label className="sb-search">
             <Icon name="search" size={14} />
@@ -965,6 +1051,37 @@ export function WorkspaceSidebar({
                   </div>
                 ))}
             </section>
+            {!q && recent.length > 0 && (
+              <section className="sb-recent" aria-label="最近任务">
+                <h2>最近任务</h2>
+                {recent.map(({ task, state, roomName }) => {
+                  const Status =
+                    state === "进行中"
+                      ? CircleDashed
+                      : state === "已完成"
+                        ? CircleCheck
+                        : state === "已取消"
+                          ? Circle
+                          : CircleAlert;
+                  const label = `${roomName} · ${task.agentName} · ${state} · ${task.prompt}`;
+                  return (
+                    <button
+                      type="button"
+                      key={task.id}
+                      className="sb-recent-row"
+                      data-state={state}
+                      title={label}
+                      aria-label={label}
+                      onClick={() => onRecent(task)}
+                    >
+                      <Status aria-hidden="true" size={16} />
+                      <span>{task.prompt}</span>
+                      <Icon name="chevron-right" size={14} />
+                    </button>
+                  );
+                })}
+              </section>
+            )}
           </div>
           <div className="sb-footer">
             {!preview && (

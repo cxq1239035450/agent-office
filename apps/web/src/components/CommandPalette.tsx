@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { RoomConfig, TaskRecord } from "@agent-office/shared";
 import { Icon, type IconName } from "./Icon";
 import { buildingFloors } from "../game/buildingModel";
+import { taskGoal } from "./taskPresentation";
 import "../styles/commandPalette.css";
 
 export interface PaletteCommand {
@@ -42,6 +43,7 @@ const GROUP_LIMIT = 8;
 const TASK_STATUS: Record<string, string> = {
   queued: "排队中",
   running: "运行中",
+  waiting_approval: "待审批",
   completed: "已完成",
   failed: "失败",
   cancelled: "已取消",
@@ -127,16 +129,19 @@ export function CommandPalette({
         ),
       );
     }
+    const tasksById = new Map(tasks.map((task) => [task.id, task]));
     push(
       [...tasks]
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .filter((t) => match(t.prompt, t.agentName, t.summary))
+        .filter((t) =>
+          match(taskGoal(t, tasksById), t.prompt, t.agentName, t.summary),
+        )
         .slice(0, q ? GROUP_LIMIT : 6)
         .map((task) => ({
           key: `task:${task.roomId}:${task.id}`,
           group: "最近任务",
           icon: "clock" as const,
-          label: task.prompt.replace(/\s+/g, " "),
+          label: taskGoal(task, tasksById).replace(/\s+/g, " "),
           detail: `${roomName.get(task.roomId) ?? ""} · ${task.agentName}`,
           hint: TASK_STATUS[task.status] ?? task.status,
           run: () => onTask(task),
@@ -162,15 +167,22 @@ export function CommandPalette({
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!enabled.length) return;
       const step = e.key === "ArrowDown" ? 1 : -1;
       const index = current ? enabled.indexOf(current) : -1;
       setActive((index + step + enabled.length) % enabled.length);
-    } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+    } else if (e.key === "Home" && enabled.length) {
       e.preventDefault();
-      runEntry(current);
+      setActive(0);
+    } else if (e.key === "End" && enabled.length) {
+      e.preventDefault();
+      setActive(enabled.length - 1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (!e.repeat) runEntry(current);
     }
   };
 

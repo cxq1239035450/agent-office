@@ -3,6 +3,7 @@ import type { CliProvider } from './workspace.js';
 /** Real-time activity state driving 2.5D character animations and status badges. */
 export type AgentWorkStatus =
   | 'idle'
+  | 'queued'
   | 'thinking'
   | 'reading'
   | 'writing'

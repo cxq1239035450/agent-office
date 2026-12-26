@@ -1,4 +1,5 @@
 import type {
+  ApprovalPolicy,
   CliProvider,
   LessonEntry,
   McpServerConfig,
@@ -11,6 +12,11 @@ import type {
  * The `satisfies` + exhaustiveness checks below fail compilation if a union member is added there
  * without updating the list here.
  */
+export const APPROVAL_POLICIES = [
+  'ask',
+  'auto',
+  'full_access',
+] as const satisfies readonly ApprovalPolicy[];
 export const CLI_PROVIDERS = [
   'antigravity',
   'codex',
@@ -44,6 +50,7 @@ type AssertExhaustive<Union, Listed> = [Exclude<Union, Listed>] extends [never]
   ? true
   : never;
 const exhaustive: [
+  AssertExhaustive<ApprovalPolicy, (typeof APPROVAL_POLICIES)[number]>,
   AssertExhaustive<CliProvider, (typeof CLI_PROVIDERS)[number]>,
   AssertExhaustive<RoomConfig['theme'], (typeof ROOM_THEMES)[number]>,
   AssertExhaustive<TaskRouteMode, (typeof TASK_ROUTE_MODES)[number]>,
@@ -52,7 +59,7 @@ const exhaustive: [
     (typeof MCP_TRANSPORTS)[number]
   >,
   AssertExhaustive<LessonEntry['kind'], (typeof LESSON_KINDS)[number]>,
-] = [true, true, true, true, true];
+] = [true, true, true, true, true, true];
 void exhaustive;
 
 export function isCliProvider(value: unknown): value is CliProvider {

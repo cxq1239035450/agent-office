@@ -1,14 +1,21 @@
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import type { RoomConfig, TaskRecord } from "@agent-office/shared";
 import { useOfficeStore } from "../store/officeStore";
-import { AgentFeedbackPanel } from "./AgentFeedbackPanel";
-import { FilesLogsTab } from "./FilesLogsTab";
 import { Icon, type IconName } from "./Icon";
 import { StudioTaskPanel } from "./StudioTaskPanel";
 import { Button } from "./ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
-import { WorkflowPanel } from "./WorkflowPanel";
 import "../styles/inspector.css";
+
+const AgentFeedbackPanel = lazy(() =>
+  import("./AgentFeedbackPanel").then(({ AgentFeedbackPanel }) => ({ default: AgentFeedbackPanel })),
+);
+const FilesLogsTab = lazy(() =>
+  import("./FilesLogsTab").then(({ FilesLogsTab }) => ({ default: FilesLogsTab })),
+);
+const WorkflowPanel = lazy(() =>
+  import("./WorkflowPanel").then(({ WorkflowPanel }) => ({ default: WorkflowPanel })),
+);
 
 export type InspectorTab = "overview" | "feedback" | "workflows" | "files";
 
@@ -133,6 +140,7 @@ export function InspectorDrawer({
             <StudioTaskPanel
               room={room}
               tasks={tasks}
+              selectedAgentId={selectedAgentId}
               loading={tasksLoading}
               error={tasksError}
               preview={preview}
@@ -163,7 +171,7 @@ export function InspectorDrawer({
           )}
         </TabsContent>
         {room && !preview && (
-          <>
+          <Suspense fallback={<div className="studio-panel-empty" role="status">正在加载面板…</div>}>
             <TabsContent
               className="drawer-body"
               value="feedback"
@@ -175,6 +183,7 @@ export function InspectorDrawer({
                 selectedAgentId={selectedAgentId}
                 onSelectAgent={onSelectAgent}
                 onOpenTaskDetail={onOpenTaskDetail}
+                onInspectDiff={onInspectDiff}
               />
             </TabsContent>
             <TabsContent
@@ -202,7 +211,7 @@ export function InspectorDrawer({
                 onOpenTaskDetail={onOpenTaskDetail}
               />
             </TabsContent>
-          </>
+          </Suspense>
         )}
       </Tabs>
     </aside>

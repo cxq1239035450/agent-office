@@ -1,7 +1,171 @@
 .studio-task-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 17px;
+}
+
+/* Codex-style selected member context header card */
+.focus-member-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+}
+
+.focus-member-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.focus-member-avatar {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--avatar-bg-default);
+}
+
+.focus-member-avatar:is(
+  [data-sprite='lead'],
+  [data-sprite='editor'],
+  [data-sprite='analyst']
+) {
+  background: var(--avatar-bg-warm);
+}
+
+.focus-member-avatar:is(
+  [data-sprite='designer'],
+  [data-sprite='reviewer'],
+  [data-sprite='pm']
+) {
+  background: var(--avatar-bg-violet);
+}
+
+.focus-member-avatar:is(
+  [data-sprite='writer'],
+  [data-sprite='ops'],
+  [data-sprite='researcher']
+) {
+  background: var(--avatar-bg-mint);
+}
+
+.focus-member-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.focus-member-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.focus-member-title strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-member-title span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-member-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-member-badge {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+}
+
+.focus-member-badge[data-status='completed'] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.focus-member-badge[data-status='running'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.focus-member-badge[data-status='waiting_approval'] {
+  background: var(--amber-soft);
+  color: var(--accent-amber);
+}
+
+.focus-member-badge[data-status='failed'],
+.focus-member-badge[data-status='stalled'] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.focus-member-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.focus-member-branch code {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-member-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.focus-member-actions .tl-file-chip:first-child {
+  padding-inline: 8px;
+  border-color: var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+}
+
+.role-progress li.is-selected > :is(button, div) {
+  background: var(--accent-soft);
 }
 
 .role-progress {
@@ -22,7 +186,7 @@
   padding: 3px 0;
   list-style: none;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 15px;
 }
 .role-progress summary strong {
   font-weight: 600;
@@ -52,15 +216,16 @@
 
 .role-progress li > :is(button, div) {
   width: 100%;
-  padding: 6px;
-  border-radius: 5px;
+  padding: 9px 6px;
+  border-radius: 7px;
   background: none;
   border: 0;
   text-align: left;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.55;
 }
 
+.role-progress li + li { border-top: 1px solid var(--border-subtle); }
 .role-progress button:hover {
   background: var(--bg-card-hover);
 }
@@ -106,7 +271,7 @@
 }
 
 .role-progress-goal {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
 }
 .role-progress :is(.is-busy, .is-attention) .role-progress-goal {
@@ -157,6 +322,11 @@
   color: var(--text-secondary);
 }
 
+.role-idle button:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
 .tl-header {
   display: flex;
   align-items: center;
@@ -167,7 +337,7 @@
 }
 
 .tl-header h2 {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text-main);
   letter-spacing: -0.1px;
@@ -184,8 +354,9 @@
   gap: 2px;
 }
 
+.tl-filter { padding: 2px; border-radius: 8px; background: var(--bg-card); }
 .tl-filter button {
-  height: 24px;
+  height: 26px;
   padding: 0 8px;
   border: 0;
   border-radius: 5px;
@@ -201,8 +372,9 @@
 }
 
 .tl-filter button[aria-pressed='true'] {
-  background: var(--bg-card-hover);
-  color: var(--text-main);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-sm);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -230,9 +402,9 @@
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--danger-soft);
-  border: 1px solid var(--danger-soft);
+  border: 1px solid var(--danger-border);
   color: var(--danger);
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -275,7 +447,7 @@
 .tl-item {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
-  column-gap: 8px;
+  column-gap: 12px;
 }
 
 .tl-rail {
@@ -340,7 +512,7 @@
 }
 
 .tl-body {
-  padding-bottom: 15px;
+  padding-bottom: 20px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -375,9 +547,9 @@
   border: 0;
   background: none;
   overflow-wrap: anywhere;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.35;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.45;
   color: var(--text-main);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -491,6 +663,17 @@ button.tl-title:hover {
 
 .tl-summary.is-error {
   color: var(--danger);
+}
+
+@container (width >= 400px) {
+  .role-progress summary, .tl-header h2 { font-size: 17px; }
+  .role-progress-head strong { font-size: 16px; }
+  .tl-title { font-size: 15px; }
+  .role-progress-goal { font-size: 14px; }
+  .tl-summary, .tl-file-chip, .tl-heading time, .tl-filter button { font-size: 13px; }
+  .role-status { font-size: 14px; }
+  .role-progress small, .role-progress summary span { font-size: 12px; }
+  .tl-node { width: 17px; height: 17px; }
 }
 
 .tl-empty {

@@ -14,6 +14,10 @@ import {
   resolveSafeCliBinary,
   sanitizeCliIdentifier,
 } from '../common/fs-safety';
+import {
+  approvalPolicyPromptNotice,
+  resolveApprovalPolicy,
+} from '../common/approval-policy';
 import { scratchEnv, scratchNotice } from './task-scratch';
 import { getServerSessionToken } from '../common/local-auth';
 import {
@@ -225,8 +229,8 @@ function handleCodexJsonLine(
         /^.*__/,
         '',
       );
-      if (toolName === 'delegate_task') {
-        emitter.emit('delegating', '分派子任务给专员...', trimmed);
+      if (toolName === 'delegate_task' || toolName === 'delegate_batch') {
+        emitter.emit('delegating', toolName === 'delegate_batch' ? '蜂巢模式 · 分派并行任务' : '分派子任务给专员…', trimmed);
       } else {
         emitter.emit('calling_mcp', `调用工具: ${toolName}`, trimmed);
       }
@@ -291,6 +295,10 @@ export class CodexAdapter extends BaseCliAdapter {
     onOutput?: HeartbeatListener,
   ): Promise<RunTaskResult> {
     const review = request.readOnlyReview === true;
+    const policy = resolveApprovalPolicy(request.room);
+    const policyNotice = review
+      ? undefined
+      : approvalPolicyPromptNotice(policy);
     const cwd = request.workingDir ?? request.room.folderPath;
 
     const sections = [
@@ -310,6 +318,7 @@ export class CodexAdapter extends BaseCliAdapter {
               : request.memoryContext,
           ]
         : []),
+      ...(policyNotice ? [policyNotice] : []),
       ...(request.mandate ? [`[Mandate / 授权边界]\n${request.mandate}`] : []),
       ...(!review && request.teamBrief ? [request.teamBrief] : []),
       ...(!review && request.priorSummary && !request.sessionId
@@ -349,16 +358,17 @@ export class CodexAdapter extends BaseCliAdapter {
       '-c',
       'features.unbounded_connection_retries=false',
     ];
+    const fullAccess = !review && policy === 'full_access';
     const args = safeSessionId
       ? [
           'exec',
-          '-s',
-          'workspace-write',
+          ...(fullAccess ? [] : ['-s', 'workspace-write']),
           ...mcpOverrides,
           ...connectionOverrides,
           'resume',
           '--trust',
           '--skip-git-repo-check',
+          ...(fullAccess ? ['--dangerously-bypass-approvals-and-sandbox'] : []),
           ...modelFlags,
           '--json',
           safeSessionId,
@@ -369,8 +379,11 @@ export class CodexAdapter extends BaseCliAdapter {
             ? ['-a', 'never', 'exec', '--ephemeral']
             : ['exec', '--trust']),
           '--skip-git-repo-check',
-          '-s',
-          review ? 'read-only' : 'workspace-write',
+          ...(review
+            ? ['-s', 'read-only']
+            : fullAccess
+              ? ['--dangerously-bypass-approvals-and-sandbox']
+              : ['-s', 'workspace-write']),
           ...mcpOverrides,
           ...connectionOverrides,
           ...modelFlags,

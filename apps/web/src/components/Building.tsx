@@ -104,8 +104,6 @@ const BuildingDesk = memo(function BuildingDesk({
   agent,
   x,
   y,
-  previewActive,
-  preview,
   selected,
   onAgent,
 }: {
@@ -114,17 +112,11 @@ const BuildingDesk = memo(function BuildingDesk({
   agent: AgentProfile;
   x: number;
   y: number;
-  previewActive: boolean;
-  preview: boolean;
   selected: boolean;
   onAgent: (room: string, agent: string) => void;
 }) {
   const runtime = useAgentRuntime(roomId, agent.id);
-  const status = preview
-    ? previewActive
-      ? "writing"
-      : "idle"
-    : (runtime?.status ?? "idle");
+  const status = runtime?.status ?? "idle";
   const spriteKey = resolveSpriteKey(
     agent.avatar?.sprite,
     agent.roleType,
@@ -147,7 +139,7 @@ const BuildingDesk = memo(function BuildingDesk({
         scale={0.78}
         occupied
         spriteId={spriteKey}
-        active={status !== "idle"}
+        active={status !== "idle" && status !== "queued" && status !== "error"}
         selected={selected}
       />
     </g>
@@ -174,7 +166,7 @@ export const Building = memo(function Building({
           <Character id="lead" size={82} />
           <h2>暂无工作区</h2>
           <p>创建一个工作区，开启 2.5D 数字办公大楼</p>
-          <button type="button" className="btn btn-primary" onClick={onCreate}>
+          <button type="button" className="btn btn-primary" disabled={preview} onClick={onCreate}>
             <Icon name="plus" size={15} />
             <span>新建工作区</span>
           </button>
@@ -510,7 +502,7 @@ export const Building = memo(function Building({
                   );
                 })()}
 
-                {deskItems.map(({ agent, u, v }, idx) => {
+                {deskItems.map(({ agent, u, v }) => {
                   const [dx, dy] = isoPt(origin, u, v, z0);
                   return (
                     <BuildingDesk
@@ -520,8 +512,6 @@ export const Building = memo(function Building({
                       agent={agent}
                       x={dx}
                       y={dy}
-                      previewActive={idx < 2}
-                      preview={preview}
                       selected={selected && selectedAgentId === agent.id}
                       onAgent={onAgent}
                     />

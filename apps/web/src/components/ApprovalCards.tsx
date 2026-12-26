@@ -31,6 +31,7 @@ function ApprovalCountdown({ expiresAt }: { expiresAt?: string }) {
 interface Props {
   preview: boolean;
   roomName: string;
+  previewMessage?: string;
   approvals: ApprovalRequest[];
   /** 批注由父组件持有，切换抽屉页签导致本组件卸载时不会丢失已输入内容。 */
   notes: Record<string, string>;
@@ -42,6 +43,7 @@ interface Props {
 export function ApprovalCards({
   preview,
   roomName,
+  previewMessage,
   approvals,
   notes,
   onNoteChange,
@@ -56,7 +58,7 @@ export function ApprovalCards({
             待确认审批
           </div>
           <div className="approval-card-desc">
-            部署 {roomName} 构建产物与对外发布变更
+            {previewMessage ?? `部署 ${roomName} 构建产物与对外发布变更`}
           </div>
           <div className="approval-card-actions">
             <Button

@@ -3,14 +3,14 @@
   align-items: center;
   justify-self: start;
   width: fit-content;
-  padding: 3px 7px;
+  padding: 2px 7px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
   line-height: 16px;
   color: var(--text-secondary);
-  background: #f1f5f9;
+  background: var(--bg-card);
 }
 button.review-badge:hover {
   border-color: currentColor;
@@ -20,12 +20,12 @@ button.review-badge:hover {
   background: var(--accent-soft);
 }
 .review-badge[data-review='passed'] {
-  color: #047857;
-  background: #ecfdf5;
+  color: var(--success);
+  background: var(--success-soft);
 }
 .review-badge:is([data-review='pending'], [data-review='stale']) {
-  color: #92400e;
-  background: #fef3c7;
+  color: var(--accent-amber);
+  background: var(--amber-soft);
 }
 .review-badge:is(
   [data-review='failed'],
@@ -60,7 +60,7 @@ button.review-badge:hover {
   color: var(--danger);
 }
 .review-filters [data-group='passed'] b {
-  color: #047857;
+  color: var(--success);
 }
 .review-filters button:is(:hover, [aria-pressed='true']),
 .workflow-templates button:is(:hover, [aria-pressed='true']) {

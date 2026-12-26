@@ -3,6 +3,7 @@ import type {
   AgentMemorySnapshot,
   AgentProfile,
   ApprovalDecision,
+  ApprovalPolicy,
   ApprovalRequest,
   CliProvider,
   DispatchTaskRequest,
@@ -20,6 +21,7 @@ import type {
   RunTaskResult,
   SkillAssignment,
   TaskDetailResponse,
+  DeliverySummary,
   TaskLogRecallResult,
   TaskRecord,
   TerminalSessionSummary,
@@ -153,7 +155,8 @@ async function request<T>(
     method === 'PUT' ||
     method === 'PATCH' ||
     method === 'DELETE';
-  const needsToken = (isMutating || opts?.requireToken) && !opts?.skipTokenBootstrap;
+  const needsToken =
+    (isMutating || opts?.requireToken) && !opts?.skipTokenBootstrap;
 
   const token = needsToken ? await ensureSessionToken() : clientSessionToken;
   const callerHeaders =
@@ -337,6 +340,7 @@ export const api = {
       name?: string;
       description?: string;
       projectEnvironment?: boolean;
+      approvalPolicy?: ApprovalPolicy;
       previewUrl?: string;
       quickPrompts?: QuickPromptPreset[];
       theme?: RoomConfig['theme'];
@@ -515,6 +519,11 @@ export const api = {
     ),
   getTask: (roomId: string, taskId: string) =>
     request<TaskRecord>(`/api/rooms/${roomId}/tasks/${taskId}`),
+  getDeliverySummary: (roomId: string, taskId: string, signal?: AbortSignal) =>
+    request<DeliverySummary>(
+      `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/delivery`,
+      { signal },
+    ),
   getTaskDetail: (roomId: string, taskId: string, signal?: AbortSignal) =>
     request<TaskDetailResponse>(`/api/rooms/${roomId}/tasks/${taskId}/detail`, {
       signal,

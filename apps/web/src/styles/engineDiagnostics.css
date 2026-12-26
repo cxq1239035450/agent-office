@@ -22,18 +22,19 @@
   max-height: 92dvh;
   padding: 0;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: 16px;
   background: var(--bg-panel);
   color: var(--text-main);
   box-shadow: var(--shadow-lg);
   overflow: auto;
 }
 .engine-diagnostics::backdrop {
-  background: rgb(15 23 42 / 36%);
+  background: var(--backdrop);
+  backdrop-filter: blur(3px);
 }
 .engine-diagnostics-body {
   display: grid;
-  gap: 16px;
+  gap: 14px;
   padding: 20px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -47,15 +48,25 @@
   justify-content: space-between;
   gap: 8px;
 }
+.engine-diagnostics-heading {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.engine-diagnostics-footer {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
 .engine-diagnostics h2 {
   margin: 0;
   font-size: 16px;
+  font-weight: 650;
 }
 .engine-diagnostics-switch {
   display: flex;
-  gap: 4px;
-  padding: 4px;
-  background: var(--bg-card-hover);
+  gap: 3px;
+  padding: 3px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }
 .engine-diagnostics-switch button {
@@ -64,11 +75,16 @@
   background: transparent;
   color: var(--text-secondary);
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.engine-diagnostics-switch button:hover {
+  color: var(--text-main);
 }
 .engine-diagnostics-switch button[aria-pressed='true'] {
   background: var(--bg-panel);
-  color: var(--accent);
+  color: var(--text-main);
   font-weight: 600;
   box-shadow: var(--shadow-sm);
 }
@@ -83,7 +99,8 @@
   justify-content: flex-start;
 }
 .engine-diagnostics .engine-diagnostics-hint {
-  background: var(--bg-card);
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   border-radius: var(--radius-sm);
   padding: 10px 12px;

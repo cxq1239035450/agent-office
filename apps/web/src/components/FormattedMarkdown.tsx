@@ -2,8 +2,33 @@ import type { ReactNode } from "react";
 import "../styles/memoryModal.css";
 
 function renderInlineFormatting(text: string): ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const parts = text.split(
+    /(\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`)/g,
+  );
   return parts.map((part, idx) => {
+    const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (linkMatch) {
+      const [, rawLabel, href] = linkMatch;
+      const label = rawLabel.replace(/^`|`$/g, "");
+      if (/^https?:\/\//i.test(href)) {
+        return (
+          <a
+            key={idx}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="md-link"
+          >
+            {label}
+          </a>
+        );
+      }
+      return (
+        <code key={idx} className="md-inline-code md-file-ref" title={href}>
+          {label}
+        </code>
+      );
+    }
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return <strong key={idx}>{part.slice(2, -2)}</strong>;
     }
@@ -116,6 +141,30 @@ export function FormattedMarkdown({ content }: { content: string }) {
         ),
       );
       i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push(<hr key={`hr-${i}`} className="md-hr" />);
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith("> ")) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i += 1;
+      }
+      blocks.push(
+        <blockquote key={`q-${i}`} className="md-quote">
+          {quoteLines.map((ql, qIdx) => (
+            <p key={qIdx}>{renderInlineFormatting(ql)}</p>
+          ))}
+        </blockquote>,
+      );
       continue;
     }
 

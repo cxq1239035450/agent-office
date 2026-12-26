@@ -38,7 +38,7 @@ export function usePanelCollapse() {
   const [rightCollapsed, setRightCollapsed] = useState(
     () =>
       window.matchMedia(COMPACT_LAYOUT_QUERY).matches ||
-      readPersistedBool(RIGHT_COLLAPSED_KEY, false),
+      readPersistedBool(RIGHT_COLLAPSED_KEY, true),
   );
 
   useEffect(() => {
@@ -50,7 +50,7 @@ export function usePanelCollapse() {
     };
     const collapse = () => {
       setRightCollapsed(
-        compact.matches || readPersistedBool(RIGHT_COLLAPSED_KEY, false),
+        compact.matches || readPersistedBool(RIGHT_COLLAPSED_KEY, true),
       );
     };
     compact.addEventListener('change', collapse);
