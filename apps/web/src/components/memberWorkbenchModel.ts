@@ -38,6 +38,7 @@ export function needsAttention(task: TaskRecord): boolean {
   if (
     task.status === 'failed' ||
     task.status === 'stalled' ||
+    task.status === 'interrupted' ||
     task.status === 'waiting_approval'
   )
     return true;

@@ -16,6 +16,8 @@ type Diagnostic =
   | 'error';
 
 const guidance = {
+  claude:
+    '请安装 Claude Code，或将 AGENT_OFFICE_CLAUDE_BIN 指向本机的 claude 可执行文件。',
   antigravity:
     '确认已安装 Antigravity CLI，并在启动后端的终端运行 agy --version。',
   codex: '确认已安装 Codex CLI，并在启动后端的终端运行 codex --version。',
@@ -58,6 +60,9 @@ export async function safeProbe(adapter: CliRuntimeAdapter): Promise<
     ) {
       diagnostic = 'models_unverified';
       reason = '未能获取模型列表，当前使用本地预设。请检查网络和账号后重试。';
+    } else if (probe.available && adapter.provider === 'claude') {
+      reason =
+        '模型列表为 Claude Code 别名，实际可用模型由账号和 CLI 设置决定。';
     } else if (probe.available && adapter.provider === 'factory') {
       reason =
         '模型目录来自本机 Droid；实际调用需要有效的 Factory 登录或 FACTORY_API_KEY。';
@@ -68,7 +73,9 @@ export async function safeProbe(adapter: CliRuntimeAdapter): Promise<
       } else if (/不支持.*headless/.test(message)) {
         diagnostic = 'incompatible';
         reason =
-          '当前 Droid 不支持所需的 headless JSON 模式，请更新 Factory CLI。';
+          adapter.provider === 'claude'
+            ? '请更新 Claude Code，以支持流式输出、受限复查及 MCP 配置。'
+            : '当前 Droid 不支持所需的 headless JSON 模式，请更新 Factory CLI。';
       } else {
         reason = guidance[adapter.provider];
       }

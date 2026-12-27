@@ -2,7 +2,7 @@
   "name": "agent-office",
   "version": "0.1.0",
   "private": true,
-  "description": "Multi-workspace agent office with built-in workflows and Codex, Antigravity, and Factory CLI execution engines",
+  "description": "Multi-workspace agent office with built-in workflows and Codex, Claude Code, Antigravity, and Factory CLI execution engines",
   "packageManager": "pnpm@10.34.0",
   "engines": {
     "node": ">=22.12.0"
@@ -20,6 +20,12 @@
     "typecheck": "pnpm --filter @agent-office/shared build && pnpm -r typecheck",
     "build:test": "pnpm --filter @agent-office/shared --filter @agent-office/server --filter @agent-office/orchestrator-mcp build",
     "test": "pnpm build:test && pnpm test:only",
+    "build:e2e": "pnpm build:test && pnpm --filter @agent-office/web build",
+    "test:e2e": "pnpm build:e2e && pnpm test:e2e:only",
+    "test:e2e:only": "playwright test",
+    "test:claude": "pnpm build:test && node --test tests/cli/claude.test.mjs",
+    "docs:screenshots": "pnpm build:e2e && node -e \"process.env.AGENT_OFFICE_SCREENSHOTS='1';require('node:child_process').execSync('pnpm exec playwright test --grep read-only',{stdio:'inherit'})\"",
+    "test:desktop": "pnpm --filter @agent-office/desktop bundle && node --test tests/desktop/*.test.mjs",
     "test:only": "node --require ./tests/git-test-context.cjs --experimental-strip-types --test tests/*.test.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -28,6 +34,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.58.2",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.0",

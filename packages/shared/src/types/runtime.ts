@@ -11,7 +11,9 @@ import type {
   CollaborationTrace,
 } from './collaboration.js';
 
+/** Interrupted runs keep their checkout and require an explicit decision before another attempt. */
 export type TaskStatus =
+  | 'interrupted'
   | 'queued'
   | 'running'
   | 'waiting_approval'
@@ -315,6 +317,8 @@ export interface DispatchTaskResponse {
 }
 
 export interface RunTaskRequest {
+  /** Persist the native CLI session as soon as it is known, including before an unexpected exit. */
+  onSessionId?: (id: string) => void;
   /** Set internally for version-bound reviews and stateless, read-only collaboration stages. */
   readOnlyReview?: boolean;
   taskId?: string;

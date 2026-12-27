@@ -1,3 +1,4 @@
+import { CLI_PROVIDERS } from '@agent-office/shared';
 import {
   BadRequestException,
   Body,
@@ -77,11 +78,11 @@ export class RoomsController {
       return {
         ok: true,
         sessionToken: getServerSessionToken(),
-        providers: cached ?? {
-          antigravity: { available: false },
-          codex: { available: false },
-          factory: { available: false },
-        },
+        providers:
+          cached ??
+          Object.fromEntries(
+            CLI_PROVIDERS.map((id) => [id, { available: false }]),
+          ),
       };
     }
     const providers = await this.runtimeService.checkProviders(refresh === '1');
@@ -615,6 +616,25 @@ export class RoomsController {
       task.id,
       task.worktreePath,
       task.worktreeBranch,
+    );
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/resume')
+  resumeTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
+    return this.runtimeService.resumeTask(
+      this.roomsService.getRoom(roomId),
+      taskId,
+    );
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/dismiss')
+  dismissInterrupted(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+  ) {
+    return this.runtimeService.dismissInterrupted(
+      this.roomsService.getRoom(roomId),
+      taskId,
     );
   }
 

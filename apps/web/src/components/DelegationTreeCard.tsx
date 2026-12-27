@@ -62,6 +62,13 @@ interface Props {
 
 function ChildStatusBadge({ task }: { task: TaskRecord }) {
   const handoff = !isActiveTask(task) ? reviewHandoff(task) : undefined;
+  if (task.status === "interrupted")
+    return (
+      <span className="dtree-status is-warning">
+        <AlertCircle size={13} aria-hidden="true" />
+        已中断
+      </span>
+    );
   if (task.status === "waiting_approval") {
     return (
       <span className="dtree-status is-warning">
@@ -326,7 +333,9 @@ function DelegationChildRow({
                 )}
                 {note && !liveHint && (
                   <span className="dtree-note" title={note}>
-                    {(child.worktreeBranch || hasChangedFiles || hasIntegrated) &&
+                    {(child.worktreeBranch ||
+                      hasChangedFiles ||
+                      hasIntegrated) &&
                       "· "}
                     {note}
                   </span>

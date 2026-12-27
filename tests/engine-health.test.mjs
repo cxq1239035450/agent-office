@@ -61,6 +61,16 @@ test('an explicit health refresh retries login, tolerates a broken peer, and str
         : { available: true };
     },
   });
+  runtime.setAdapter('claude', {
+    provider: 'claude',
+    async checkAvailable() {
+      return {
+        available: true,
+        version: '2.1.0 (Claude Code)',
+        models: [{ id: 'sonnet', label: 'Claude Sonnet' }],
+      };
+    },
+  });
   runtime.setAdapter('factory', {
     provider: 'factory',
     async checkAvailable() {
@@ -89,6 +99,8 @@ test('an explicit health refresh retries login, tolerates a broken peer, and str
   const first = await controller.health();
   assert.equal(first.providers.codex.diagnostic, 'error');
   assert.equal(first.providers.antigravity.diagnostic, 'login_required');
+  assert.equal(first.providers.claude.diagnostic, 'detected');
+  assert.equal(first.providers.claude.models[0].id, 'sonnet');
   assert.equal(first.providers.factory.diagnostic, 'detected');
   assert.equal(first.providers.factory.version, 'v1.2.3');
   assert.equal(first.providers.factory.models[1].label, 'model-b');

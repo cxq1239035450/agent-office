@@ -92,6 +92,73 @@ function fixture(t) {
   return { root, store, gateway, watchdog, runtime, worktree, room, agent };
 }
 
+test('a live CLI announces a durable checkpoint before its final frame', async (t) => {
+  const { runtime, store, room, agent } = fixture(t);
+  let proceed;
+  const held = new Promise((resolve) => {
+    proceed = resolve;
+  });
+  runtime.setAdapter('codex', {
+    async runTask(req) {
+      req.onSessionId('early-session');
+      await held;
+      return { success: true, output: 'done' };
+    },
+  });
+  const { task } = await runtime.dispatchTask(room, agent, {
+    async: true,
+    isolateWorktree: false,
+    prompt: 'stream session',
+  });
+  try {
+    await waitFor(
+      () => store.getTask(task.id).sessionId === 'early-session',
+      'checkpoint was not written',
+    );
+    assert.equal(store.getTask(task.id).status, 'running');
+  } finally {
+    proceed();
+  }
+  await waitFor(
+    () => store.getTask(task.id).status === 'completed',
+    'task did not complete',
+  );
+  assert.equal(store.getTask(task.id).sessionId, 'early-session');
+});
+
+test('cleanup cannot remove an interrupted worktree using an older task sharing its checkout', async (t) => {
+  const { runtime, store, room, agent, worktree, root } = fixture(t);
+  let removed = false;
+  worktree.removeWorktree = async () => {
+    removed = true;
+    return { removed: true };
+  };
+  const now = new Date().toISOString();
+  const saved = {
+    roomId: room.id,
+    agentId: agent.id,
+    agentName: agent.name,
+    provider: agent.provider,
+    routeMode: 'pass_through',
+    worktreePath: join(root, 'tree'),
+    prompt: 'preserve changes',
+    createdAt: now,
+    heartbeatAt: now,
+  };
+  store.createTask({ ...saved, id: 'previous', status: 'completed' });
+  store.createTask({ ...saved, id: 'current', status: 'interrupted' });
+  await assert.rejects(
+    runtime.cleanupTaskWorktree(room, 'previous'),
+    /中断任务/,
+  );
+  assert.equal(removed, false);
+  runtime.dismissInterrupted(room, 'current');
+  assert.equal(
+    (await runtime.cleanupTaskWorktree(room, 'previous')).removed,
+    true,
+  );
+});
+
 test('simultaneous same-agent dispatches serialize and preserve session handoff', async (t) => {
   const { runtime, room, agent } = fixture(t);
   let active = 0,

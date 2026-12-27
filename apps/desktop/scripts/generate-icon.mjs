@@ -62,9 +62,7 @@ export function ensureIcons() {
   generateIcons();
 }
 
-export function generateIcons() {
-  mkdirSync(resourcesDir, { recursive: true });
-  const size = 256;
+function renderPng(size) {
   const raw = Buffer.alloc(size * (1 + size * 4));
 
   // Scale 28x28 prism coordinates into 256x256
@@ -83,8 +81,8 @@ export function generateIcons() {
 
       for (const ox of [0.25, 0.75]) {
         for (const oy of [0.25, 0.75]) {
-          const px = x + ox;
-          const py = y + oy;
+          const px = ((x + ox) * 256) / size;
+          const py = ((y + oy) * 256) / size;
 
           if (!pointInRoundedRect(px, py, 14, 14, 228, 228, 52)) {
             continue;
@@ -174,7 +172,14 @@ export function generateIcons() {
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
 
-  writeFileSync(pngPath, pngBuf);
+  return pngBuf;
+}
+
+export function generateIcons() {
+  mkdirSync(resourcesDir, { recursive: true });
+  // Electron Builder derives the macOS and Linux icon sets from this full-resolution artwork.
+  writeFileSync(pngPath, renderPng(1024));
+  const pngBuf = renderPng(256);
 
   // Wrap 256x256 PNG inside standard Windows .ico container
   const icoHeader = Buffer.alloc(6);

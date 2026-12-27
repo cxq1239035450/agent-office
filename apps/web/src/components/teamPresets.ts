@@ -1,3 +1,5 @@
+import { normalizeReviewModelKey } from '@agent-office/shared';
+export { normalizeReviewModelKey };
 import type {
   AgentProfile,
   CharacterPresetId,
@@ -31,7 +33,8 @@ export const TEAM_PRESETS: readonly TeamPresetTemplate[] = [
     id: 'fullstack-squad',
     name: '全栈研发小队',
     badge: '前端 + 后端 + 测试',
-    description: '适合功能开发、联调与回归验证，支持主管并行拆单与独立质量复查。',
+    description:
+      '适合功能开发、联调与回归验证，支持主管并行拆单与独立质量复查。',
     members: [
       {
         name: '林前端',
@@ -146,31 +149,15 @@ export interface PlannedTeamAddition {
 }
 
 const norm = (value: string) => value.trim().toLocaleLowerCase();
-const STRONG_REVIEW_MODEL_RE =
-  /(?:opus|pro|carbon|astra|max|o3|o1|reasoning)/i;
+const STRONG_REVIEW_MODEL_RE = /(?:opus|pro|carbon|astra|max|o3|o1|reasoning)/i;
 const FAST_CODING_MODEL_RE =
   /(?:sonnet|codex|sol|neon|flash|mini|terra|haiku)/i;
 const PROVIDER_FALLBACK_ORDER: readonly CliProvider[] = [
   'codex',
   'factory',
   'antigravity',
+  'claude',
 ];
-
-/**
- * Mirrors server `quality-review.ts` model normalization so preset auto-assignment
- * guarantees two models are recognized as genuinely distinct by independent review.
- */
-export function normalizeReviewModelKey(model?: string): string | undefined {
-  const id = model
-    ?.trim()
-    .toLowerCase()
-    .replace(/^(openai|anthropic|google)\//, '')
-    .replace(/-(none|low|medium|high|xhigh|max)$/, '');
-  if (!id || /^(custom:|auto$|default$)|(?:^|-)latest(?:-|$)/i.test(id)) {
-    return undefined;
-  }
-  return id;
-}
 
 function extractProviders(
   source: ProviderCatalogSource,
@@ -247,9 +234,7 @@ function resolveRoleModels(
       leadCandidate ??
       primaryModels[0];
 
-    const remaining = primaryModels.filter(
-      (m) => m.key !== reviewerChoice.key,
-    );
+    const remaining = primaryModels.filter((m) => m.key !== reviewerChoice.key);
     const workerChoice =
       remaining.find((m) => FAST_CODING_MODEL_RE.test(m.id)) ?? remaining[0];
 

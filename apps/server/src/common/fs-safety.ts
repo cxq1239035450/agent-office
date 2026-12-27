@@ -1,3 +1,4 @@
+import { CLI_ENGINES } from '@agent-office/shared';
 import { BadRequestException } from '@nestjs/common';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -376,7 +377,8 @@ export interface ResolvedCliBinary {
   useShell: boolean;
 }
 
-type CliBinName = 'agy' | 'codex' | 'droid';
+const cliBinaries = Object.values(CLI_ENGINES);
+type CliBinName = (typeof cliBinaries)[number]['binary'];
 
 /**
  * Results (including "not found") are cached. The TTL keeps a CLI installed while the server is
@@ -407,14 +409,8 @@ export function clearCliBinaryCache(): void {
 }
 
 function cliEnvOverride(binName: CliBinName): string {
-  return (
-    (binName === 'agy'
-      ? process.env.AGENT_OFFICE_AGY_BIN
-      : binName === 'droid'
-        ? process.env.AGENT_OFFICE_FACTORY_BIN
-        : process.env.AGENT_OFFICE_CODEX_BIN
-    )?.trim() ?? ''
-  );
+  const engine = cliBinaries.find((e) => e.binary === binName);
+  return engine ? (process.env[engine.env]?.trim() ?? '') : '';
 }
 
 function whereSync(binName: string, timeout: number): string | undefined {
@@ -512,14 +508,14 @@ export function resolveSafeCliBinary(
 }
 
 /**
- * Resolves `agy`, `codex`, `droid` and `git` with async `where.exe` calls so later spawns hit a
+ * Resolves `agy`, `codex`, `droid`, `claude` and `git` with async `where.exe` calls so later spawns hit a
  * warm cache instead of blocking the event loop. Safe to call more than once.
  */
 export async function warmCliBinaryCache(): Promise<void> {
   await Promise.all([
-    refreshCliBinary('agy', cliEnvOverride('agy')),
-    refreshCliBinary('codex', cliEnvOverride('codex')),
-    refreshCliBinary('droid', cliEnvOverride('droid')),
+    ...cliBinaries.map(({ binary }) =>
+      refreshCliBinary(binary, cliEnvOverride(binary)),
+    ),
     warmGitBinary(),
   ]);
 }
@@ -545,6 +541,16 @@ function lookupCliBinary(
   }
 
   if (process.platform !== 'win32') {
+    if (binName === 'claude') {
+      const installed = join(homedir(), '.local', 'bin', 'claude');
+      if (
+        existsSync(installed) &&
+        !(process.env.PATH ?? '')
+          .split(':')
+          .some((dir) => dir && existsSync(join(dir, binName)))
+      )
+        return { command: installed, useShell: false };
+    }
     return { command: binName, useShell: false };
   }
 
@@ -561,7 +567,7 @@ function lookupCliBinary(
       (c) =>
         c.toLowerCase().endsWith('.cmd') || c.toLowerCase().endsWith('.bat'),
     );
-    if (cmdHit && binName !== 'droid') {
+    if (cmdHit && binName !== 'droid' && binName !== 'claude') {
       if (binName === 'codex') {
         const nativeExe = resolveCodexNativeFromPrefix(dirname(cmdHit));
         if (nativeExe) return { command: nativeExe, useShell: false };
@@ -591,6 +597,12 @@ function lookupCliBinary(
       const hit = agyCandidates.find((c) => existsSync(c));
       if (hit) return { command: hit, useShell: false };
     }
+  } else if (binName === 'claude') {
+    const hit = [
+      join(process.env.USERPROFILE || homedir(), '.local', 'bin', 'claude.exe'),
+      ...cliRoots.map((dir) => join(dir, 'claude.exe')),
+    ].find((path) => existsSync(path));
+    if (hit) return { command: hit, useShell: false };
   } else if (binName === 'droid') {
     // The official Windows installer uses %USERPROFILE%/bin. Factory Desktop
     // also ships a native binary; prefer it over shell wrappers from npm.
@@ -780,7 +792,7 @@ export function buildEnvWithGit(
     if (gitBin.includes('\\')) {
       extraDirs.push(dirname(gitBin));
     }
-    for (const cliName of ['agy', 'codex', 'droid'] as const) {
+    for (const { binary: cliName } of cliBinaries) {
       const resolved = resolveSafeCliBinary(cliName);
       if (resolved.command.includes('\\')) {
         extraDirs.push(dirname(resolved.command));

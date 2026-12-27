@@ -12,10 +12,15 @@ import {
 } from 'electron';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { desktopCollaborationPrefs } from './collaboration-prefs';
+import { DesktopAlerts } from './notifications';
+import {
+  desktopCollaborationPrefs,
+  desktopAlertPreferences,
+} from './collaboration-prefs';
 import { isAbsolute, join, resolve } from 'node:path';
 
 let mainWindow: BrowserWindow | null = null;
+const alerts = new DesktopAlerts(() => mainWindow, restoreWindow);
 let serverProcess: ChildProcess | null = null;
 let isQuitting = false;
 let stoppingServer = false;
@@ -62,7 +67,11 @@ function updateTerminalCount(count: number) {
   terminalCount = count;
   if (!count && !mainWindow?.isVisible()) {
     // Keep the restore action available if the last CLI exits while hidden.
-    tray?.setToolTip('Agent Office');
+    tray?.setToolTip(
+      alerts.count
+        ? 'Agent Office · ' + alerts.count + ' 项待处理'
+        : 'Agent Office',
+    );
     return;
   }
   if (!count) {
@@ -85,7 +94,10 @@ function updateTerminalCount(count: number) {
         ]),
       );
     }
-    tray.setToolTip(`Agent Office · ${count} 个终端正在运行`);
+    tray.setToolTip(
+      `Agent Office · ${count} 个终端正在运行` +
+        (alerts.count ? ' · ' + alerts.count + ' 项待处理' : ''),
+    );
   } catch (error) {
     destroyTray();
     console.warn('[desktop] 系统托盘不可用', error);
@@ -436,6 +448,26 @@ function isExistingDirectory(targetPath: string): boolean {
 }
 
 function registerIpcHandlers(): void {
+  const trustedMain = (event: IpcMainInvokeEvent) =>
+    isTrustedSender(event) && event.senderFrame === event.sender.mainFrame;
+  const notificationPrefs = desktopAlertPreferences(app.getPath('userData'));
+  ipcMain.handle('desktop:read-notifications', (event) =>
+    trustedMain(event) ? notificationPrefs.read() : null,
+  );
+  ipcMain.handle(
+    'desktop:save-notifications',
+    (event, prefs: unknown) =>
+      trustedMain(event) && notificationPrefs.save(prefs),
+  );
+  ipcMain.handle('desktop:attention', (event, count: unknown) => {
+    if (!trustedMain(event)) return;
+    alerts.update(count);
+    if (tray) updateTerminalCount(terminalCount);
+  });
+  ipcMain.handle('desktop:notify', (event, value: unknown) => {
+    if (!trustedMain(event)) return false;
+    return alerts.show(value, resolveIconPath());
+  });
   const preferences = desktopCollaborationPrefs(app.getPath('userData'));
   ipcMain.handle('desktop:read-collaboration', (event) => {
     if (!isTrustedSender(event) || event.senderFrame !== event.sender.mainFrame)
@@ -579,6 +611,8 @@ async function createMainWindow(): Promise<void> {
     window.show();
   });
 
+  window.on('focus', () => window.flashFrame(false));
+
   window.on('close', (event) => {
     if (isQuitting || !terminalCount) return;
     event.preventDefault();
@@ -607,7 +641,10 @@ async function createMainWindow(): Promise<void> {
   });
 
   window.on('closed', () => {
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === window) {
+      mainWindow = null;
+      alerts.clear();
+    }
   });
 
   window.webContents.on('will-navigate', guardNavigation);
@@ -662,6 +699,7 @@ if (!gotLock) {
       return;
     }
     isQuitting = true;
+    alerts.clear();
     destroyTray();
     if (serverProcess) {
       event.preventDefault();

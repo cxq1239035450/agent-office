@@ -1,0 +1,141 @@
+name: Desktop packages
+
+on:
+  push:
+    tags: ['v*']
+    branches: ['feat/**', 'release/**']
+
+# A feature push containing [desktop] exercises exactly the same checks as a
+# tag. Only a verified version tag can reach the write-enabled job.
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[desktop]')
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[desktop]')
+    name: Package ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: macos-15
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x64
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+      - name: Build the embedded server, MCP, web UI and Electron
+        run: pnpm --filter @agent-office/desktop bundle
+      - name: Verify terminal reconnection against the bundled server
+        env:
+          AGENT_OFFICE_TEST_BUNDLE: '1'
+        run: node --require ./tests/git-test-context.cjs --experimental-strip-types --test tests/member-terminal.test.mjs
+      - name: Package for the native runner
+        shell: bash
+        run: |
+          args=()
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            args+=("-c.mac.identity=-")
+          fi
+          pnpm --filter @agent-office/desktop exec electron-builder --publish never "${args[@]}"
+      - name: Start the packaged desktop and verify native IPC
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) binary='apps/desktop/release/win-unpacked/Agent Office.exe' ;;
+            macOS)   candidates=(apps/desktop/release/mac*/"Agent Office.app/Contents/MacOS/Agent Office")
+                     binary="${candidates[0]}" ;;
+            Linux)   binary='apps/desktop/release/linux-unpacked/agent-office' ;;
+          esac
+          test -f "$binary"
+          export AGENT_OFFICE_TEST_EXECUTABLE="$(node -p 'require("node:path").resolve(process.argv[1])' "$binary")"
+          if [[ "$RUNNER_OS" == 'Linux' ]]; then
+            xvfb-run -a node --test tests/desktop/*.test.mjs
+          else
+            node --test tests/desktop/*.test.mjs
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.target }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/*.dmg
+
+  checksums:
+    needs: [verify, package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: assets
+          merge-multiple: true
+      - name: Verify version, target list and release notes
+        shell: bash
+        run: |
+          tag="v$(node -p 'require("./apps/desktop/package.json").version')"
+          test "$tag" = "v$(node -p 'require("./package.json").version')"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "$tag"; fi
+          test -s "docs/releases/$tag.md"
+          cd assets
+          base="Agent-Office-${tag#v}"
+          expected=("$base-windows-x64-setup.exe" "$base-windows-x64-portable.exe" "$base-linux-x64.AppImage" "$base-macos-arm64.dmg" "$base-macos-x64.dmg")
+          test "$(find . -type f | wc -l)" -eq "${#expected[@]}"
+          for asset in "${expected[@]}"; do test -s "$asset"; done
+          sha256sum "${expected[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-checksums
+          path: assets/SHA256SUMS.txt
+          retention-days: 7
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: checksums
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: assets
+          merge-multiple: true
+      - name: Publish the checked assets as a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd assets && sha256sum -c SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+            --title "Agent Office $GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md" assets/*

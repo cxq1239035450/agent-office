@@ -484,18 +484,20 @@ export class FactoryAdapter implements CliRuntimeAdapter {
           !review &&
           typeof value.session_id === 'string' &&
           identifier.test(value.session_id)
-        )
-          sessionId = value.session_id;
-        if (
-          value.type !== 'tool_call' &&
-          value.type !== 'tool_result'
         ) {
+          if (sessionId !== value.session_id)
+            request.onSessionId?.(value.session_id);
+          sessionId = value.session_id;
+        }
+        if (value.type !== 'tool_call' && value.type !== 'tool_result') {
           const nestedInit = record(value.init) ? value.init : undefined;
           const nestedResult = record(value.result) ? value.result : undefined;
           const observedModel =
             (typeof value.model === 'string' && value.model.trim()) ||
-            (typeof nestedInit?.model === 'string' && nestedInit.model.trim()) ||
-            (typeof nestedResult?.model === 'string' && nestedResult.model.trim()) ||
+            (typeof nestedInit?.model === 'string' &&
+              nestedInit.model.trim()) ||
+            (typeof nestedResult?.model === 'string' &&
+              nestedResult.model.trim()) ||
             '';
           if (observedModel && identifier.test(observedModel)) {
             detectedModel = observedModel;
@@ -576,6 +578,14 @@ export class FactoryAdapter implements CliRuntimeAdapter {
       // stdin avoids prompt quoting on every platform, including quotes/newlines/metacharacters.
       child.stdin.end(prompt + '\n');
     });
+  }
+
+  /** Stop native Droid children during server shutdown, including pending tool requests. */
+  async stopAll(): Promise<void> {
+    for (const active of this.active.values()) {
+      active.cancelled = true;
+      this.stopProcess(active.child);
+    }
   }
 
   async stopTask(

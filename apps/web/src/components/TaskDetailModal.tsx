@@ -1,4 +1,11 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   RoomConfig,
   TaskDetailResponse,
@@ -9,6 +16,7 @@ import type {
 import { ChevronRight } from "lucide-react";
 import { api, isAbortError } from "../api/client";
 import { useOfficeStore } from "../store/officeStore";
+import { InterruptedTask } from "./InterruptedTask";
 import { Character } from "./Character";
 import { FormattedMarkdown } from "./FormattedMarkdown";
 import { intermediateMessages } from "./agentFeedbackModel";
@@ -64,6 +72,7 @@ const STATUS_TEXT: Record<TaskStatus, string> = {
   completed: "执行完成",
   failed: "失败",
   stalled: "超时中止",
+  interrupted: "已中断",
   cancelled: "已取消",
 };
 
@@ -77,7 +86,8 @@ function lineageTone(status?: TaskStatus): string {
   if (status === "completed") return "is-completed";
   if (status === "running") return "is-running";
   if (status === "failed" || status === "stalled") return "is-failed";
-  if (status === "waiting_approval") return "is-warning";
+  if (status === "waiting_approval" || status === "interrupted")
+    return "is-warning";
   return "is-muted";
 }
 
@@ -519,74 +529,86 @@ export function TaskDetailModal({
             <div className="memory-empty">正在读取完整任务报告…</div>
           ) : tab === "report" && detail ? (
             <div className="task-detail-sections">
-              {lineage && lineage.hasLinks && (() => {
-                const stages: Array<{
-                  key: string;
-                  label: string;
-                  nodes: LineageDisplayNode[];
-                }> = [];
-                if (lineage.origins.length > 0) {
+              {detail.task.status === "interrupted" && (
+                <InterruptedTask
+                  task={detail.task}
+                  onOpen={onOpen}
+                  onChanged={() => {
+                    onTasksChanged();
+                    void fetchDetail(true);
+                  }}
+                />
+              )}
+              {lineage &&
+                lineage.hasLinks &&
+                (() => {
+                  const stages: Array<{
+                    key: string;
+                    label: string;
+                    nodes: LineageDisplayNode[];
+                  }> = [];
+                  if (lineage.origins.length > 0) {
+                    stages.push({
+                      key: "origins",
+                      label: "上级 / 来源",
+                      nodes: lineage.origins,
+                    });
+                  }
+                  if (lineage.upstreams.length > 0) {
+                    stages.push({
+                      key: "upstreams",
+                      label: "前置依赖",
+                      nodes: lineage.upstreams,
+                    });
+                  }
                   stages.push({
-                    key: "origins",
-                    label: "上级 / 来源",
-                    nodes: lineage.origins,
+                    key: "current",
+                    label: "当前任务",
+                    nodes: [lineage.current],
                   });
-                }
-                if (lineage.upstreams.length > 0) {
-                  stages.push({
-                    key: "upstreams",
-                    label: "前置依赖",
-                    nodes: lineage.upstreams,
-                  });
-                }
-                stages.push({
-                  key: "current",
-                  label: "当前任务",
-                  nodes: [lineage.current],
-                });
-                if (lineage.followUps.length > 0) {
-                  stages.push({
-                    key: "followups",
-                    label: "后续传递",
-                    nodes: lineage.followUps,
-                  });
-                }
-                return (
-                  <section
-                    className="task-detail-box task-lineage-card"
-                    aria-label="任务传递链路"
-                  >
-                    <div className="task-detail-box-label">任务传递链路</div>
-                    <div className="task-lineage-flow">
-                      {stages.map((stage, idx) => (
-                        <Fragment key={stage.key}>
-                          {idx > 0 && (
-                            <ChevronRight
-                              size={15}
-                              className="task-lineage-arrow"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <div className="task-lineage-stage">
-                            <span className="task-lineage-stage-label">
-                              {stage.label}
-                            </span>
-                            <div className="task-lineage-nodes">
-                              {stage.nodes.map((node) => (
-                                <LineageNodeCard
-                                  key={`${stage.key}:${node.id}`}
-                                  node={node}
-                                  onOpen={onOpen}
-                                />
-                              ))}
+                  if (lineage.followUps.length > 0) {
+                    stages.push({
+                      key: "followups",
+                      label: "后续传递",
+                      nodes: lineage.followUps,
+                    });
+                  }
+                  return (
+                    <section
+                      className="task-detail-box task-lineage-card"
+                      aria-label="任务传递链路"
+                    >
+                      <div className="task-detail-box-label">任务传递链路</div>
+                      <div className="task-lineage-flow">
+                        {stages.map((stage, idx) => (
+                          <Fragment key={stage.key}>
+                            {idx > 0 && (
+                              <ChevronRight
+                                size={15}
+                                className="task-lineage-arrow"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <div className="task-lineage-stage">
+                              <span className="task-lineage-stage-label">
+                                {stage.label}
+                              </span>
+                              <div className="task-lineage-nodes">
+                                {stage.nodes.map((node) => (
+                                  <LineageNodeCard
+                                    key={`${stage.key}:${node.id}`}
+                                    node={node}
+                                    onOpen={onOpen}
+                                  />
+                                ))}
+                              </div>
                             </div>
-                          </div>
-                        </Fragment>
-                      ))}
-                    </div>
-                  </section>
-                );
-              })()}
+                          </Fragment>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })()}
               <TaskReviewPanel
                 task={detail.task}
                 busy={loading || submitting}
@@ -729,7 +751,9 @@ export function TaskDetailModal({
                           {deliveryReport.risks && (
                             <div className="task-handoff-section">
                               <strong>待决风险与后续</strong>
-                              <FormattedMarkdown content={deliveryReport.risks} />
+                              <FormattedMarkdown
+                                content={deliveryReport.risks}
+                              />
                             </div>
                           )}
                         </div>

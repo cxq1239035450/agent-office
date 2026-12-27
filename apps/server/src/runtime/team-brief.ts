@@ -12,6 +12,7 @@ const STATUS_LABELS: Record<TaskRecord['status'], string> = {
   completed: '已完成',
   failed: '失败',
   stalled: '已卡住',
+  interrupted: '已中断',
   cancelled: '已取消',
 };
 
@@ -101,7 +102,10 @@ export function cleanMarkdownFieldValue(raw: string | undefined): string {
   // Unwrap leading paired emphasis (e.g. `**完成**`, `**受阻** — 原因`, `**无**（已通过）`).
   for (let i = 0; i < 3; i += 1) {
     const next = text
-      .replace(/^\*\*([^*\n]+?)\*\*(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/, '$1')
+      .replace(
+        /^\*\*([^*\n]+?)\*\*(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/,
+        '$1',
+      )
       .replace(/^__([^_\n]+?)__(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/, '$1')
       .replace(
         /^\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/,

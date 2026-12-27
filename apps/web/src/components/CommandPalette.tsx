@@ -48,6 +48,7 @@ const TASK_STATUS: Record<string, string> = {
   failed: "失败",
   cancelled: "已取消",
   stalled: "已停滞",
+  interrupted: "已中断",
 };
 
 /** Ctrl/⌘+K launcher: one list for commands, rooms, members and recent tasks. */

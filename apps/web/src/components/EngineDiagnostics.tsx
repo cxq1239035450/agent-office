@@ -103,11 +103,14 @@ export function EngineDiagnostics({
   const fallback =
     provider === "antigravity" &&
     (!probe?.available || probe.diagnostic === "models_unverified");
-  const source = fallback
-    ? "本地预设"
-    : provider === "codex"
-      ? "本地配置与预设"
-      : "本机 CLI";
+  const source =
+    provider === "claude"
+      ? "Claude Code 模型别名"
+      : fallback
+        ? "本地预设"
+        : provider === "codex"
+          ? "本地配置与预设"
+          : "本机 CLI";
   const recent = latestResults(preview ? [] : tasks, provider);
   const hint = healthFailed
     ? "请确认 Agent Office 后端正在运行，然后重新检测。"

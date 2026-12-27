@@ -22,6 +22,7 @@ export const TASK_LABELS: Record<TaskStatus, string> = {
   completed: '执行完成',
   failed: '失败',
   stalled: '超时中止',
+  interrupted: '已中断',
   cancelled: '已取消',
 };
 

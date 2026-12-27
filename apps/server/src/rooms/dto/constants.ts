@@ -17,11 +17,8 @@ export const APPROVAL_POLICIES = [
   'auto',
   'full_access',
 ] as const satisfies readonly ApprovalPolicy[];
-export const CLI_PROVIDERS = [
-  'antigravity',
-  'codex',
-  'factory',
-] as const satisfies readonly CliProvider[];
+import { CLI_PROVIDERS } from '@agent-office/shared';
+export { CLI_PROVIDERS };
 export const ROOM_THEMES = [
   'modern',
   'retro',

@@ -1,5 +1,59 @@
 /** Local CLI used to execute a task; the built-in workflow service handles orchestration. */
-export type CliProvider = 'antigravity' | 'codex' | 'factory';
+export const CLI_ENGINES = {
+  codex: {
+    label: 'Codex CLI',
+    binary: 'codex',
+    env: 'AGENT_OFFICE_CODEX_BIN',
+    mcp: 'file',
+    readOnly: true,
+    resume: true,
+  },
+  antigravity: {
+    label: 'Antigravity CLI',
+    binary: 'agy',
+    env: 'AGENT_OFFICE_AGY_BIN',
+    mcp: 'file',
+    readOnly: true,
+    resume: true,
+  },
+  factory: {
+    label: 'Factory CLI',
+    binary: 'droid',
+    env: 'AGENT_OFFICE_FACTORY_BIN',
+    mcp: 'file',
+    readOnly: true,
+    resume: true,
+  },
+  claude: {
+    label: 'Claude Code',
+    binary: 'claude',
+    env: 'AGENT_OFFICE_CLAUDE_BIN',
+    mcp: 'flag',
+    readOnly: true,
+    resume: true,
+  },
+} as const;
+
+/** Supported engine keys in UI order. */
+export type CliProvider = keyof typeof CLI_ENGINES;
+export const CLI_PROVIDERS = Object.keys(CLI_ENGINES) as CliProvider[];
+
+/** Treat provider aliases and reasoning levels as one model when assigning an independent reviewer. */
+export function normalizeReviewModelKey(model?: string): string | undefined {
+  const id = model
+    ?.trim()
+    .toLowerCase()
+    .replace(/^(openai|anthropic|google)\//, '')
+    .replace(/-(none|low|medium|high|xhigh|max)$/, '');
+  if (!id || /^(custom:|auto$|default$)|(?:^|-)latest(?:-|$)/i.test(id))
+    return undefined;
+  // Claude Code accepts moving aliases. They cannot prove independence from a specific release of that family.
+  const claude =
+    /^(?:claude-(?:\d+(?:[.-]\d+)*-)?)?(sonnet|opus|haiku)(?:-[\d.-]+)?(?:\[1m\])?$/.exec(
+      id,
+    );
+  return claude ? 'claude-' + claude[1] : id;
+}
 
 /**
  * Workspace operation approval policy (Codex-style 3-tier permission selector):
@@ -24,6 +78,7 @@ export const CLI_EFFORTS = {
     'persistent',
   ],
   antigravity: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   factory: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
 } as const satisfies Record<CliProvider, readonly string[]>;
 

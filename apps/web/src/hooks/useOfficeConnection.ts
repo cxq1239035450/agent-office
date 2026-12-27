@@ -205,9 +205,13 @@ export function useOfficeConnection(
             const task = current?.tasks.find((t) => t.id === event.taskId);
             if (
               !task ||
-              !['completed', 'failed', 'cancelled', 'stalled'].includes(
-                task.status,
-              )
+              ![
+                'completed',
+                'failed',
+                'cancelled',
+                'stalled',
+                'interrupted',
+              ].includes(task.status)
             ) {
               useOfficeStore.getState().pushEvent(event as OfficeEvent);
             }

@@ -6,6 +6,9 @@ release/
 build/
 data/
 coverage/
+.qa-shots/
+playwright-report/
+test-results/
 apps/web/public/
 apps/server/a/
 apps/desktop/resources/

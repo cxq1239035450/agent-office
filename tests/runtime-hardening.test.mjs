@@ -272,8 +272,8 @@ test('expired CLI entries are served stale while an async refresh runs', async (
   );
   assert.equal(
     fsSafety.getCliBinaryResolutionCount(),
-    start + 3,
-    'warm-up resolves codex and droid once each and reuses the pending agy refresh',
+    start + 4,
+    'warm-up resolves codex, claude and droid once each and reuses the pending agy refresh',
   );
 });
 

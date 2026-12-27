@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { normalizeReviewModelKey as modelId } from '@agent-office/shared';
 import type {
   AgentProfile,
   DispatchTaskRequest,
@@ -36,18 +37,6 @@ export function hasReviewRole(agent: AgentProfile): boolean {
       agent.name + ' ' + agent.title,
     )
   );
-}
-
-/** Provider aliases and different reasoning budgets do not prove two independent models. */
-function modelId(model?: string): string | undefined {
-  const id = model
-    ?.trim()
-    .toLowerCase()
-    .replace(/^(openai|anthropic|google)\//, '')
-    .replace(/-(none|low|medium|high|xhigh|max)$/, '');
-  if (!id || /^(custom:|auto$|default$)|(?:^|-)latest(?:-|$)/i.test(id))
-    return undefined;
-  return id;
 }
 
 function report(output: string) {
@@ -280,9 +269,7 @@ export class QualityReview {
     const model = modelId(task.model);
     const otherReviewRoles = room.agents.filter(
       (a) =>
-        hasReviewRole(a) &&
-        a.id !== task.agentId &&
-        a.id !== room.leadAgentId,
+        hasReviewRole(a) && a.id !== task.agentId && a.id !== room.leadAgentId,
     );
     const dedicatedReviewer = otherReviewRoles.find(
       (a) => modelId(a.model) && modelId(a.model) !== model,

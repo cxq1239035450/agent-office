@@ -1,10 +1,14 @@
 name: CI
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -23,6 +27,8 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # pnpm version comes from the root package.json `packageManager` field.
       - uses: pnpm/action-setup@v4
@@ -66,3 +72,20 @@ jobs:
       - name: Build desktop bundle
         if: matrix.os == 'ubuntu-latest'
         run: pnpm --filter @agent-office/desktop bundle
+
+      - name: Install Chromium
+        if: matrix.os == 'ubuntu-latest'
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Exercise the production UI, API, restart, and Git
+        if: matrix.os == 'ubuntu-latest'
+        run: pnpm test:e2e:only
+
+      - name: Save failing browser traces
+        if: failure() && matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 5

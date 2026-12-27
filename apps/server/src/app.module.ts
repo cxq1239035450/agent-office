@@ -9,7 +9,6 @@ import { TerminalGateway } from './terminal/terminal.gateway';
 import { TerminalService } from './terminal/terminal.service';
 import { MemoryService } from './memory/memory.service';
 import { RoomsController } from './rooms/rooms.controller';
-import { RoomRecoveryController } from './rooms/room-recovery.controller';
 import { RoomsService } from './rooms/rooms.service';
 import { RuntimeService } from './runtime/runtime.service';
 import { WatchdogService } from './runtime/watchdog.service';
@@ -30,7 +29,6 @@ import { WorkflowsController } from './workflows/workflows.controller';
 @Module({
   controllers: [
     RoomsController,
-    RoomRecoveryController,
     SnapshotController,
     WorkflowsController,
     LanController,

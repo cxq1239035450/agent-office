@@ -53,6 +53,7 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   completed: "执行完成",
   failed: "失败",
   stalled: "执行受阻",
+  interrupted: "已中断",
   cancelled: "已停止",
 };
 
@@ -137,9 +138,9 @@ export function FilesLogsTab({
   const events = useRoomEvents(room.id);
   const [subPath, setSubPath] = useState("");
   const [showClutter, setShowClutter] = useState(false);
-  const [copyPathState, setCopyPathState] = useState<"idle" | "done" | "failed">(
-    "idle",
-  );
+  const [copyPathState, setCopyPathState] = useState<
+    "idle" | "done" | "failed"
+  >("idle");
   const [previewUrlDraft, setPreviewUrlDraft] = useState(room.previewUrl ?? "");
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [settingsError, setSettingsError] = useState("");
@@ -261,7 +262,8 @@ export function FilesLogsTab({
   function statusBadgeClass(status: TaskStatus): string {
     if (status === "completed") return "badge-emerald";
     if (status === "running" || status === "queued") return "badge-violet";
-    if (status === "waiting_approval") return "badge-amber";
+    if (status === "waiting_approval" || status === "interrupted")
+      return "badge-amber";
     if (status === "stalled" || status === "failed") return "badge-danger";
     return "badge-neutral";
   }

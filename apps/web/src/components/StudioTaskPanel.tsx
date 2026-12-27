@@ -98,9 +98,12 @@ function MemberProgress({
             const attention =
               task &&
               (group === "attention" ||
-                ["waiting_approval", "failed", "stalled"].includes(
-                  task.status,
-                ));
+                [
+                  "waiting_approval",
+                  "failed",
+                  "stalled",
+                  "interrupted",
+                ].includes(task.status));
             const busy =
               task &&
               (isActiveTask(task) ||
@@ -519,6 +522,7 @@ export function StudioTaskPanel({
             const isFail =
               task.status === "failed" ||
               task.status === "stalled" ||
+              task.status === "interrupted" ||
               group === "attention" ||
               (verdict &&
                 !["passed", "reviewing", "pending"].includes(verdict));

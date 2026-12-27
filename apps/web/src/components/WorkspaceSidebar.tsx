@@ -13,6 +13,7 @@ import type {
   TaskRecord,
 } from "@agent-office/shared";
 import {
+  Bell,
   Circle,
   CircleAlert,
   CircleCheck,
@@ -40,7 +41,6 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 import { Character } from "./Character";
-import { RoomRecovery } from "./RoomRecovery";
 import { buildingFloors } from "../game/buildingModel";
 import { resolveSpriteKey } from "../game/pixelSprites";
 import { useAgentRuntime, useOfficeStore } from "../store/officeStore";
@@ -81,6 +81,7 @@ export interface WorkspaceSidebarProps {
   onOpenLan?: () => void;
   pendingApprovalCount?: number;
   onOpenApprovals?: () => void;
+  onOpenNotifications?: () => void;
 }
 
 const tools: [InspectorTab, IconName, string][] = [
@@ -263,6 +264,7 @@ function SettingsMenu({
   onTogglePreview,
   onOpenLibrary,
   onOpenLan,
+  onOpenNotifications,
 }: {
   trigger: ReactNode;
   side: "top" | "right";
@@ -271,6 +273,7 @@ function SettingsMenu({
   onTogglePreview: () => void;
   onOpenLibrary?: () => void;
   onOpenLan?: () => void;
+  onOpenNotifications?: () => void;
 }) {
   const theme = useUiPrefs((s) => s.theme);
   const setTheme = useUiPrefs((s) => s.setTheme);
@@ -293,6 +296,12 @@ function SettingsMenu({
           ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
+        {onOpenNotifications && (
+          <DropdownMenuItem onSelect={onOpenNotifications}>
+            <Bell size={14} aria-hidden="true" />
+            通知设置
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={onOpenPalette}>
           <Icon name="search" size={14} />
           命令面板
@@ -394,6 +403,7 @@ export function WorkspaceSidebar({
   onOpenLan,
   pendingApprovalCount = 0,
   onOpenApprovals,
+  onOpenNotifications,
 }: WorkspaceSidebarProps) {
   const navRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
@@ -554,9 +564,6 @@ export function WorkspaceSidebar({
     if (await onRenameRoom(room.id, name)) setRenaming(null);
   };
 
-  const revision = rooms
-    .map((room) => room.id + ":" + room.updatedAt)
-    .join("|");
   const desktop = Boolean(window.agentOfficeDesktop?.isDesktop);
   const settingsProps = {
     preview,
@@ -564,6 +571,7 @@ export function WorkspaceSidebar({
     onTogglePreview,
     onOpenLibrary,
     onOpenLan,
+    onOpenNotifications,
   };
 
   return (
@@ -592,8 +600,8 @@ export function WorkspaceSidebar({
               <button
                 type="button"
                 className="sb-rail-pending"
-                aria-label={`待我处理（${pendingApprovalCount} 条待确认）`}
-                title={`待我处理（${pendingApprovalCount} 条待确认）`}
+                aria-label={`待我处理（${pendingApprovalCount} 项）`}
+                title={`待我处理（${pendingApprovalCount} 项）`}
                 disabled={preview}
                 onClick={onOpenApprovals}
               >
@@ -630,13 +638,6 @@ export function WorkspaceSidebar({
               >
                 <Icon name="plus" size={17} />
               </button>
-              {!preview && (
-                <RoomRecovery
-                  collapsed
-                  selectedId={selectedRoom?.id}
-                  revision={revision}
-                />
-              )}
               <SettingsMenu
                 side="right"
                 {...settingsProps}
@@ -680,8 +681,8 @@ export function WorkspaceSidebar({
                 disabled={preview}
                 title={
                   pendingApprovalCount > 0
-                    ? `有 ${pendingApprovalCount} 条待确认审批`
-                    : "暂无待处理审批"
+                    ? `有 ${pendingApprovalCount} 项待处理事项`
+                    : "暂无待处理事项"
                 }
                 onClick={onOpenApprovals}
               >
@@ -1084,13 +1085,6 @@ export function WorkspaceSidebar({
             )}
           </div>
           <div className="sb-footer">
-            {!preview && (
-              <RoomRecovery
-                collapsed={false}
-                selectedId={selectedRoom?.id}
-                revision={revision}
-              />
-            )}
             <SettingsMenu
               side="top"
               {...settingsProps}

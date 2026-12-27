@@ -1,0 +1,144 @@
+.attention-inbox {
+  width: min(540px, calc(100vw - 32px));
+  max-height: min(76dvh, 740px);
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-panel);
+  color: var(--text-main);
+  box-shadow: 0 16px 55px #10182822;
+  font-size: 14px;
+  overflow: hidden;
+}
+.attention-inbox::backdrop {
+  background: rgb(16 24 40 / 30%);
+}
+.inbox-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: min(76dvh, 740px);
+}
+.inbox-shell > header,
+.inbox-meta,
+.inbox-task,
+.inbox-task > button:first-child,
+.inbox-settings label,
+.inbox-times {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.inbox-shell > header {
+  padding: 14px 14px 14px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.inbox-shell h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.inbox-body {
+  padding: 8px 18px 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.inbox-shell small,
+.inbox-meta,
+.inbox-settings p,
+.inbox-empty span {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.inbox-entry {
+  padding: 14px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.inbox-entry:last-child {
+  border-bottom: 0;
+}
+.inbox-entry .approval-banner {
+  padding: 0;
+  margin: 8px 0 0;
+}
+.inbox-entry[data-focused='true'] .approval-card {
+  border-color: var(--accent);
+}
+.inbox-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-meta strong {
+  margin-left: auto;
+  flex: none;
+  font-weight: 500;
+  color: var(--accent);
+}
+.inbox-task {
+  margin-top: 5px;
+}
+.inbox-task > button:first-child {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  cursor: pointer;
+  background: transparent;
+  text-align: left;
+  padding: 6px 0;
+  justify-content: space-between;
+}
+.inbox-task > button:first-child:hover {
+  color: var(--accent);
+}
+.inbox-task > button:first-child span {
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.inbox-task svg {
+  flex: none;
+}
+.inbox-empty {
+  display: grid;
+  gap: 9px;
+  padding: 48px 12px;
+  text-align: center;
+  justify-items: center;
+}
+.inbox-empty svg {
+  color: var(--text-muted);
+}
+.inbox-settings {
+  padding: 4px;
+  border: none;
+  min-width: 0;
+  margin: 0;
+}
+.inbox-settings label {
+  padding: 11px 0;
+  cursor: pointer;
+}
+.inbox-settings input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  margin-left: auto;
+}
+.inbox-settings p {
+  margin: 4px 0 12px;
+}
+.inbox-switches {
+  padding: 8px 2px;
+  border-block: 1px solid var(--border-subtle);
+}
+.inbox-times input {
+  background: var(--bg-card);
+  padding: 5px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+}

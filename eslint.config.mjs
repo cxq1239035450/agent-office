@@ -66,6 +66,10 @@ export default tseslint.config(
     },
   },
   {
+    files: ['tests/e2e/*.mjs', 'tests/desktop/*.mjs'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+  },
+  {
     files: ['apps/web/**/*.{ts,tsx}'],
     ...reactHooks.configs.flat['recommended-latest'],
     languageOptions: {

@@ -4,6 +4,10 @@ build/
 .turbo/
 .vite/
 *.log
+/test-results/
+/playwright-report/
+/blob-report/
+/.qa-shots/
 *.tsbuildinfo
 .env
 .env.local

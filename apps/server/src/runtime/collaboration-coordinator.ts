@@ -114,7 +114,9 @@ export class CollaborationCoordinator {
         previous.agentId !== agent.id ||
         previous.parentTaskId ||
         previous.collaboration?.mode !== 'pipeline' ||
-        !['failed', 'cancelled', 'stalled'].includes(previous.status) ||
+        !['failed', 'cancelled', 'stalled', 'interrupted'].includes(
+          previous.status,
+        ) ||
         previous.prompt !== dto.prompt.trim() ||
         !isCollaborationOptions(saved) ||
         saved.mode !== 'pipeline' ||

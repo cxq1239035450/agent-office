@@ -445,6 +445,25 @@
   color: var(--accent);
 }
 
+.task-interrupted {
+  display: grid;
+  gap: 10px;
+  border-left: 3px solid var(--warning, #c78c29);
+}
+.task-interrupted strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.task-interrupted p {
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+.task-interrupted [role='alert'] {
+  color: var(--danger, #c03339);
+}
+.task-status-pill.is-interrupted,
 .task-status-pill.is-waiting_approval {
   background: var(--amber-soft);
   color: var(--accent-amber);

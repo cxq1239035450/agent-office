@@ -1,5 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
-import type { AgentProfile, RoomConfig } from '@agent-office/shared';
+import {
+  CLI_ENGINES,
+  CLI_PROVIDERS,
+  type AgentProfile,
+  type RoomConfig,
+} from '@agent-office/shared';
 import {
   accessSync,
   constants,
@@ -36,6 +41,8 @@ function directory(folder: string) {
 }
 
 const HOST_ONLY = new Set([
+  'CLAUDECODE',
+  'CLAUDE_CODE_ENTRYPOINT',
   'NODE_OPTIONS',
   'NODE_PATH',
   'NODE_UNIQUE_ID',
@@ -110,7 +117,7 @@ function npmShim(shim: string) {
   }
 }
 
-function cli(name: 'codex' | 'agy' | 'droid') {
+function cli(name: (typeof CLI_ENGINES)[keyof typeof CLI_ENGINES]['binary']) {
   const { command, useShell } = resolveSafeCliBinary(name);
   const windows = process.platform === 'win32';
   const file =
@@ -204,10 +211,7 @@ export function resolveTerminalLaunch(
     }
     return { ...context, ...shell() };
   }
-  if (
-    kind !== 'agent' ||
-    !['codex', 'antigravity', 'factory'].includes(agent.provider)
-  )
+  if (kind !== 'agent' || !CLI_PROVIDERS.includes(agent.provider))
     throw new BadRequestException('不支持的终端类型或成员引擎。');
   const settings = modelSettings(
     agent.provider,
@@ -226,7 +230,7 @@ export function resolveTerminalLaunch(
       cleanup,
     };
   }
-  const { file, args } = cli(agent.provider === 'codex' ? 'codex' : 'agy');
+  const { file, args } = cli(CLI_ENGINES[agent.provider].binary);
   if (model) args.push('--model', model);
   if (agent.provider === 'codex') {
     // Replace the project's lead credentials. Even a disabled entry needs a

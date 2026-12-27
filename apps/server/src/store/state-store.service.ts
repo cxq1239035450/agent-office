@@ -18,6 +18,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  DispatchTaskRequest,
   ApprovalRequest,
   ApprovalStatus,
   TaskDetailResponse,
@@ -185,7 +186,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         `WITH ranked AS (SELECT rowid AS task_row,
       ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC, rowid DESC) AS room_rank,
       ROW_NUMBER() OVER (PARTITION BY room_id, agent_id ORDER BY created_at DESC, rowid DESC) AS agent_rank,
-      status IN ('queued','running','waiting_approval') OR
+      status IN ('queued','running','waiting_approval','interrupted') OR
         json_extract(review_json, '$.status') IN ('pending','reviewing','reworking') AS active
       FROM tasks)
       SELECT * FROM tasks WHERE rowid IN (
@@ -223,6 +224,55 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     } catch {
       // Ignore close errors during shutdown
     }
+  }
+
+  /** Read private queue inputs independently of the public task projection. */
+  dispatchSettings(id: string): SavedDispatch | undefined {
+    const json = this.stmt('SELECT dispatch_json FROM tasks WHERE id = ?').get(
+      id,
+    )?.dispatch_json;
+    if (typeof json !== 'string') return;
+    const saved = JSON.parse(json) as SavedDispatch;
+    if (!saved || typeof saved.signature !== 'string')
+      throw new Error('无法核对派单设置。');
+    return saved;
+  }
+
+  /** Compare-and-set before awaiting checkout validation to prevent two clients resuming the same task. */
+  claimInterrupted(id: string, roomId: string): boolean {
+    const result = this.stmt(
+      `UPDATE tasks SET status='queued', started_at=COALESCE(started_at,heartbeat_at),
+      heartbeat_at=?, error=NULL, completed_at=NULL, summary='等待继续执行'
+      WHERE id=? AND room_id=? AND status='interrupted' AND merged_at IS NULL`,
+    ).run(new Date().toISOString(), id, roomId);
+    if (result.changes) this.changed();
+    return result.changes === 1;
+  }
+
+  /** Do not silently reuse an interrupted thread or checkout for the next unrelated task. */
+  interruptedSession(
+    roomId: string,
+    agentId: string,
+    session: AgentSessionRecord,
+  ): boolean {
+    return !!this.stmt(
+      `SELECT 1 FROM tasks WHERE room_id=? AND agent_id=? AND
+      (status='interrupted' OR (status='queued' AND started_at IS NOT NULL)) AND
+      (session_id=? OR worktree_path=?) LIMIT 1`,
+    ).get(
+      roomId,
+      agentId,
+      session.sessionId ?? null,
+      session.worktreePath ?? null,
+    );
+  }
+
+  listQueuedTasks(): TaskRecord[] {
+    return this.stmt(
+      "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid",
+    )
+      .all()
+      .map((row) => this.mapTaskRow(row));
   }
 
   private initDatabase(): void {
@@ -315,6 +365,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       'changed_files_json',
       'collaboration_json',
       'integrated_from_json',
+      'dispatch_json',
+      'started_at',
     ]) {
       if (!columns.has(column))
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
@@ -329,23 +381,29 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       this.db.exec('ALTER TABLE approvals ADD COLUMN expires_at TEXT');
   }
 
-  /**
-   * Compute-State Separation recovery: mark tasks interrupted by process crash/restart.
-   */
+  /** Keep untouched FIFO entries. Controller-owned work may never replay independently. */
   recoverInterruptedTasks(): number {
     const now = new Date().toISOString();
-    const stmt = this.stmt(`
-      UPDATE tasks
-      SET status = 'failed',
-          error = COALESCE(error, '服务重启，先前运行中的子进程已中断'),
-          completed_at = ?
-      WHERE status IN ('queued', 'running', 'waiting_approval')
-    `);
-    const res = stmt.run(now);
+    const res = this.stmt(
+      `
+      UPDATE tasks SET status = 'interrupted', heartbeat_at = ?, completed_at = NULL,
+        started_at = COALESCE(started_at, heartbeat_at),
+        summary = '服务重启，任务已中断',
+        error = CASE
+          WHEN review_of IS NOT NULL OR rework_of IS NOT NULL THEN '请核对原任务的工作树并重新复查。'
+          WHEN json_extract(collaboration_json, '$.step') IS NOT NULL THEN '协作步骤已中断，请从上级任务处理。'
+          WHEN status='queued' AND dispatch_json IS NULL THEN '旧版排队任务缺少原执行设置，请核对后手动继续。'
+          WHEN status = 'waiting_approval' THEN '上次审批已关闭。继续执行时必须重新申请，不能视为已批准。'
+          ELSE '请核对已有进度后继续执行。' END
+      WHERE status IN ('running','waiting_approval')
+        OR (status='queued' AND (dispatch_json IS NULL OR started_at IS NOT NULL OR review_of IS NOT NULL
+          OR rework_of IS NOT NULL OR json_extract(collaboration_json, '$.step') IS NOT NULL))
+    `,
+    ).run(now);
     // Never replay a write after a crash. Keep the checkout and let the user recheck it.
     this.stmt(
       `UPDATE tasks SET review_json = json_set(review_json,
-      '$.status', 'blocked', '$.decisionBy', 'user', '$.updatedAt', ?,
+      '$.status', 'blocked', '$.decisionBy', 'user', '$.updatedAt', ?, '$.projectChecking', json('false'),
       '$.issues', json_array('服务重启中断了复查或返工，请核对当前改动后重新复查。'))
       WHERE json_extract(review_json, '$.status') IN ('pending','reviewing','reworking')`,
     ).run(now);
@@ -412,15 +470,15 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
   // -------------------- Tasks (CRUD + Heartbeat) --------------------
 
-  createTask(task: TaskRecord): TaskRecord {
+  createTask(task: TaskRecord, dispatch?: SavedDispatch): TaskRecord {
     this.stmt(
       `INSERT INTO tasks (
           id, room_id, agent_id, agent_name, provider, route_mode,
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
           heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json,
-          depends_on, report, handoff_json, changed_files_json, collaboration_json, integrated_from_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          depends_on, report, handoff_json, changed_files_json, collaboration_json, integrated_from_json, dispatch_json, started_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       task.id,
       task.roomId,
@@ -452,6 +510,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       task.changedFiles?.length ? JSON.stringify(task.changedFiles) : null,
       task.collaboration ? JSON.stringify(task.collaboration) : null,
       task.integratedFrom?.length ? JSON.stringify(task.integratedFrom) : null,
+      dispatch ? JSON.stringify(dispatch) : null,
+      task.status === 'queued' ? null : task.createdAt,
     );
     this.changed();
     return task;
@@ -491,6 +551,13 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       terminal.includes(existing.status)
     )
       return existing;
+    // Only claimInterrupted may reopen a paused task. A late process exit cannot overwrite that pause.
+    if (
+      existing.status === 'interrupted' &&
+      patch.status &&
+      !['interrupted', 'cancelled'].includes(patch.status)
+    )
+      return existing;
     // Allow runtime backfill of `model` only when no model was recorded at dispatch.
     const nextModel = existing.model?.trim() ? existing.model : patch.model;
     const next: TaskRecord = { ...existing, ...patch, model: nextModel };
@@ -512,7 +579,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           handoff_json = ?,
           changed_files_json = ?,
           collaboration_json = ?,
-          integrated_from_json = ?
+          integrated_from_json = ?,
+          started_at = COALESCE(started_at, ?)
          WHERE id = ?`,
     ).run(
       next.status,
@@ -532,6 +600,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       next.changedFiles?.length ? JSON.stringify(next.changedFiles) : null,
       next.collaboration ? JSON.stringify(next.collaboration) : null,
       next.integratedFrom?.length ? JSON.stringify(next.integratedFrom) : null,
+      next.status === 'running' ? next.heartbeatAt : null,
       taskId,
     );
     this.changed();
@@ -1235,6 +1304,43 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         const obj = JSON.parse(trimmed) as Record<string, unknown>;
         const evType = String(obj.type ?? '');
         if (evType === 'error' || evType === 'turn.failed') return;
+        if (
+          provider === 'claude' &&
+          (evType === 'assistant' || evType === 'user')
+        ) {
+          const message = obj.message as { content?: unknown } | undefined;
+          if (Array.isArray(message?.content))
+            for (const part of message.content) {
+              if (!part || typeof part !== 'object') continue;
+              if (part.type === 'tool_use' && typeof part.id === 'string') {
+                const id = 'claude-' + part.id;
+                const shell = part.name === 'Bash';
+                stepMap.set(id, {
+                  id,
+                  kind: shell ? 'command' : 'mcp',
+                  title: String(
+                    (shell && part.input?.command) || part.name || 'tool',
+                  ).slice(0, 500),
+                  status: 'running',
+                });
+              } else if (
+                part.type === 'tool_result' &&
+                typeof part.tool_use_id === 'string'
+              ) {
+                const step = stepMap.get('claude-' + part.tool_use_id);
+                if (step) step.status = part.is_error ? 'failed' : 'done';
+              }
+            }
+          return;
+        }
+        if (
+          provider === 'claude' &&
+          (evType !== 'result' ||
+            obj.subtype !== 'success' ||
+            obj.is_error ||
+            obj.parent_tool_use_id)
+        )
+          return;
 
         if (
           provider === 'factory' &&
@@ -1320,7 +1426,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 
         // Factory's completion carries the full report, beyond the inline summary limit.
         if (
-          evType === 'completion' &&
+          (evType === 'completion' ||
+            (provider === 'claude' && evType === 'result')) &&
           obj.usage &&
           typeof obj.usage === 'object'
         ) {
@@ -1496,3 +1603,9 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     return rows.map((r) => this.mapApprovalRow(r));
   }
 }
+
+/** Only inputs not already on TaskRecord. The signature binds them to the original execution profile. */
+export type SavedDispatch = Pick<
+  DispatchTaskRequest,
+  'isolateWorktree' | 'autoWakeLead' | 'collaboration'
+> & { signature: string };

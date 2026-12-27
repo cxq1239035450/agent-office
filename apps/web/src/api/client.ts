@@ -33,21 +33,6 @@ import type {
   ResumeWorkflowRequest,
 } from '@agent-office/shared';
 
-export interface RoomRecoveryEntry {
-  key: string;
-  folderPath: string;
-  roomId?: string;
-  name?: string;
-  issue?: string;
-  removed: boolean;
-  backups: Array<{
-    id: string;
-    createdAt: string;
-    name: string;
-    agentCount: number;
-  }>;
-}
-
 export interface ProviderHealth {
   checkedAt?: string;
   diagnostic?:
@@ -72,6 +57,7 @@ export interface HealthResponse {
     antigravity: ProviderHealth;
     codex: ProviderHealth;
     factory?: ProviderHealth;
+    claude?: ProviderHealth;
   };
 }
 
@@ -200,16 +186,16 @@ async function request<T>(
  * UI components must call methods on `api` rather than invoking raw `fetch` directly.
  */
 export const api = {
-  listRoomRecovery: () => request<RoomRecoveryEntry[]>('/api/room-recovery'),
-  restoreRoom: (key: string, backupId: string) =>
-    request<RoomConfig>(
-      `/api/room-recovery/${encodeURIComponent(key)}/restore`,
-      { method: 'POST', body: JSON.stringify({ backupId }) },
+  resumeTask: (roomId: string, taskId: string) =>
+    request<DispatchTaskResponse>(
+      `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/resume`,
+      { method: 'POST' },
     ),
-  retryRoom: (key: string) =>
-    request<RoomConfig>(`/api/room-recovery/${encodeURIComponent(key)}/retry`, {
-      method: 'POST',
-    }),
+  dismissInterrupted: (roomId: string, taskId: string) =>
+    request<TaskRecord>(
+      `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/dismiss`,
+      { method: 'POST' },
+    ),
   reviewTask: (roomId: string, taskId: string) =>
     request<TaskRecord>(
       `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/review`,

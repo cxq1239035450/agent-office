@@ -15,6 +15,11 @@ export type WorkflowOutcome = Pick<WorkflowRun, 'status' | 'summary' | 'error'>;
 /** The root CLI result is durable. Acceptance is a live projection of the task records, not a second verdict. */
 export function executionOutcome(task: TaskRecord): WorkflowOutcome {
   switch (task.status) {
+    case 'interrupted':
+      return {
+        status: 'running',
+        summary: '任务已中断，请在任务详情中确认是否继续。',
+      };
     case 'queued':
     case 'running':
     case 'waiting_approval':

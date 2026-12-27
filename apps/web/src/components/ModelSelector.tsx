@@ -5,6 +5,11 @@ import { engineTargetLabel } from "../engines";
 
 const BUILTIN_MODEL_PRESETS: Record<CliProvider, ProviderModelOption[]> = {
   factory: [],
+  claude: [
+    { id: "sonnet", label: "Claude Sonnet" },
+    { id: "opus", label: "Claude Opus" },
+    { id: "haiku", label: "Claude Haiku" },
+  ],
   codex: [
     { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
@@ -125,7 +130,7 @@ export function ModelSelector({
         ))}
         <option value={CUSTOM_SENTINEL}>输入模型 ID…</option>
       </select>
-      {provider === "factory" && catalog?.reason && (
+      {(provider === "factory" || provider === "claude") && catalog?.reason && (
         <small className="muted">{catalog.reason}</small>
       )}
 
@@ -136,9 +141,11 @@ export function ModelSelector({
             placeholder={
               provider === "factory"
                 ? "输入 Factory 模型 ID，可使用已配置的 custom: 模型"
-                : provider === "codex"
-                  ? "输入模型 ID，如 gpt-6.1 / gpt-6"
-                  : "输入模型 ID，如 gemini-4-carbon-high"
+                : provider === "claude"
+                  ? "输入 Claude 模型 ID 或别名，如 sonnet"
+                  : provider === "codex"
+                    ? "输入模型 ID，如 gpt-6.1 / gpt-6"
+                    : "输入模型 ID，如 gemini-4-carbon-high"
             }
             aria-label="自定义模型 ID"
             disabled={disabled}

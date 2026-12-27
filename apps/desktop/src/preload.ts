@@ -1,4 +1,7 @@
-import type { AgentOfficeDesktopBridge } from '@agent-office/shared';
+import type {
+  AgentOfficeDesktopBridge,
+  OfficeAlert,
+} from '@agent-office/shared';
 import { contextBridge, ipcRenderer } from 'electron';
 
 /**
@@ -9,6 +12,18 @@ import { contextBridge, ipcRenderer } from 'electron';
 const bridge: AgentOfficeDesktopBridge = {
   isDesktop: true,
   platform: process.platform,
+  setAttentionCount: (count) => ipcRenderer.invoke('desktop:attention', count),
+  notify: (alert) => ipcRenderer.invoke('desktop:notify', alert),
+  getAlertPreferences: () => ipcRenderer.invoke('desktop:read-notifications'),
+  saveAlertPreferences: (value) =>
+    ipcRenderer.invoke('desktop:save-notifications', value),
+  onAlertClick: (listener) => {
+    const handler = (_event: unknown, alert: OfficeAlert) => listener(alert);
+    ipcRenderer.on('desktop:alert-click', handler);
+    return () => {
+      ipcRenderer.removeListener('desktop:alert-click', handler);
+    };
+  },
   getMeta: () => ipcRenderer.invoke('desktop:meta'),
   getCollaborationPrefs: () => ipcRenderer.invoke('desktop:read-collaboration'),
   saveCollaborationPrefs: (prefs) =>

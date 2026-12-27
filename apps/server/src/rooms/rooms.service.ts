@@ -7,14 +7,7 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
-import {
-  mkdir,
-  readdir,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, join, resolve } from 'node:path';
@@ -75,12 +68,8 @@ import {
   STANDALONE_SITE_DESCRIPTION,
   STANDALONE_SITE_SKILL_IDS,
 } from './presets/standalone-site.preset';
-import {
-  folderKey,
-  parseRoom,
-  RoomHistory,
-  type RoomBackup,
-} from './room-history';
+import { folderKey, parseRoom } from './room-config';
+
 export interface FileEntry {
   name: string;
   type: 'file' | 'dir';
@@ -89,17 +78,6 @@ export interface FileEntry {
 
 interface RegistryFile {
   roomFolders: string[];
-  removedFolders?: string[];
-}
-
-export interface RoomRecoveryEntry {
-  key: string;
-  folderPath: string;
-  roomId?: string;
-  name?: string;
-  issue?: string;
-  removed: boolean;
-  backups: RoomBackup[];
 }
 
 async function readOptional(file: string): Promise<string | undefined> {
@@ -124,7 +102,7 @@ function trimmedString(value: unknown): string {
 /**
  * Owns the in-memory room registry and every room mutation. The canonical room config lives in
  * `<folder>/.agent-office/room.json`; every mutation goes through `editRoom` (folder lock, disk
- * version check, history backup, atomic replace). SQLite only maps room ids to folders. Methods
+ * version check, atomic replace). SQLite only maps room ids to folders. Methods
  * are also called directly by tests with plain objects, so input guards live here in addition to
  * the controller's `ValidationPipe` DTOs.
  *
@@ -137,10 +115,8 @@ export class RoomsService implements OnModuleInit {
   private readonly rooms = new Map<string, RoomConfig>();
   private readonly legacyRegistryPath: string;
   private readonly memory: MemoryService;
-  private readonly history: RoomHistory;
+  /** Include registered folders on disconnected drives until explicitly unregistered. */
   private readonly folders = new Map<string, string>();
-  private readonly removed = new Set<string>();
-  private readonly issues = new Map<string, string>();
   private readonly diskVersions = new Map<string, string>();
   private damagedRegistry = false;
   /** Keyed by folderKey; see `buildConfigSignature`. */
@@ -154,7 +130,6 @@ export class RoomsService implements OnModuleInit {
     @Optional() private readonly terminals?: TerminalService,
   ) {
     this.memory = memoryService ?? new MemoryService();
-    this.history = new RoomHistory(this.stateStore.dataDir);
     this.legacyRegistryPath = join(
       this.stateStore.dataDir,
       'rooms-registry.json',
@@ -321,13 +296,11 @@ export class RoomsService implements OnModuleInit {
       const room = this.getRoom(roomId);
       this.assertIdle(roomId);
       const key = folderKey(folderPath);
-      await this.history.remember(room);
       this.stateStore.removeRegisteredRoom(roomId);
-      this.removed.add(key);
+      this.folders.delete(key);
       this.rooms.delete(roomId);
       this.terminals?.stopMember(roomId);
       this.diskVersions.delete(key);
-      this.issues.delete(key);
       this.syncedConfigSignatures.delete(key);
       this.memory.invalidateRoomMemoryCache(room);
       await this.saveLegacyMirror();
@@ -681,20 +654,17 @@ export class RoomsService implements OnModuleInit {
     sync = false,
   ): Promise<RoomConfig> {
     const folder = resolve(folderPath);
-    const key = folderKey(folder);
-    this.folders.set(key, folder);
     try {
       const path = await this.roomPath(folder);
       return await withFileLock(path, async () => {
         let raw = await readOptional(path);
         if (raw === undefined)
           throw new BadRequestException(
-            '未找到 room.json，请检查目录是否可访问，或选择备份恢复。',
+            '未找到 .agent-office/room.json，请检查工作区目录和配置文件。',
           );
         const room = this.sanitizeLoadedRoom(parseRoom(raw, folder));
         this.assertIdentity(room);
         if (sync) this.assertIdle(room.id);
-        this.issues.delete(key);
         const migrated = room.agents.filter(
           (agent) => String(agent.provider) === 'mastra',
         );
@@ -805,43 +775,34 @@ export class RoomsService implements OnModuleInit {
   }
   private async loadRegistry(): Promise<void> {
     const registered = this.stateStore.listRegisteredFolders();
-    let validMirror = true;
+    let firstLaunch = false;
     try {
       const raw = await readOptional(this.legacyRegistryPath);
-      if (raw !== undefined) {
+      if (raw === undefined) {
+        firstLaunch = true;
+      } else {
         const data = JSON.parse(raw) as RegistryFile;
-        if (
-          !Array.isArray(data.roomFolders) ||
-          !Array.isArray(data.removedFolders ?? [])
-        ) {
+        if (!Array.isArray(data.roomFolders)) {
           throw new Error('Invalid workspace registry');
-        }
-        for (const folder of data.removedFolders ?? []) {
-          if (typeof folder !== 'string' || !folder.trim()) continue;
-          this.folders.set(folderKey(folder), resolve(folder));
-          this.removed.add(folderKey(folder));
         }
         registered.push(...data.roomFolders);
       }
     } catch (error) {
-      validMirror = false;
       this.logger.warn('无法读取工作室注册表，将保留原文件：' + String(error));
       this.damagedRegistry = true;
     }
 
     for (const folder of registered) {
       if (typeof folder !== 'string' || !folder.trim()) continue;
-      const key = folderKey(folder);
-      this.folders.set(key, resolve(folder));
-      this.removed.delete(key);
+      this.folders.set(folderKey(folder), resolve(folder));
     }
-    for (const [key, folder] of this.folders) {
-      if (this.removed.has(key)) continue;
-      // loadRoomFromDisk records failures for recovery; do not discard missing drives.
+    for (const folder of this.folders.values()) {
+      // A missing drive or malformed project must not prevent other rooms from loading.
       await this.loadRoomFromDisk(folder).catch(() => undefined);
     }
     const initMarker = join(this.stateStore.dataDir, '.initialized-v1');
-    if (!this.folders.size && validMirror && !existsSync(initMarker)) {
+    // An empty registry is intentional when the user removed the last workspace.
+    if (firstLaunch && !this.folders.size && !existsSync(initMarker)) {
       await this.seedDefaultWorkspaces();
       await writeFile(initMarker, new Date().toISOString(), 'utf-8');
     }
@@ -855,18 +816,14 @@ export class RoomsService implements OnModuleInit {
     if (this.runtime) {
       await Promise.all(previous.map((r) => this.runtime!.stopRoomTasks(r.id)));
     }
-    for (const room of previous) {
-      this.assertIdle(room.id);
-      await this.history.remember(room);
-    }
+    for (const room of previous) this.assertIdle(room.id);
     for (const room of previous) {
       this.memory.invalidateRoomMemoryCache(room);
       this.terminals?.stopMember(room.id);
     }
-    for (const key of this.folders.keys()) this.removed.add(key);
+    this.folders.clear();
     this.rooms.clear();
     this.diskVersions.clear();
-    this.issues.clear();
     this.syncedConfigSignatures.clear();
     this.stateStore.clearAllData();
     await this.saveLegacyMirror();
@@ -907,16 +864,7 @@ export class RoomsService implements OnModuleInit {
 
   private async saveLegacyMirror(): Promise<void> {
     await withFileLock(this.legacyRegistryPath, async () => {
-      const payload = {
-        roomFolders: [] as string[],
-        removedFolders: [] as string[],
-      };
-      for (const [key, folder] of this.folders) {
-        (this.removed.has(key)
-          ? payload.removedFolders
-          : payload.roomFolders
-        ).push(folder);
-      }
+      const payload: RegistryFile = { roomFolders: [...this.folders.values()] };
       if (this.damagedRegistry) {
         const raw = await readOptional(this.legacyRegistryPath);
         if (raw !== undefined) {
@@ -976,11 +924,8 @@ export class RoomsService implements OnModuleInit {
   }
 
   private report(folder: string, message: string, error: unknown): void {
-    const key = folderKey(folder);
     const detail = error instanceof Error ? error.message : String(error);
-    const issue = message + '：' + detail;
-    this.logger.warn(folder + ' ' + issue);
-    this.issues.set(key, issue);
+    this.logger.warn(folder + ' ' + message + '：' + detail);
   }
 
   /**
@@ -1005,7 +950,7 @@ export class RoomsService implements OnModuleInit {
     for (const room of this.listRooms()) await this.sync(room, true);
   }
 
-  /** Commit only after reading or writing a valid file. Secondary failures stay recoverable. */
+  /** Commit a valid configuration even if memory initialization or CLI sync fails. */
   private async activate(
     room: RoomConfig,
     raw: string,
@@ -1043,10 +988,9 @@ export class RoomsService implements OnModuleInit {
       if (!next) this.terminals?.stopMember(room.id, agent.id);
     }
     this.folders.set(key, room.folderPath);
-    this.removed.delete(key);
     this.diskVersions.set(key, raw);
     if (previous) {
-      // Preserve references held by callers, but also remove settings absent in an older version.
+      // Preserve references held by callers and drop settings removed on disk.
       for (const field of Object.keys(previous)) {
         if (!Object.hasOwn(room, field))
           Reflect.deleteProperty(previous, field);
@@ -1054,11 +998,6 @@ export class RoomsService implements OnModuleInit {
       Object.defineProperties(previous, Object.getOwnPropertyDescriptors(room));
     } else {
       this.rooms.set(room.id, room);
-    }
-    try {
-      await this.history.remember(room);
-    } catch (error) {
-      this.report(room.folderPath, '工作室已保留，配置备份失败', error);
     }
     try {
       await this.memory.ensureRoomMemoryInitialized(room, { sharedMemory });
@@ -1079,7 +1018,6 @@ export class RoomsService implements OnModuleInit {
     const raw = JSON.stringify(room, null, 2);
     parseRoom(raw, room.folderPath);
     await atomicWriteFile(path, raw);
-    this.issues.delete(folderKey(room.folderPath));
     await this.activate(room, raw, true, sharedMemory);
   }
 
@@ -1097,11 +1035,11 @@ export class RoomsService implements OnModuleInit {
         (this.folders.has(folderKey(folder)) || existing !== undefined)
       ) {
         throw new ConflictException(
-          '目录已有工作室，请使用“新建工作区”打开原配置，或从“工作室恢复”找回。',
+          '目录已有工作室，请通过“新建工作区”选择原目录打开。',
         );
       }
       if (existing !== undefined)
-        await this.backupSource(folder, existing, room.id);
+        await this.preserveBeforeReset(folder, existing, room.id);
       const ignore = await assertPathInsideRoot(
         folder,
         join('.agent-office', '.gitignore'),
@@ -1118,7 +1056,7 @@ export class RoomsService implements OnModuleInit {
     return room;
   }
 
-  /** Serialize read, draft mutation, backup and atomic replacement as one folder operation. */
+  /** Serialize read, draft mutation and atomic replacement as one folder operation. */
   private async editRoom<T>(
     id: string,
     change: (draft: RoomConfig) => T | Promise<T>,
@@ -1131,12 +1069,11 @@ export class RoomsService implements OnModuleInit {
       const raw = await readOptional(path);
       if (raw === undefined || raw !== this.diskVersions.get(key)) {
         const error = new ConflictException(
-          '磁盘上的配置已更改或丢失，请在“工作室恢复”中重新加载或恢复备份。',
+          '磁盘上的配置已更改或丢失，请检查 .agent-office/room.json，再通过“新建工作区”重新打开原目录。',
         );
         this.report(folder, '未覆盖配置', error);
         throw error;
       }
-      await this.history.remember(current);
       const draft = structuredClone(current);
       const result = await change(draft);
       draft.updatedAt = new Date().toISOString();
@@ -1145,85 +1082,34 @@ export class RoomsService implements OnModuleInit {
     });
   }
 
-  /** Return only recovery metadata; raw MCP credentials never enter the version list. */
-  async listRoomRecovery(): Promise<RoomRecoveryEntry[]> {
-    const rooms = new Map(
-      this.listRooms().map((room) => [folderKey(room.folderPath), room]),
-    );
-    const entries: RoomRecoveryEntry[] = [];
-    for (const [key, folderPath] of this.folders) {
-      const room = rooms.get(key);
-      const backups = await this.history.list(folderPath).catch((error) => {
-        this.report(folderPath, '无法读取备份列表', error);
-        return [];
-      });
-      entries.push({
-        key,
-        folderPath,
-        roomId: room?.id,
-        name: room?.name ?? backups[0]?.name,
-        issue: this.issues.get(key),
-        removed: this.removed.has(key),
-        backups,
-      });
-    }
-    return entries;
-  }
-
-  private knownFolder(key: string): string {
-    const folderPath = this.folders.get(key);
-    if (!folderPath) throw new NotFoundException('工作室恢复记录不存在。');
-    return folderPath;
-  }
-
   private async reopen(folder: string): Promise<RoomConfig> {
-    // Reopening is how users repair a workspace, so provider configs are always rewritten.
+    // Explicitly opening an existing folder rechecks the managed CLI configuration.
     this.syncedConfigSignatures.delete(folderKey(folder));
-    try {
-      return await this.loadRoomFromDisk(folder, true);
-    } finally {
-      await this.saveLegacyMirror();
-    }
+    const room = await this.loadRoomFromDisk(folder, true);
+    await this.saveLegacyMirror();
+    return room;
   }
 
-  retryRoom(key: string): Promise<RoomConfig> {
-    return this.reopen(this.knownFolder(key));
-  }
-
-  private async backupSource(
+  /** Only an explicit reset can overwrite an existing default room. Keep its original bytes. */
+  private async preserveBeforeReset(
     folder: string,
     raw: string,
     expectedId: string,
   ): Promise<void> {
-    let source: RoomConfig;
+    let source: RoomConfig | undefined;
     try {
       source = parseRoom(raw, folder);
-    } catch {
-      return this.history.keepDamaged(folder, raw);
+    } catch (error) {
+      // A damaged configuration can still be replaced by an explicit reset.
+      if (!(error instanceof BadRequestException)) throw error;
     }
-    if (source.id !== expectedId)
+    if (source && source.id !== expectedId)
       throw new ConflictException('当前目录已有其他工作室，不能覆盖。');
-    await this.history.remember(source);
-  }
-
-  /** Restore configuration only. Never create a missing project or rewind its files or memory. */
-  async restoreRoom(key: string, backupId: string): Promise<RoomConfig> {
-    const folder = this.knownFolder(key);
-    if (!(await stat(folder).catch(() => undefined))?.isDirectory()) {
-      throw new BadRequestException('请先重新连接工作室所在的目录。');
-    }
-    const path = await this.roomPath(folder);
-    const room = await withFileLock(path, async () => {
-      const backup = await this.history.read(folder, backupId);
-      this.assertIdentity(backup);
-      this.assertIdle(backup.id);
-      const raw = await readOptional(path);
-      if (raw !== undefined) await this.backupSource(folder, raw, backup.id);
-      await this.writeConfig(backup, path);
-      return backup;
-    });
-    await this.saveLegacyMirror();
-    return room;
+    const path = await assertPathInsideRoot(
+      this.stateStore.dataDir,
+      join('before-reset', folderKey(folder) + '.json'),
+    );
+    await atomicWriteFile(path, raw);
   }
 
   /**

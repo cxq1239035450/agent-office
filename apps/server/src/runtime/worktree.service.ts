@@ -282,10 +282,7 @@ export class WorktreeService {
 
     try {
       // Planned state per relative path across all upstream sources (null = delete).
-      const planned = new Map<
-        string,
-        { data: Buffer | null; owner: string }
-      >();
+      const planned = new Map<string, { data: Buffer | null; owner: string }>();
       const appliedSourceIds: string[] = [];
 
       for (const source of sources) {
@@ -543,6 +540,43 @@ export class WorktreeService {
       status,
       path,
     }));
+  }
+
+  /** Resume only the exact verified checkout. Never fall back to creating a new branch or the main folder. */
+  async reopenWorkerWorkspace(
+    room: RoomConfig,
+    agent: AgentProfile,
+    task: {
+      worktreePath?: string;
+      worktreeBranch?: string;
+      integratedFrom?: string[];
+    },
+  ): Promise<PreparedWorkspace> {
+    if (!task.worktreePath)
+      throw new BadRequestException('中断任务的工作树不存在。');
+    const { worker } = await this.reviewSource(
+      room.folderPath,
+      task.worktreePath,
+    );
+    if (task.worktreeBranch) {
+      const { stdout } = await execFileAsync(
+        gitBin(),
+        ['branch', '--show-current'],
+        { cwd: worker, timeout: 5000, windowsHide: true },
+      );
+      if (stdout.trim() !== task.worktreeBranch)
+        throw new BadRequestException(
+          '中断任务的工作树已切换分支，请先核对原分支。',
+        );
+    }
+    await this.configSync.syncRoomToDir(room, worker, true, agent.id);
+    return {
+      isolated: true,
+      workingDir: worker,
+      worktreePath: worker,
+      worktreeBranch: task.worktreeBranch,
+      integratedFrom: task.integratedFrom,
+    };
   }
 
   /** Refuse missing metadata, detached copies or nested directories that Git would resolve to a different root. */

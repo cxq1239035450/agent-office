@@ -45,11 +45,6 @@
   color: var(--text-main);
   background: var(--bg-active);
 }
-.sb-recovery strong {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-}
 
 .sb-rail-pending {
   position: relative;
@@ -159,35 +154,97 @@
 
 /* Project folder row, Codex style: folder glyph swaps to a chevron on hover. */
 .sb-recent {
-  margin:0 14px 12px;
-  border-top:1px solid var(--border-subtle);
-  padding-top:6px;
+  margin: 0 14px 12px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 6px;
 }
-.sb-recent h2 {color:var(--text-main);font-weight:600;font-size:14px;}
+.sb-recent h2 {
+  color: var(--text-main);
+  font-weight: 600;
+  font-size: 14px;
+}
 .sb-recent-row {
-  display:flex;width:100%;align-items:center;gap:10px;height:32px;
-  border:0;background:transparent;color:var(--text-main);
-  text-align:left;border-radius:7px;padding:0 6px 0 9px;font-size:13px;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  border-radius: 7px;
+  padding: 0 6px 0 9px;
+  font-size: 13px;
 }
-.sb-recent-row:hover,.sb-recent-row:focus-visible {background:var(--bg-hover);}
-.sb-recent-row span {flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;}
-.sb-recent-row svg {flex-shrink:0;color:var(--text-secondary);}
-.sb-recent-row[data-state='已完成'] svg:first-child {color:var(--success);}
-.sb-recent-row[data-state='进行中'] svg:first-child {color:var(--accent);}
-.sb-recent-row[data-state='需处理'] svg:first-child {color:var(--danger);}
-.sb-recent-row[data-state='待审批'] svg:first-child {color:var(--accent-amber);}
-@media (min-width:1440px) {
-  .sb-recent-row,.sb-search input,.sb-nav-row kbd {font-size:14px;}
-  .sb-content h2 {font-size:15px;}
-  .sb-content .sb-recent h2 {font-size:16px;margin-bottom:4px;}
-  .sb-nav-row,.sb-footer .sb-tool-btn {gap:12px;}
-  .sb-nav,.sb-search {margin-inline:4px;}
-  .sb-search {margin:13px 17px 8px;height:36px;}
-  .sb-tree {padding-inline:15px;}
-  .sb-tree .sb-folder-members {padding-left:14px;}
-  .sb-content .sb-member {height:32px;}
-  .sb-member .sb-member-title {font-size:12px;}
-  .sb-content .sb-member-status,.sb-content .sb-floor-no {font-size:12px;}
+.sb-recent-row:hover,
+.sb-recent-row:focus-visible {
+  background: var(--bg-hover);
+}
+.sb-recent-row span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.sb-recent-row svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.sb-recent-row[data-state='已完成'] svg:first-child {
+  color: var(--success);
+}
+.sb-recent-row[data-state='进行中'] svg:first-child {
+  color: var(--accent);
+}
+.sb-recent-row[data-state='需处理'] svg:first-child {
+  color: var(--danger);
+}
+.sb-recent-row[data-state='待审批'] svg:first-child {
+  color: var(--accent-amber);
+}
+@media (min-width: 1440px) {
+  .sb-recent-row,
+  .sb-search input,
+  .sb-nav-row kbd {
+    font-size: 14px;
+  }
+  .sb-content h2 {
+    font-size: 15px;
+  }
+  .sb-content .sb-recent h2 {
+    font-size: 16px;
+    margin-bottom: 4px;
+  }
+  .sb-nav-row,
+  .sb-footer .sb-tool-btn {
+    gap: 12px;
+  }
+  .sb-nav,
+  .sb-search {
+    margin-inline: 4px;
+  }
+  .sb-search {
+    margin: 13px 17px 8px;
+    height: 36px;
+  }
+  .sb-tree {
+    padding-inline: 15px;
+  }
+  .sb-tree .sb-folder-members {
+    padding-left: 14px;
+  }
+  .sb-content .sb-member {
+    height: 32px;
+  }
+  .sb-member .sb-member-title {
+    font-size: 12px;
+  }
+  .sb-content .sb-member-status,
+  .sb-content .sb-floor-no {
+    font-size: 12px;
+  }
 }
 .sb-folder + .sb-folder {
   margin-top: 2px;
@@ -283,8 +340,12 @@
 .sb-member[aria-pressed='true'] .sb-member-name {
   font-weight: 600;
 }
-.sb-portrait { transition: transform 140ms ease; }
-.sb-member:hover .sb-portrait { transform: translateY(-1px); }
+.sb-portrait {
+  transition: transform 140ms ease;
+}
+.sb-member:hover .sb-portrait {
+  transform: translateY(-1px);
+}
 .sb-portrait {
   flex: 0 0 25px;
   height: 25px;
@@ -404,8 +465,14 @@
   font-size: 14px;
   text-align: left;
 }
-.sb-nav-row[aria-expanded='true'] { background:var(--bg-active); }
-.sb-nav-row svg:last-child:not(:first-child) { margin-left:auto; width:15px;height:15px; }
+.sb-nav-row[aria-expanded='true'] {
+  background: var(--bg-active);
+}
+.sb-nav-row svg:last-child:not(:first-child) {
+  margin-left: auto;
+  width: 15px;
+  height: 15px;
+}
 .sb-nav-row svg,
 .sb-footer .sb-tool-btn svg {
   flex-shrink: 0;
@@ -448,17 +515,41 @@
 }
 
 @media (max-height: 825px) {
-  .sb-nav { padding: 9px 10px 0; }
-  .sb-nav-row, .sb-footer .sb-tool-btn { height: 30px; font-size: 13px; }
-  .sb-search { height: 32px; margin: 7px 10px 4px; }
-  .sb-member, .sb-folder-row { height: 31px; font-size: 13px; }
-  .sb-footer { padding: 4px 10px; }
-  .sb-recent-row {height:29px;}
-  .sb-tree {padding-bottom:8px;}
+  .sb-nav {
+    padding: 9px 10px 0;
+  }
+  .sb-nav-row,
+  .sb-footer .sb-tool-btn {
+    height: 30px;
+    font-size: 13px;
+  }
+  .sb-search {
+    height: 32px;
+    margin: 7px 10px 4px;
+  }
+  .sb-member,
+  .sb-folder-row {
+    height: 31px;
+    font-size: 13px;
+  }
+  .sb-footer {
+    padding: 4px 10px;
+  }
+  .sb-recent-row {
+    height: 29px;
+  }
+  .sb-tree {
+    padding-bottom: 8px;
+  }
 }
 @media (max-height: 570px) {
-  .sb-content { overflow: auto; }
-  .sb-scroll { flex: none; overflow: visible; }
+  .sb-content {
+    overflow: auto;
+  }
+  .sb-scroll {
+    flex: none;
+    overflow: visible;
+  }
 }
 
 /* Hover action replaces the trailing status, like Codex thread rows. */

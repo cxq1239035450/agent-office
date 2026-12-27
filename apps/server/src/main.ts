@@ -8,6 +8,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { warmCliBinaryCache } from './common/fs-safety';
 import { LanAccessService } from './lan/lan-access.service';
+import { RuntimeService } from './runtime/runtime.service';
 import { RoomsService } from './rooms/rooms.service';
 import {
   getServerSessionToken,
@@ -103,6 +104,11 @@ async function bootstrap() {
   // Initialization may have generated port 0 or a previous desktop port. Refresh before readiness.
   // Per-room failures are caught and reported inside RoomsService so one bad folder cannot abort startup.
   await app.get(RoomsService).refreshConfigSync();
+  // Reserve FIFO slots now. Slow Git checkouts must not delay the desktop readiness handshake.
+  void app
+    .get(RuntimeService)
+    .restoreQueuedTasks(app.get(RoomsService).listRooms())
+    .catch((error: unknown) => console.error('无法恢复任务队列', error));
 
   const lanAutoEnable =
     process.env.AGENT_OFFICE_LAN === '1' ||

@@ -21,6 +21,8 @@ import { APPROVAL_POLICY_OPTIONS } from "./components/ApprovalPolicyMenu";
 import { MAX_ROOM_AGENTS } from "./components/teamPresets";
 import type { AgentWorkbenchTab } from "./components/AgentConfigModal";
 import type { CapabilityPage } from "./components/AbilityCenter";
+import { AttentionInbox } from "./components/AttentionInbox";
+import { useOfficeAlerts } from "./hooks/useOfficeAlerts";
 import { ApprovalCards } from "./components/ApprovalCards";
 import {
   CommandPalette,
@@ -688,15 +690,34 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     () => (preview ? [] : (approvals ?? [])),
     [approvals, preview],
   );
+  const [inbox, setInbox] = useState<{
+    focusId?: string;
+    settings?: boolean;
+  } | null>(null);
   const openPendingApprovals = useEventCallback(() => {
-    const first = pendingApprovals[0] ?? allPendingApprovals[0];
-    if (first) {
-      chooseAgent(first.roomId, first.agentId);
-      setView("workbench");
-    }
-    openInspectorTab("overview");
     closeNavigation();
+    setInbox({});
   });
+  const alerts = useOfficeAlerts(
+    snapshot,
+    preview || lan.isLanClient,
+    (alert) => {
+      if (
+        alert.approvalId &&
+        allPendingApprovals.some((a) => a.id === alert.approvalId)
+      ) {
+        setInbox({ focusId: alert.approvalId });
+        return;
+      }
+      const task = tasks.find(
+        (t) => t.roomId === alert.roomId && t.id === alert.taskId,
+      );
+      if (task) {
+        setInbox(null);
+        openSidebarTask(task);
+      } else setInbox({});
+    },
+  );
   const paletteCommands: PaletteCommand[] = [
     {
       id: "create",
@@ -827,6 +848,25 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
 
   const sharedModals = (
     <Suspense fallback={null}>
+      {!preview && inbox && (
+        <AttentionInbox
+          key={inbox.focusId ?? (inbox.settings ? "settings" : "inbox")}
+          {...alerts}
+          {...inbox}
+          rooms={rooms}
+          approvals={allPendingApprovals}
+          notes={approvalNotes}
+          onNoteChange={(id, note) =>
+            setApprovalNotes((prev) => ({ ...prev, [id]: note }))
+          }
+          onResolve={handleResolveApproval}
+          onClose={() => setInbox(null)}
+          onOpen={(task) => {
+            setInbox(null);
+            openSidebarTask(task);
+          }}
+        />
+      )}
       {!preview && !lan.isLanClient && showLanModal && (
         <LanPairingModal
           open={showLanModal}
@@ -1051,8 +1091,19 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         onOpenLan={
           lan.isLanClient || preview ? undefined : () => setShowLanModal(true)
         }
-        pendingApprovalCount={allPendingApprovals.length}
-        onOpenApprovals={openPendingApprovals}
+        pendingApprovalCount={
+          lan.isLanClient ? allPendingApprovals.length : alerts.items.length
+        }
+        onOpenApprovals={
+          lan.isLanClient
+            ? () => openInspectorTab("overview")
+            : openPendingApprovals
+        }
+        onOpenNotifications={
+          preview || lan.isLanClient
+            ? undefined
+            : () => setInbox({ settings: true })
+        }
         onInspect={openInspectorTab}
         onConfigureAgent={
           preview

@@ -401,9 +401,15 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
       let stdoutBuf = '';
       let stderrBuf = '';
       const lines = new NdjsonLineBuffer();
+      let lastSession = request.sessionId;
       const deliverLine = (line: string) => {
         try {
           options.onLine(line);
+          const id = options.getSessionId();
+          if (id && id !== lastSession) {
+            request.onSessionId?.(id);
+            lastSession = id;
+          }
         } catch {
           // A malformed frame must never break stream consumption
         }
@@ -445,9 +451,11 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
         const tail = lines.flush();
         if (tail?.trim()) deliverLine(tail);
         if (settled) return;
-        let verdict:
-          | { failure?: string; output?: string; model?: string }
-          | void;
+        let verdict: {
+          failure?: string;
+          output?: string;
+          model?: string;
+        } | void;
         try {
           verdict = options.finalize?.(code);
         } catch (err) {
