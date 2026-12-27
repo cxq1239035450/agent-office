@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect } from '@playwright/test';
@@ -44,6 +44,11 @@ test(
       env,
       args: [
         '--user-data-dir=' + profile,
+        // The unpacked runner copy has no setuid Chromium helper. This flag
+        // belongs to the isolated Xvfb test process only, never to the app.
+        ...(process.platform === 'linux' && process.env.GITHUB_ACTIONS
+          ? ['--no-sandbox']
+          : []),
         ...(packaged ? [] : [resolve('apps/desktop')]),
       ],
       timeout: 30000,
@@ -54,7 +59,11 @@ test(
     ).toBeVisible({ timeout: 20000 });
     const meta = await page.evaluate(() => window.agentOfficeDesktop.getMeta());
     assert.ok(meta?.isDesktop);
-    assert.equal(resolve(meta.userDataDir), resolve(profile));
+    // macOS resolves /var through /private/var. Compare the actual profile directories.
+    assert.equal(
+      realpathSync.native(meta.userDataDir),
+      realpathSync.native(profile),
+    );
     assert.match(page.url(), /^http:\/\/127\.0\.0\.1:\d+/);
     assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
 
