@@ -110,9 +110,19 @@ jobs:
           test -s "docs/releases/$tag.md"
           cd assets
           base="Agent-Office-${tag#v}"
-          expected=("$base-windows-x64-setup.exe" "$base-windows-x64-portable.exe" "$base-linux-x64.AppImage" "$base-macos-arm64.dmg" "$base-macos-x64.dmg")
+          expected=("$base-windows-x64-setup.exe" "$base-windows-x64-portable.exe" "$base-linux-x86_64.AppImage" "$base-macos-arm64.dmg" "$base-macos-x64.dmg")
+          ls -lh
           test "$(find . -type f | wc -l)" -eq "${#expected[@]}"
-          for asset in "${expected[@]}"; do test -s "$asset"; done
+          homepage="$(node -p 'require("../apps/desktop/package.json").homepage')"
+          for asset in "${expected[@]}"; do
+            test -s "$asset" || { echo "::error::Missing binary $asset"; exit 1; }
+            for doc in README.md README.en.md "docs/releases/$tag.md"; do
+              if ! grep -Fq -- "]($homepage/releases/download/$tag/$asset)" "../$doc"; then
+                echo "::error file=$doc::Missing download link for $asset"
+                exit 1
+              fi
+            done
+          done
           sha256sum "${expected[@]}" > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

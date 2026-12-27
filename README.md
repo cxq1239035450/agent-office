@@ -14,7 +14,7 @@
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
 | Windows x64 | [安装版](https://github.com/cxq1239035450/agent-office/releases/download/v0.1.0/Agent-Office-0.1.0-windows-x64-setup.exe) · [便携版](https://github.com/cxq1239035450/agent-office/releases/download/v0.1.0/Agent-Office-0.1.0-windows-x64-portable.exe) | 运行安装程序，或直接启动便携版   |
 | macOS       | [Apple 芯片](https://github.com/cxq1239035450/agent-office/releases/download/v0.1.0/Agent-Office-0.1.0-macos-arm64.dmg) · [Intel](https://github.com/cxq1239035450/agent-office/releases/download/v0.1.0/Agent-Office-0.1.0-macos-x64.dmg)               | 打开 DMG，将应用拖入「应用程序」 |
-| Linux x64   | [AppImage](https://github.com/cxq1239035450/agent-office/releases/download/v0.1.0/Agent-Office-0.1.0-linux-x64.AppImage)                                                                                                                                 | 给文件添加执行权限后运行         |
+| Linux x64   | [AppImage](https://github.com/cxq1239035450/agent-office/releases/download/v0.1.0/Agent-Office-0.1.0-linux-x86_64.AppImage)                                                                                                                              | 给文件添加执行权限后运行         |
 
 本版为预发行版，Windows 没有发行证书签名，macOS 仅做临时签名，未经 Apple 公证。系统可能拦截启动。请从 [GitHub Release](https://github.com/cxq1239035450/agent-office/releases/tag/v0.1.0) 下载并[校验 SHA-256](docs/releases/v0.1.0.md#verify)。升级前建议备份应用数据和项目中的 `.agent-office/`。
 
