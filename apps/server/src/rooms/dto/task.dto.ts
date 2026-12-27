@@ -4,11 +4,13 @@ import {
   IsBoolean,
   IsIn,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
 } from 'class-validator';
 import type {
   ApprovalDecision,
+  CollaborationOptions,
   DispatchTaskRequest,
   TaskRouteMode,
 } from '@agent-office/shared';
@@ -28,6 +30,11 @@ export class BroadcastDto {
 export class DispatchTaskDto implements DispatchTaskRequest {
   @IsString()
   prompt: string;
+
+  // Structural and room-specific checks are shared by HTTP and internal callers.
+  @IsOptional()
+  @IsObject()
+  collaboration?: CollaborationOptions;
 
   @IsOptional()
   @IsBoolean()

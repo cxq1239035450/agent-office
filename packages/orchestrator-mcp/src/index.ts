@@ -62,6 +62,8 @@ const id = () => z.string().trim().min(1).max(ID_MAX);
 
 const APPROVAL_DEFAULT_TIMEOUT_SECONDS = 600;
 const SYNC_DISPATCH_TIMEOUT_MS = 1_800_000;
+/** Cap each single MCP `wait_for_tasks` call safely below Factory's 180 s MCP tool timeout. */
+const MAX_SINGLE_WAIT_TOOL_SECONDS = 120;
 
 const server = new McpServer({
   name: 'agent-office-orchestrator',
@@ -437,7 +439,7 @@ if (AGENT_ROLE === 'lead')
         .max(1800)
         .optional()
         .describe(
-          'Maximum seconds to wait before returning partial progress (default: 900)',
+          'Maximum seconds to wait before returning partial progress (default: 120; single calls cap at 120s to avoid MCP client timeouts — if timedOut=true, call wait_for_tasks again with pendingTaskIds)',
         ),
       returnWhen: z
         .enum(['all', 'any'])
@@ -447,17 +449,21 @@ if (AGENT_ROLE === 'lead')
         ),
     },
     READ_ONLY_LOCAL_TOOL,
-    async ({ taskIds, timeoutSeconds = 900, returnWhen }) => {
+    async ({ taskIds, timeoutSeconds = MAX_SINGLE_WAIT_TOOL_SECONDS, returnWhen }) => {
       const denied = leadOnly(
         'Workers cannot await delegated tasks; only the Lead Router coordinates worker barriers.',
       );
       if (denied) return denied;
 
+      const boundedSeconds = Math.min(
+        timeoutSeconds,
+        MAX_SINGLE_WAIT_TOOL_SECONDS,
+      );
       return toToolResult(
         await waitForTasksChunked(api, `${roomPath}/tasks/wait`, {
           taskIds,
           waiterTaskId: CURRENT_TASK_ID,
-          timeoutMs: timeoutSeconds * 1000,
+          timeoutMs: boundedSeconds * 1000,
           returnWhen,
         }),
         enrichWaitResult,

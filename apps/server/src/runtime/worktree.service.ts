@@ -44,9 +44,19 @@ const isCommitId = (value: unknown): value is string =>
 
 interface WorktreeMeta {
   baseCommit: string;
+  /** Original main HEAD commit when upstream dependencies were synthesized into `baseCommit`. */
+  mainHeadCommit?: string;
+  /** Effective upstream task IDs whose passed worktree changes were committed into `baseCommit`. */
+  integratedFrom?: string[];
   taskId: string;
   agentId: string;
   createdAt: string;
+}
+
+export interface UpstreamWorktreeSource {
+  taskId: string;
+  agentName: string;
+  worktreePath: string;
 }
 
 interface ReviewFile {
@@ -80,6 +90,10 @@ export interface PreparedWorkspace {
   worktreePath?: string;
   worktreeBranch?: string;
   baseCommit?: string;
+  /** Effective upstream task IDs synthesized into this worktree's internal base commit. */
+  integratedFrom?: string[];
+  /** Non-fatal warning when automatic upstream synthesis conflicted and fell back to clean HEAD. */
+  upstreamIntegrationWarning?: string;
   isolated: boolean;
   nonIsolatedReason?: string;
 }
@@ -122,6 +136,7 @@ export class WorktreeService {
     agent: AgentProfile,
     taskId: string,
     reuseWorktree?: { path?: string; branch?: string },
+    upstreamSources?: UpstreamWorktreeSource[],
   ): Promise<PreparedWorkspace> {
     const worktreesRoot = join(room.folderPath, '.agent-office', 'worktrees');
 
@@ -190,8 +205,29 @@ export class WorktreeService {
       );
     });
 
+    let effectiveBaseCommit = baseCommit;
+    let integratedFrom: string[] | undefined;
+    let upstreamIntegrationWarning: string | undefined;
+
+    if (upstreamSources && upstreamSources.length > 0) {
+      const synth = await this.synthesizeUpstreamIntoWorktree(
+        room.folderPath,
+        worktreePath,
+        baseCommit,
+        upstreamSources,
+      );
+      effectiveBaseCommit = synth.baseCommit;
+      if (synth.integratedFrom.length > 0) {
+        integratedFrom = synth.integratedFrom;
+      }
+      upstreamIntegrationWarning = synth.warning;
+    }
+
     const meta: WorktreeMeta = {
-      baseCommit,
+      baseCommit: effectiveBaseCommit,
+      ...(integratedFrom?.length
+        ? { mainHeadCommit: baseCommit, integratedFrom }
+        : {}),
       taskId,
       agentId: agent.id,
       createdAt: new Date().toISOString(),
@@ -206,9 +242,194 @@ export class WorktreeService {
       workingDir: worktreePath,
       worktreePath,
       worktreeBranch: branchName,
-      baseCommit,
+      baseCommit: effectiveBaseCommit,
+      ...(integratedFrom?.length ? { integratedFrom } : {}),
+      ...(upstreamIntegrationWarning ? { upstreamIntegrationWarning } : {}),
       isolated: true,
     };
+  }
+
+  /**
+   * Applies independently passed, unmerged upstream worktree edits into a freshly created
+   * downstream worktree and records them as an internal Git base commit. Downstream workers
+   * (such as integration QA) can then run tests directly in-place while their own `diff`,
+   * independent review, and `POST /merge` remain strictly scoped to the downstream edits.
+   * On any conflict or error, resets the worktree cleanly back to `mainHeadCommit`.
+   */
+  private async synthesizeUpstreamIntoWorktree(
+    roomFolderPath: string,
+    worktreePath: string,
+    mainHeadCommit: string,
+    sources: UpstreamWorktreeSource[],
+  ): Promise<{
+    baseCommit: string;
+    integratedFrom: string[];
+    warning?: string;
+  }> {
+    const absRoom = await realpath(roomFolderPath);
+    const resetClean = async () => {
+      await execFileAsync(gitBin(), ['reset', '--hard', mainHeadCommit], {
+        cwd: worktreePath,
+        timeout: 10_000,
+        windowsHide: true,
+      }).catch(() => {});
+      await execFileAsync(gitBin(), ['clean', '-fd'], {
+        cwd: worktreePath,
+        timeout: 10_000,
+        windowsHide: true,
+      }).catch(() => {});
+    };
+
+    try {
+      // Planned state per relative path across all upstream sources (null = delete).
+      const planned = new Map<
+        string,
+        { data: Buffer | null; owner: string }
+      >();
+      const appliedSourceIds: string[] = [];
+
+      for (const source of sources) {
+        if (!source.worktreePath || !existsSync(source.worktreePath)) continue;
+        const files = await this.verifiedChanges(absRoom, source.worktreePath);
+        if (!files.length) continue;
+        const absUp = await realpath(source.worktreePath);
+        for (const file of files) {
+          const read = await this.readReviewFile(absUp, file.path);
+          const nextData = file.status === 'D' ? null : read.data;
+          const existing = planned.get(file.path);
+          if (!existing) {
+            planned.set(file.path, {
+              data: nextData,
+              owner: source.agentName,
+            });
+            continue;
+          }
+          // Identical bytes or both deleted: cleanly deduplicated.
+          if (
+            (existing.data === null && nextData === null) ||
+            (existing.data !== null &&
+              nextData !== null &&
+              existing.data.equals(nextData))
+          ) {
+            continue;
+          }
+          // Both upstreams modified the same text file differently: try clean 3-way merge.
+          if (existing.data !== null && nextData !== null) {
+            const baseBuf =
+              (await this.readGitBlobAtCommit(
+                absRoom,
+                mainHeadCommit,
+                file.path,
+                existing.data,
+              )) ?? Buffer.alloc(0);
+            const merged = await this.tryThreeWayMergeText(
+              existing.data,
+              baseBuf,
+              nextData,
+            );
+            if (merged !== null) {
+              planned.set(file.path, {
+                data: merged,
+                owner: `${existing.owner}+${source.agentName}`,
+              });
+              continue;
+            }
+          }
+          await resetClean();
+          return {
+            baseCommit: mainHeadCommit,
+            integratedFrom: [],
+            warning: `上游 ${existing.owner} 与 ${source.agentName} 在 ${file.path} 存在冲突改动，已回退到主目录基线`,
+          };
+        }
+        appliedSourceIds.push(source.taskId);
+      }
+
+      if (planned.size === 0 || appliedSourceIds.length === 0) {
+        return { baseCommit: mainHeadCommit, integratedFrom: [] };
+      }
+
+      const appliedPaths: string[] = [];
+      for (const [relPath, entry] of planned.entries()) {
+        const dest = await assertPathInsideRoot(worktreePath, relPath);
+        if (entry.data === null) {
+          await rm(dest, { force: true });
+        } else {
+          await mkdir(dirname(dest), { recursive: true });
+          await writeFile(dest, entry.data);
+        }
+        appliedPaths.push(relPath);
+      }
+
+      // Stage ONLY the verified upstream business paths (never synced configs or metadata).
+      for (let i = 0; i < appliedPaths.length; i += 80) {
+        const chunk = appliedPaths.slice(i, i + 80);
+        await execFileAsync(gitBin(), ['add', '-A', '--', ...chunk], {
+          cwd: worktreePath,
+          timeout: 15_000,
+          windowsHide: true,
+        });
+      }
+
+      // Check if anything actually differs from mainHeadCommit (e.g. if main already has same bytes).
+      const hasStaged = await execFileAsync(
+        gitBin(),
+        ['diff', '--cached', '--quiet'],
+        { cwd: worktreePath, timeout: 5_000, windowsHide: true },
+      ).then(
+        () => false,
+        () => true,
+      );
+
+      if (!hasStaged) {
+        return {
+          baseCommit: mainHeadCommit,
+          integratedFrom: appliedSourceIds,
+        };
+      }
+
+      await execFileAsync(
+        gitBin(),
+        [
+          '-c',
+          'user.name=Agent Office',
+          '-c',
+          'user.email=agent-office@local',
+          'commit',
+          '--no-verify',
+          '--no-gpg-sign',
+          '-m',
+          `agent-office: integrate upstream (${appliedSourceIds.map((id) => id.slice(0, 8)).join(', ')})`,
+        ],
+        {
+          cwd: worktreePath,
+          timeout: 15_000,
+          windowsHide: true,
+        },
+      );
+
+      const integratedBase = await this.getHeadCommit(worktreePath);
+      if (!integratedBase) {
+        await resetClean();
+        return {
+          baseCommit: mainHeadCommit,
+          integratedFrom: [],
+          warning: '上游合成提交后无法读取工作树基线，已回退到主目录基线',
+        };
+      }
+
+      return {
+        baseCommit: integratedBase,
+        integratedFrom: appliedSourceIds,
+      };
+    } catch (err) {
+      await resetClean();
+      return {
+        baseCommit: mainHeadCommit,
+        integratedFrom: [],
+        warning: `自动合成上游工作树失败，已回退到主目录基线：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
   }
 
   private async readWorktreeMeta(
@@ -379,10 +600,11 @@ export class WorktreeService {
 
   /** Unlike the preview, only a successful complete scan can yield "no changes". */
   async describeBaseline(roomFolderPath: string, worktreePath: string) {
-    const { room, baseCommit } = await this.reviewSource(
+    const { room, worker, baseCommit } = await this.reviewSource(
       roomFolderPath,
       worktreePath,
     );
+    const meta = await this.readWorktreeMeta(worker);
     const { stdout } = await execFileAsync(
       gitBin(),
       [
@@ -405,10 +627,15 @@ export class WorktreeService {
       },
     );
     const head = await this.getHeadCommit(room);
+    const compareHead = meta?.mainHeadCommit ?? baseCommit;
+    const integratedNote = meta?.integratedFrom?.length
+      ? `（已自动集成 ${meta.integratedFrom.length} 项上游通过复查的改动）`
+      : '';
     return (
       '工作树基线 ' +
       baseCommit.slice(0, 12) +
-      (head !== baseCommit ? '，主目录 HEAD 已变化' : '') +
+      integratedNote +
+      (head !== compareHead ? '，主目录 HEAD 已变化' : '') +
       (stdout.trim() ? '，主目录有未提交内容，工作树未自动包含这些修改' : '') +
       '。仅验证当前工作树。'
     );

@@ -12,6 +12,7 @@ import {
 } from 'electron';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
+import { desktopCollaborationPrefs } from './collaboration-prefs';
 import { isAbsolute, join, resolve } from 'node:path';
 
 let mainWindow: BrowserWindow | null = null;
@@ -435,6 +436,18 @@ function isExistingDirectory(targetPath: string): boolean {
 }
 
 function registerIpcHandlers(): void {
+  const preferences = desktopCollaborationPrefs(app.getPath('userData'));
+  ipcMain.handle('desktop:read-collaboration', (event) => {
+    if (!isTrustedSender(event) || event.senderFrame !== event.sender.mainFrame)
+      return null;
+    return preferences.read();
+  });
+  ipcMain.handle('desktop:save-collaboration', (event, prefs: unknown) => {
+    if (!isTrustedSender(event) || event.senderFrame !== event.sender.mainFrame)
+      return false;
+    return preferences.save(prefs);
+  });
+
   ipcMain.handle('desktop:terminal-token', (event) => {
     if (!isTrustedSender(event) || event.senderFrame !== event.sender.mainFrame)
       return null;

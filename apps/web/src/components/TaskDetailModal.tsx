@@ -107,6 +107,11 @@ function LineageNodeCard({
           {node.changedFilesCount} 个文件改动
         </span>
       )}
+      {Boolean(node.integratedFromCount && node.integratedFromCount > 0) && (
+        <span className="task-lineage-tag">
+          已集成 {node.integratedFromCount} 项上游改动
+        </span>
+      )}
     </>
   );
   if (isCurrent) {
@@ -304,6 +309,7 @@ export function TaskDetailModal({
     (handoff &&
       (handoff.expectedFiles.length > 0 ||
         handoff.changedFiles.length > 0 ||
+        handoff.integratedFrom.length > 0 ||
         handoff.verifyCommand ||
         handoff.handoffNotes ||
         distinctReport)),
@@ -619,6 +625,36 @@ export function TaskDetailModal({
                     交接上下文与交付摘要
                   </div>
                   <div className="task-handoff-grid">
+                    {handoff.integratedFrom.length > 0 && (
+                      <div className="task-handoff-row">
+                        <span className="muted">
+                          已自动集成上游通过复查的改动（集成工作树基线）
+                        </span>
+                        <div className="task-handoff-chips">
+                          {handoff.integratedFrom.map((upId) => {
+                            const upTask = tasks.find((t) => t.id === upId);
+                            const upNode = lineage?.upstreams.find(
+                              (n) => n.id === upId,
+                            );
+                            const who = upTask?.agentName ?? upNode?.agentName;
+                            return (
+                              <button
+                                key={upId}
+                                type="button"
+                                className="diff-file-pill"
+                                onClick={() => onOpen(upId)}
+                                title={`点击查看已集成的上游任务 ${upId}`}
+                              >
+                                <em>集成</em>
+                                {who
+                                  ? `${who} · #${upId.slice(0, 8)}`
+                                  : `#${upId.slice(0, 8)}`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     {handoff.expectedFiles.length > 0 && (
                       <div className="task-handoff-row">
                         <span className="muted">目标文件范围</span>

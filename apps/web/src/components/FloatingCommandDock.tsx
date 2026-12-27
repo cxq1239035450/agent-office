@@ -32,7 +32,13 @@ import {
 import { useAgentRuntime } from "../store/officeStore";
 import { ApprovalPolicyMenu } from "./ApprovalPolicyMenu";
 import { Character } from "./Character";
-import { HiveModeMenu, useHiveMode } from "./HiveModeMenu";
+import { CollaborationMenu } from "./CollaborationMenu";
+import {
+  CollaborationHint,
+  useCollaborationPreview,
+} from "./CollaborationMode";
+import { useCollaborationOptions } from "../store/uiPrefs";
+import { MODE_LABELS } from "@agent-office/shared";
 import { Icon } from "./Icon";
 import { Button } from "./ui/button";
 import { promptHistory, recallCursor } from "./memberWorkbenchModel";
@@ -247,7 +253,13 @@ export function FloatingCommandDock({
     !isBuildingBroadcast &&
     !!dockAgent &&
     dockAgent.id === selectedRoom?.leadAgentId;
-  const hive = useHiveMode(selectedRoom);
+  const collaboration = useCollaborationOptions(selectedRoom);
+  const hint = useCollaborationPreview(
+    showMode && !preview ? selectedRoom : null,
+    prompt,
+    collaboration,
+    tasks,
+  );
   const stopId =
     !dispatching &&
     running &&
@@ -267,7 +279,8 @@ export function FloatingCommandDock({
     !availableQuickPrompts.some((q) => q.prompt === trimmed);
   // A running member owns a FIFO slot. Only the POST itself blocks another submission.
   const enqueue = running && !dispatching && !isBuildingBroadcast;
-  const disabled = preview || !trimmed || dispatching || !hasTarget;
+  const disabled =
+    preview || !trimmed || dispatching || !hasTarget || !!hint?.error;
   const target = isBuildingBroadcast
     ? `全部主管（${visibleRoomsCount}）`
     : (dockAgent?.name ?? "未选择成员");
@@ -401,6 +414,7 @@ export function FloatingCommandDock({
             )}
           </div>
         )}
+        <CollaborationHint value={hint} />
         <textarea
           id="office-instruction"
           ref={composerRef}
@@ -414,9 +428,9 @@ export function FloatingCommandDock({
                   ? `给 ${target} 的下一条指令，按 Enter 加入队列…`
                   : (isPassThrough
                       ? `给 ${target} 发送指令…`
-                      : hive
-                        ? "描述任务目标，由主管拆解并协调团队执行…"
-                        : "给主管发送任务目标…") +
+                      : collaboration.mode === "auto"
+                        ? "描述任务目标，自动选择成员和协作方式…"
+                        : `描述任务目标，使用${MODE_LABELS[collaboration.mode]}…`) +
                     (history.length ? "（按 ↑ 调出历史指令）" : "")
           }
           aria-label={
@@ -498,7 +512,11 @@ export function FloatingCommandDock({
               {showMode && (
                 <>
                   <span className="dock-divider" aria-hidden="true" />
-                  <HiveModeMenu room={selectedRoom} preview={preview} />
+                  <CollaborationMenu
+                    key={selectedRoom.id}
+                    room={selectedRoom}
+                    preview={preview}
+                  />
                 </>
               )}
               {!preview && (

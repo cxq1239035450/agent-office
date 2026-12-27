@@ -34,6 +34,7 @@ export interface LineageDisplayNode {
   statusLabel: string;
   worktreeBranch?: string;
   changedFilesCount?: number;
+  integratedFromCount?: number;
   attention: boolean;
 }
 
@@ -57,6 +58,7 @@ export interface UpstreamDepSummary {
 export interface ExtractedTaskHandoff {
   expectedFiles: string[];
   changedFiles: WorktreeDiffFile[];
+  integratedFrom: string[];
   verifyCommand?: string;
   handoffNotes?: string;
   report?: string;
@@ -87,9 +89,13 @@ export function extractTaskHandoff(task: TaskRecord): ExtractedTaskHandoff {
   const changedFiles = (task.changedFiles ?? []).filter(
     (entry) => Boolean(entry?.path?.trim()),
   );
+  const integratedFrom = (task.integratedFrom ?? [])
+    .map((id) => id.trim())
+    .filter(Boolean);
   return {
     expectedFiles,
     changedFiles,
+    integratedFrom,
     verifyCommand: nonEmptyString(task.handoff?.verifyCommand),
     handoffNotes: nonEmptyString(task.handoff?.handoffNotes),
     report: nonEmptyString(task.report),
@@ -144,6 +150,8 @@ function nodeFromShared(
     worktreeBranch: node.worktreeBranch ?? localTask?.worktreeBranch,
     changedFilesCount:
       node.changedFilesCount ?? localTask?.changedFiles?.length,
+    integratedFromCount:
+      node.integratedFromCount ?? localTask?.integratedFrom?.length,
     attention,
   };
 }
@@ -189,6 +197,7 @@ function makeNode(
     statusLabel: handoff || TASK_LABELS[found.status] || found.status,
     worktreeBranch: found.worktreeBranch,
     changedFilesCount: found.changedFiles?.length,
+    integratedFromCount: found.integratedFrom?.length,
     attention,
   };
 }

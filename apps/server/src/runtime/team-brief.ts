@@ -72,24 +72,71 @@ const REPORT_FIELD_MATCHERS: Array<{
   {
     key: 'conclusion',
     pattern:
-      /^(?:[-*•]\s*)?(?:\*\*)?(?:结论|总结|交付结论|结果|conclusion|summary)(?:\*\*)?\s*[:：]\s*(.*)$/i,
+      /^(?:[-*•]\s*)?(?:\*\*|__|\*)?(?:结论|总结|交付结论|结果|conclusion|summary)(?:\*\*|__|\*)?\s*[:：](?:(?:\*\*|__|\*)(?=\s|$))?\s*(.*)$/i,
   },
   {
     key: 'changes',
     pattern:
-      /^(?:[-*•]\s*)?(?:\*\*)?(?:改动|变更|修改内容|主要改动|changes?)(?:\*\*)?\s*[:：]\s*(.*)$/i,
+      /^(?:[-*•]\s*)?(?:\*\*|__|\*)?(?:改动|变更|修改内容|主要改动|changes?)(?:\*\*|__|\*)?\s*[:：](?:(?:\*\*|__|\*)(?=\s|$))?\s*(.*)$/i,
   },
   {
     key: 'verification',
     pattern:
-      /^(?:[-*•]\s*)?(?:\*\*)?(?:验证|测试|检查|验证结果|verification|tests?)(?:\*\*)?\s*[:：]\s*(.*)$/i,
+      /^(?:[-*•]\s*)?(?:\*\*|__|\*)?(?:验证|测试|检查|验证结果|verification|tests?)(?:\*\*|__|\*)?\s*[:：](?:(?:\*\*|__|\*)(?=\s|$))?\s*(.*)$/i,
   },
   {
     key: 'risks',
     pattern:
-      /^(?:[-*•]\s*)?(?:\*\*)?(?:遗留问题|风险|待决定事项?|阻塞|未决问题|risks?|blockers?|open\s*questions?)(?:\*\*)?\s*[:：]\s*(.*)$/i,
+      /^(?:[-*•]\s*)?(?:\*\*|__|\*)?(?:遗留问题|风险|待决定事项?|阻塞|未决问题|risks?|blockers?|open\s*questions?)(?:\*\*|__|\*)?\s*[:：](?:(?:\*\*|__|\*)(?=\s|$))?\s*(.*)$/i,
   },
 ];
+
+const BLOCKED_CONCLUSION_RE =
+  /^(?:受阻|阻塞|无法完成|未完成|执行受阻|任务受阻|blocked\b|cannot\s+complete\b|unable\s+to\s+complete\b|failed\b)/i;
+
+/** Strips unmatched or wrapping Markdown emphasis markers (`**`, `__`, `*`) from a parsed field value. */
+export function cleanMarkdownFieldValue(raw: string | undefined): string {
+  let text = stripHandoffNoise(raw);
+  if (!text) return '';
+  // Unwrap leading paired emphasis (e.g. `**完成**`, `**受阻** — 原因`, `**无**（已通过）`).
+  for (let i = 0; i < 3; i += 1) {
+    const next = text
+      .replace(/^\*\*([^*\n]+?)\*\*(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/, '$1')
+      .replace(/^__([^_\n]+?)__(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/, '$1')
+      .replace(
+        /^\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/,
+        '$1',
+      )
+      .trim();
+    if (next === text) break;
+    text = next;
+  }
+  // Strip any remaining unmatched emphasis left behind by a bold wrapper around `label: value`
+  // (e.g. `**结论：完成**。已实现...` -> `完成**。已实现...`).
+  const stripUnmatched = (marker: string) => {
+    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const count = (text.match(new RegExp(escaped, 'g')) ?? []).length;
+    if (count % 2 !== 1) return;
+    if (text.startsWith(marker)) {
+      text = text.slice(marker.length).trim();
+    } else if (text.endsWith(marker)) {
+      text = text.slice(0, -marker.length).trim();
+    } else {
+      text = text
+        .replace(
+          new RegExp(
+            `(?<=\\S)${escaped}(?=$|[\\s。.!！,，;；:：()（）\\[\\]【】—-])`,
+          ),
+          '',
+        )
+        .trim();
+    }
+  };
+  stripUnmatched('**');
+  stripUnmatched('__');
+  stripUnmatched('*');
+  return text;
+}
 
 function clip(text: string | undefined, max: number): string {
   if (max <= 0) return '';
@@ -178,8 +225,36 @@ export function formatChangedFilesBrief(
 
 /** True when a delivery report's `risks` field contains a real unresolved risk or decision. */
 export function hasActionableRisk(risks?: string): boolean {
-  const clean = stripHandoffNoise(risks);
+  const clean = cleanMarkdownFieldValue(risks);
   return Boolean(clean) && !NONE_VALUE_RE.test(clean);
+}
+
+/** True when a parsed delivery conclusion explicitly reports being blocked / unable to complete. */
+export function isBlockedDeliveryConclusion(conclusion?: string): boolean {
+  const clean = cleanMarkdownFieldValue(conclusion);
+  return Boolean(clean) && BLOCKED_CONCLUSION_RE.test(clean);
+}
+
+/**
+ * Detects an upstream task that exited cleanly (`completed`) with zero file changes while
+ * explicitly reporting `结论：受阻 / blocked`, so dependent downstream tasks fail fast instead
+ * of running against an unimplemented upstream.
+ */
+export function isBlockedUpstreamDelivery(
+  task: Pick<TaskRecord, 'status' | 'changedFiles' | 'report' | 'summary'>,
+): { blocked: boolean; reason?: string } {
+  if (task.status !== 'completed') return { blocked: false };
+  if (task.changedFiles && task.changedFiles.length > 0) {
+    return { blocked: false };
+  }
+  const parsed = parseDeliveryReport(task.report ?? task.summary);
+  if (!parsed?.conclusion || !isBlockedDeliveryConclusion(parsed.conclusion)) {
+    return { blocked: false };
+  }
+  return {
+    blocked: true,
+    reason: oneLine(parsed.conclusion, 160),
+  };
 }
 
 /**
@@ -331,7 +406,7 @@ export function parseDeliveryReport(
       const m = line.match(pattern);
       if (m) {
         activeKey = key;
-        const val = m[1]?.trim() ?? '';
+        const val = cleanMarkdownFieldValue(m[1] ?? '');
         parsed[key] = parsed[key]
           ? `${parsed[key]}\n${val}`.trim()
           : val || undefined;
@@ -340,9 +415,12 @@ export function parseDeliveryReport(
       }
     }
     if (!matched && activeKey) {
-      parsed[activeKey] = parsed[activeKey]
-        ? `${parsed[activeKey]}\n${line}`
-        : line;
+      const cont = cleanMarkdownFieldValue(line);
+      if (cont) {
+        parsed[activeKey] = parsed[activeKey]
+          ? `${parsed[activeKey]}\n${cont}`
+          : cont;
+      }
     }
   }
   return parsed;
@@ -496,7 +574,11 @@ function describeReviewVerification(task: TaskRecord): string[] {
   return lines;
 }
 
-function describeUpstream(task: TaskRecord, diffStat?: string): string {
+function describeUpstream(
+  task: TaskRecord,
+  diffStat?: string,
+  integratedIntoCurrentWorktree = false,
+): string {
   const review = task.review
     ? ` · ${REVIEW_LABELS[task.review.status] ?? task.review.status}`
     : '';
@@ -526,7 +608,11 @@ function describeUpstream(task: TaskRecord, diffStat?: string): string {
   if (parsed && hasActionableRisk(parsed.risks)) {
     lines.push(`- ⚠ 上游遗留风险/待决策：${oneLine(parsed.risks, 300)}`);
   }
-  if (task.worktreePath && !task.mergedAt) {
+  if (integratedIntoCurrentWorktree) {
+    lines.push(
+      '✅ 该上游已通过复查的改动已自动合成到你当前隔离工作树的基线中，可直接原地读取、联调并执行验证命令（你的 diff、复查与合并仅包含你自己的新增修改）。',
+    );
+  } else if (task.worktreePath && !task.mergedAt) {
     lines.push(
       `上游改动在工作树 ${task.worktreePath}，尚未合并到你的工作目录。需要时只读参考，不要修改那里的文件。`,
     );
@@ -559,23 +645,32 @@ function ownedPaths(paths: string[], limit: number): string {
 
 /** Share the context window among dependencies, giving unused space from short replies to longer ones. */
 function budgetUpstream(input: TeamBriefInput, budget: number): string {
+  const integrated = new Set(input.currentTask?.integratedFrom ?? []);
   const entries = input.upstream.map((task, index) => ({
     task,
     index,
-    body: describeUpstream(task, input.upstreamDiffStats?.[task.id]),
+    isIntegrated: integrated.has(task.id),
+    body: describeUpstream(
+      task,
+      input.upstreamDiffStats?.[task.id],
+      integrated.has(task.id),
+    ),
   }));
   const result: string[] = [];
   let remaining = budget - Math.max(0, entries.length - 1) * 2;
   entries.sort((a, b) => a.body.length - b.body.length);
-  for (const [i, { task, body, index }] of entries.entries()) {
+  for (const [i, { task, body, index, isIntegrated }] of entries.entries()) {
     const share = Math.max(1, Math.floor(remaining / (entries.length - i)));
     if (body.length <= share) {
       result[index] = body;
     } else {
       const clean = stripHandoffNoise(task.report ?? task.summary);
       const parsed = parseDeliveryReport(clean);
-      const warning =
-        task.worktreePath && !task.mergedAt ? ' · 尚未合并，只读参考' : '';
+      const warning = isIntegrated
+        ? ' · 已自动合成到当前工作树基线'
+        : task.worktreePath && !task.mergedAt
+          ? ' · 尚未合并，只读参考'
+          : '';
       const verdict = task.review
         ? ' · ' + REVIEW_LABELS[task.review.status]
         : '';
@@ -591,7 +686,7 @@ function budgetUpstream(input: TeamBriefInput, budget: number): string {
         lines.push(`自述验证：${oneLine(parsed.verification, size)}`);
       if (task.logPath)
         lines.push(`- 查阅完整输出：recall_task_log(taskId="${task.id}")`);
-      if (task.worktreePath && !task.mergedAt)
+      if (!isIntegrated && task.worktreePath && !task.mergedAt)
         lines.push(`- 工作树：${task.worktreePath}`);
       lines.push(...describeReviewVerification(task));
       if (parsed?.changes) lines.push(`改动：${parsed.changes}`);
@@ -606,12 +701,20 @@ export interface TeamBriefInput {
   goal?: string;
   currentTask?: Pick<
     TaskRecord,
-    'id' | 'agentId' | 'agentName' | 'handoff' | 'mandate' | 'worktreeBranch'
+    | 'id'
+    | 'agentId'
+    | 'agentName'
+    | 'handoff'
+    | 'mandate'
+    | 'worktreeBranch'
+    | 'integratedFrom'
   >;
   siblings: TaskRecord[];
   upstream: TaskRecord[];
   /** Optional git diff --stat snippets keyed by upstream task ID. */
   upstreamDiffStats?: Record<string, string>;
+  /** Set when automatic upstream worktree synthesis conflicted and fell back to HEAD. */
+  upstreamIntegrationWarning?: string;
 }
 
 /**
@@ -726,7 +829,10 @@ export function buildTeamBrief(input: TeamBriefInput): string {
   }
 
   if (input.upstream.length) {
-    const title = '上游交付（本任务依赖它们，请基于这些结果继续）：\n';
+    const warningLine = input.upstreamIntegrationWarning?.trim()
+      ? `⚠ 上游自动集成回退说明：${clip(stripHandoffNoise(input.upstreamIntegrationWarning), 500)}\n\n`
+      : '';
+    const title = `上游交付（本任务依赖它们，请基于这些结果继续）：\n${warningLine}`;
     const budget = BRIEF_MAX - sections.join('\n\n').length - 2 - title.length;
     sections.push(title + budgetUpstream(input, budget));
   }

@@ -35,7 +35,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, type HealthResponse } from "../api/client";
 import { ENGINE_LABELS } from "../engines";
 import { STATUS_LABELS } from "../game/buildingModel";
 import { resolveSpriteKey } from "../game/pixelSprites";
@@ -69,6 +69,7 @@ interface Props {
   room: RoomConfig;
   agent?: AgentProfile;
   tasks: TaskRecord[];
+  health?: HealthResponse | null;
   preview: boolean;
   /** Only successful submissions from this member's own composer follow a new turn. */
   submittedTaskId?: string;
@@ -111,6 +112,7 @@ function insertPrompt(prompt: string) {
 function ConversationStart({
   room,
   agent,
+  health,
   preview,
   prompts,
   history,
@@ -179,6 +181,7 @@ function ConversationStart({
       {isSoloLead && onRefreshRoom && (
         <TeamPresetPicker
           room={room}
+          health={health}
           onRefreshRoom={onRefreshRoom}
           onCustomAdd={onAddSpecialist}
         />

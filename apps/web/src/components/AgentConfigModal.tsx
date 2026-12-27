@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CHARACTER_PRESETS, type RoomConfig } from "@agent-office/shared";
-import { api } from "../api/client";
+import { api, type HealthResponse } from "../api/client";
 import { Icon } from "./Icon";
 import { AbilitiesTab } from "./agentWorkbench/AbilitiesTab";
 import {
@@ -30,6 +30,7 @@ export type { AgentWorkbenchTab } from "./agentWorkbench/WorkbenchTabs";
 
 interface Props {
   room: RoomConfig;
+  health?: HealthResponse | null;
   /** Pass null to open directly in "create new specialist" mode (e.g. clicking an empty desk) */
   initialAgentId: string | null;
   initialSeatNumber?: number;
@@ -51,6 +52,7 @@ const sameDraft = (a: ProfileDraft, b: ProfileDraft) =>
  */
 export function AgentConfigModal({
   room,
+  health,
   initialAgentId,
   initialSeatNumber,
   initialTab = "profile",
@@ -365,6 +367,7 @@ export function AgentConfigModal({
               <TeamPresetPicker
                 compact
                 room={room}
+                health={health}
                 onRefreshRoom={onRefreshRoom}
                 onCompleted={(presetName, addedCount) => {
                   setNotice(

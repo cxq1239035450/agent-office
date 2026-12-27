@@ -1,4 +1,19 @@
 import { create } from 'zustand';
+import {
+  isCollaborationOptions,
+  normalizeCollaborationPrefs,
+  type RoomModes,
+  type CollaborationOptions,
+  type RoomConfig,
+} from '@agent-office/shared';
+
+const defaultMode: CollaborationOptions = { mode: 'auto' };
+export function useCollaborationOptions(room: RoomConfig | null) {
+  return useUiPrefs((s) => {
+    const pref = room && s.collaboration[room.id];
+    return pref?.settings?.[pref.mode] ?? defaultMode;
+  });
+}
 
 export type SidebarSort = 'floor' | 'recent' | 'name' | 'custom';
 export type ThemePreference = 'light' | 'dark' | 'system';
@@ -21,8 +36,8 @@ interface UiPrefsState {
   sidebarWidth: number | null;
   theme: ThemePreference;
   /** Room-specific preference for this device. */
-  hive: Record<string, boolean>;
-  setHive: (roomId: string, enabled: boolean) => void;
+  collaboration: Record<string, RoomModes>;
+  setCollaboration: (roomId: string, options: CollaborationOptions) => void;
   setFolder: (roomId: string, open: boolean) => void;
   togglePin: (roomId: string) => void;
   setSort: (sort: SidebarSort) => void;
@@ -42,7 +57,7 @@ type PersistedPrefs = Pick<
   | 'seenSince'
   | 'sidebarWidth'
   | 'theme'
-  | 'hive'
+  | 'collaboration'
 >;
 
 const STORAGE_KEY = 'agent_office_ui_prefs';
@@ -60,7 +75,7 @@ function pickRecord<T>(
   v: unknown,
   guard: (x: unknown) => x is T,
 ): Record<string, T> {
-  const out: Record<string, T> = {};
+  const out: Record<string, T> = Object.create(null);
   if (isRecord(v)) {
     for (const [key, x] of Object.entries(v)) if (guard(x)) out[key] = x;
   }
@@ -87,7 +102,7 @@ function readPrefs(): PersistedPrefs {
   const v = isRecord(raw) ? raw : {};
   const width = typeof v.sidebarWidth === 'number' ? v.sidebarWidth : null;
   return {
-    hive: pickRecord(v.hive, (x): x is boolean => typeof x === 'boolean'),
+    collaboration: normalizeCollaborationPrefs(v.collaboration),
     folders: pickRecord(
       v.folders ?? legacyFolders,
       (x): x is boolean => typeof x === 'boolean',
@@ -137,8 +152,38 @@ export const useUiPrefs = create<UiPrefsState>((set) => ({
   setSidebarWidth: (width) =>
     set({ sidebarWidth: width === null ? null : clampSidebarWidth(width) }),
   setTheme: (theme) => set({ theme }),
-  setHive: (roomId, enabled) => set((s) => ({ hive: { ...s.hive, [roomId]: enabled } })),
+  setCollaboration: (roomId, options) => {
+    if (!isCollaborationOptions(options) || options.resumeFrom) return;
+    set((s) => ({
+      collaboration: {
+        ...s.collaboration,
+        [roomId]: {
+          mode: options.mode,
+          settings: {
+            ...s.collaboration[roomId]?.settings,
+            [options.mode]: options,
+          },
+        },
+      },
+    }));
+    const bridge = typeof window !== 'undefined' && window.agentOfficeDesktop;
+    if (bridge)
+      void bridge
+        .saveCollaborationPrefs?.(useUiPrefs.getState().collaboration)
+        .catch(() => {});
+  },
 }));
+
+/** Ignore a late read if a user already chose another mode while starting up. */
+export async function restoreDesktopModes() {
+  const bridge = window.agentOfficeDesktop;
+  if (!bridge?.getCollaborationPrefs) return;
+  const before = useUiPrefs.getState().collaboration;
+  const saved = await bridge.getCollaborationPrefs().catch(() => null);
+  if (saved && before === useUiPrefs.getState().collaboration) {
+    useUiPrefs.setState({ collaboration: normalizeCollaborationPrefs(saved) });
+  }
+}
 
 useUiPrefs.subscribe((s) =>
   writePrefs({
@@ -150,7 +195,7 @@ useUiPrefs.subscribe((s) =>
     seenSince: s.seenSince,
     sidebarWidth: s.sidebarWidth,
     theme: s.theme,
-    hive: s.hive,
+    collaboration: s.collaboration,
   }),
 );
 

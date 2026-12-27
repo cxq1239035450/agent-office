@@ -45,8 +45,18 @@ const MAX_ARGV_PROMPT_BYTES = 16_000;
 /** Per-run state collected from agy `stream-json` frames. */
 interface AgyRunState {
   sessionId?: string;
+  detectedModel?: string;
   runFailure?: string;
   finalResponse?: string;
+}
+
+function safeAgyModel(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  try {
+    return sanitizeCliIdentifier(value.trim(), 'model');
+  } catch {
+    return undefined;
+  }
 }
 
 function handleAgyJsonLine(
@@ -74,6 +84,15 @@ function handleAgyJsonLine(
     parsed.result && typeof parsed.result === 'object'
       ? (parsed.result as Record<string, unknown>)
       : undefined;
+  const initObj =
+    parsed.init && typeof parsed.init === 'object'
+      ? (parsed.init as Record<string, unknown>)
+      : undefined;
+  const observedModel =
+    safeAgyModel(parsed.model) ??
+    safeAgyModel(result?.model) ??
+    safeAgyModel(initObj?.model);
+  if (observedModel) state.detectedModel = observedModel;
   if (!review && typeof result?.conversation_id === 'string') {
     state.sessionId = result.conversation_id;
   }
@@ -263,7 +282,10 @@ export class AntigravityAdapter extends BaseCliAdapter {
         ]
       : [...commonArgs, '--output-format', 'stream-json', '-p', composedPrompt];
 
-    const state: AgyRunState = { sessionId: safeSessionId };
+    const state: AgyRunState = {
+      sessionId: safeSessionId,
+      detectedModel: selectedModel,
+    };
     return this.runStreamingTask({
       request,
       bin,
@@ -316,6 +338,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
         return {
           failure: state.runFailure,
           output: state.finalResponse?.trim(),
+          model: state.detectedModel,
         };
       },
     });

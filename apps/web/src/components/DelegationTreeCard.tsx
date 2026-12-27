@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { compareCollaborationSteps } from "@agent-office/shared";
 import type {
   AgentProfile,
   AgentRuntimeState,
@@ -15,6 +16,7 @@ import {
   FileCode2,
   FileText,
   GitBranch,
+  GitMerge,
   Link2,
   Loader2,
   RotateCcw,
@@ -28,7 +30,12 @@ import { isActiveTask } from "./agentFeedbackModel";
 import { hasWorktree } from "./memberWorkbenchModel";
 import { liveStep } from "./roleOverview";
 import { extractTaskHandoff, resolveUpstreamDeps } from "./taskLineageModel";
-import { HiveIcon } from "./HiveModeMenu";
+import { ModeIcon } from "./CollaborationMode";
+import {
+  modeLabel,
+  stepLabel,
+  receiptTotal,
+} from "./collaborationPresentation";
 import {
   assignmentOutcome,
   reviewHandoff,
@@ -187,12 +194,14 @@ function DelegationChildRow({
   const previewBody = handoff.report || handoff.summary || "";
   const hasChangedFiles = handoff.changedFiles.length > 0;
   const hasExpectedFiles = handoff.expectedFiles.length > 0;
+  const hasIntegrated = handoff.integratedFrom.length > 0;
   const hasPreview = Boolean(
     previewBody ||
     child.error ||
     handoff.reviewIssue ||
     hasChangedFiles ||
     hasExpectedFiles ||
+    hasIntegrated ||
     handoff.verifyCommand ||
     handoff.handoffNotes,
   );
@@ -259,13 +268,22 @@ function DelegationChildRow({
           </span>
           <span className="dtree-meta">
             <span className="dtree-line">
-              <strong>{child.agentName}</strong>
+              <strong>
+                {child.agentName}
+                {child.collaboration?.step &&
+                  !goal.startsWith(stepLabel(child.collaboration.step)) && (
+                    <small className="collab-step-label">
+                      {stepLabel(child.collaboration.step)}
+                    </small>
+                  )}
+              </strong>
               <span className="dtree-goal">{goal}</span>
             </span>
             {(child.worktreeBranch ||
               liveHint ||
               note ||
-              handoff.changedFiles.length > 0) && (
+              handoff.changedFiles.length > 0 ||
+              hasIntegrated) && (
               <span className="dtree-subline">
                 {preview &&
                   (handoff.changedFiles[0]?.path ||
@@ -291,6 +309,15 @@ function DelegationChildRow({
                     {liveHint}
                   </span>
                 )}
+                {!preview && hasIntegrated && (
+                  <span
+                    className="dtree-files-pill"
+                    title={`工作树已自动集成 ${handoff.integratedFrom.length} 项上游通过复查的改动`}
+                  >
+                    <GitMerge size={11} aria-hidden="true" />
+                    已集成 {handoff.integratedFrom.length} 项上游改动
+                  </span>
+                )}
                 {!preview && handoff.changedFiles.length > 0 && (
                   <span className="dtree-files-pill">
                     <FileCode2 size={11} aria-hidden="true" />
@@ -299,7 +326,8 @@ function DelegationChildRow({
                 )}
                 {note && !liveHint && (
                   <span className="dtree-note" title={note}>
-                    {(child.worktreeBranch || hasChangedFiles) && "· "}
+                    {(child.worktreeBranch || hasChangedFiles || hasIntegrated) &&
+                      "· "}
                     {note}
                   </span>
                 )}
@@ -537,7 +565,16 @@ export function DelegationTreeCard({
   onMergeWorktree,
   onRollbackMerge,
 }: Props) {
-  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const [manualCollapse, setCollapsed] = useState<boolean>();
+  // Keep the lead's final answer in view when a multi-round team produces many reports.
+  const collapsed =
+    manualCollapse ??
+    (defaultCollapsed ||
+      Boolean(
+        parentTask.collaboration &&
+        childrenTasks.length > 3 &&
+        parentTask.status === "completed",
+      ));
   const [attentionOnly, setAttentionOnly] = useState(false);
   const assignments = childrenTasks
     .filter(
@@ -547,6 +584,7 @@ export function DelegationTreeCard({
         child.roomId === parentTask.roomId &&
         child.parentTaskId === parentTask.id,
     )
+    .sort(compareCollaborationSteps)
     .map((original) => {
       const outcome = assignmentOutcome(original, byId);
       const latest = outcome.task;
@@ -556,6 +594,7 @@ export function DelegationTreeCard({
             ? original
             : {
                 ...latest,
+                collaboration: original.collaboration,
                 dependsOn: latest.dependsOn ?? original.dependsOn,
                 handoff: latest.handoff ?? original.handoff,
               },
@@ -565,15 +604,18 @@ export function DelegationTreeCard({
           (outcome.settled && !outcome.accepted),
       };
     });
-  const totalCount = assignments.length;
-  if (!totalCount) return null;
+  if (!assignments.length) return null;
+  const trace = parentTask.collaboration;
+  const totalCount = receiptTotal(trace, parentTask.status, assignments.length);
   const settledCount = assignments.filter((item) => item.settled).length;
   const attention = assignments.filter((item) => item.attention);
   const filtering = attentionOnly && attention.length > 0;
   const allDone = settledCount === totalCount;
-  const label = parentTask.mandate?.includes("[蜂巢模式]")
-    ? "蜂巢协作"
-    : "派单进度";
+  const label = trace
+    ? modeLabel(trace)
+    : parentTask.mandate?.includes("[蜂巢模式]")
+      ? "蜂巢协作"
+      : "派单进度";
   const pct = Math.round((settledCount / totalCount) * 100);
 
   return (
@@ -590,7 +632,7 @@ export function DelegationTreeCard({
           title={collapsed ? "展开协作详情" : "收起协作详情"}
           onClick={() => setCollapsed(!collapsed)}
         >
-          <HiveIcon size={24} />
+          <ModeIcon mode={parentTask.collaboration?.mode ?? "hive"} size={24} />
           <strong>{label}</strong>
           <span className="dtree-meter">
             <span className="dtree-ratio" aria-live="polite">

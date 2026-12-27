@@ -56,7 +56,8 @@ import {
   clearDraftWhenAccepted,
   forgetRoomDrafts,
 } from "./store/draftStore";
-import { useHiveMode } from "./components/HiveModeMenu";
+import { useCollaborationOptions } from "./store/uiPrefs";
+import { modeLabel } from "./components/collaborationPresentation";
 import { useOfficeStore } from "./store/officeStore";
 import { useUiPrefs } from "./store/uiPrefs";
 
@@ -279,7 +280,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     (a) => a.id === selectedRoom.leadAgentId,
   );
   const selectedMember = selectedRoom?.agents.find((a) => a.id === agentId);
-  const hive = useHiveMode(selectedRoom);
+  const collaboration = useCollaborationOptions(selectedRoom);
   // The mobile picker is authoritative even if the desktop was on the building view.
   const isBuildingBroadcast =
     lan.mobileView && !preview
@@ -518,7 +519,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
           {
             prompt: text,
             routeMode: isPassThrough ? "pass_through" : "router",
-            ...(!isPassThrough && hive ? { hive: true } : {}),
+            ...(!isPassThrough ? { collaboration } : {}),
             isolateWorktree: isPassThrough,
             async: true,
           },
@@ -526,7 +527,9 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
         accept();
         setLastDispatch({ key, taskId: task.id });
         const receipt = [
-          `已发送给 ${dockAgent.name}`,
+          task.collaboration
+            ? `${modeLabel(task.collaboration)} · ${task.collaboration.memberIds.map((id) => selectedRoom.agents.find((a) => a.id === id)?.name ?? id).join(task.collaboration.mode === "pipeline" ? " → " : "、")}`
+            : `已发送给 ${dockAgent.name}`,
           `任务: ${task.id}`,
           queue?.message,
           task.worktreeBranch && `分支: ${task.worktreeBranch}`,
@@ -836,6 +839,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
       {workbenchModal && selectedRoom && !preview && (
         <AgentConfigModal
           room={selectedRoom}
+          health={health}
           initialAgentId={workbenchModal.agentId}
           initialSeatNumber={workbenchModal.seatNumber}
           initialTab={workbenchModal.tab}
@@ -1164,6 +1168,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
                 key={`${memberKey}:${preview}`}
                 room={selectedRoom}
                 agent={dockAgent}
+                health={health}
                 recentTurn={
                   recentTurn?.key === memberKey ? recentTurn : undefined
                 }

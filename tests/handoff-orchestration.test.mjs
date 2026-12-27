@@ -30,10 +30,13 @@ const {
 const {
   buildStoredReport,
   buildTeamBrief,
+  cleanMarkdownFieldValue,
   extractFinalMessage,
   findFileOwnershipOverlaps,
   formatChangedFilesBrief,
   hasActionableRisk,
+  isBlockedDeliveryConclusion,
+  isBlockedUpstreamDelivery,
   normalizeHandoffMetadata,
   parseDeliveryReport,
   stripHandoffNoise,
@@ -943,4 +946,441 @@ test('orchestrator MCP forwards structured handoff fields and enriches status/wa
   );
   assert.equal(waited.tasks[0].conclusion, '完成限流器接入');
   assert.match(waited.tasks[0].changedFilesSummary, /2 files:/);
+});
+
+test('bold Markdown stripping parses conclusions/risks cleanly without false warnings and detects blocked conclusions', () => {
+  const report1 = [
+    '[交付报告]',
+    '- **结论：** 完成',
+    '- **改动**：**src/store.js** 与 src/server.js',
+    '- **验证：** `node --test` 18/18 通过',
+    '- **遗留问题：** 无',
+  ].join('\n');
+  const parsed1 = parseDeliveryReport(report1);
+  assert.equal(parsed1?.conclusion, '完成');
+  assert.equal(parsed1?.risks, '无');
+  assert.equal(hasActionableRisk(parsed1?.risks), false);
+  assert.equal(isBlockedDeliveryConclusion(parsed1?.conclusion), false);
+
+  const report2 = [
+    '[交付报告]',
+    '**结论：完成**。已实现全部功能',
+    '**遗留问题**：**无**',
+  ].join('\n');
+  const parsed2 = parseDeliveryReport(report2);
+  assert.equal(parsed2?.conclusion, '完成。已实现全部功能');
+  assert.equal(parsed2?.risks, '无');
+  assert.equal(hasActionableRisk(parsed2?.risks), false);
+
+  const report3 = [
+    '[交付报告]',
+    '**结论：** **受阻** — 沙箱命令无法执行',
+    '**遗留问题：无**。',
+  ].join('\n');
+  const parsed3 = parseDeliveryReport(report3);
+  assert.equal(parsed3?.conclusion, '受阻 — 沙箱命令无法执行');
+  assert.equal(hasActionableRisk(parsed3?.risks), false);
+  assert.equal(isBlockedDeliveryConclusion(parsed3?.conclusion), true);
+  assert.equal(
+    isBlockedUpstreamDelivery({
+      status: 'completed',
+      changedFiles: [],
+      report: report3,
+    }).blocked,
+    true,
+  );
+  // Real file edits are never falsely blocked even if the worker noted a partial blocker.
+  assert.equal(
+    isBlockedUpstreamDelivery({
+      status: 'completed',
+      changedFiles: [{ status: 'M', path: 'src/store.js' }],
+      report: report3,
+    }).blocked,
+    false,
+  );
+  assert.equal(cleanMarkdownFieldValue('2 * 3 = 6'), '2 * 3 = 6');
+});
+
+test('chunked wait_for_tasks marks settled children delivered on timeout so Fan-In never fires a duplicate Lead wakeup', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-office-no-double-fanin-'));
+  const store = new StateStoreService(join(root, 'data'));
+  const gateway = { broadcast() {}, invalidate() {} };
+  const watchdog = new WatchdogService(store, gateway);
+  const worktree = new WorktreeService({ syncRoomToDir: async () => {} });
+  const memory = {
+    buildPromptContext: async () => ({}),
+    extractAndPersistPostTaskReflection: async (_r, _a, _id, output) => ({
+      cleanedOutput: output ?? '',
+      notesAdded: 0,
+    }),
+  };
+  const runtime = new RuntimeService(gateway, store, worktree, watchdog, memory);
+  const lead = { id: 'lead', name: '主管', provider: 'codex', roleType: 'lead' };
+  const fast = { id: 'fast', name: '快专员', provider: 'codex', roleType: 'worker' };
+  const slow = { id: 'slow', name: '慢专员', provider: 'codex', roleType: 'worker' };
+  const room = {
+    id: 'no-dup-room',
+    folderPath: root,
+    leadAgentId: 'lead',
+    agents: [lead, fast, slow],
+    updatedAt: new Date().toISOString(),
+  };
+
+  let releaseSlow;
+  const slowGate = new Promise((r) => {
+    releaseSlow = r;
+  });
+  const leadPrompts = [];
+
+  runtime.setAdapter('codex', {
+    async runTask(req) {
+      if (req.agent.id === 'lead') {
+        leadPrompts.push(req.prompt);
+        const fastTask = await runtime.dispatchTask(room, fast, {
+          prompt: 'fast job',
+          routeMode: 'delegated',
+          parentTaskId: req.taskId,
+          isolateWorktree: false,
+          async: true,
+        });
+        const slowTask = await runtime.dispatchTask(room, slow, {
+          prompt: 'slow job',
+          routeMode: 'delegated',
+          parentTaskId: req.taskId,
+          isolateWorktree: false,
+          async: true,
+        });
+        // Wait #1 times out after 1000ms: `fast` is already settled, `slow` is still running.
+        const chunk1 = await runtime.waitForTasks(room, {
+          taskIds: [fastTask.task.id, slowTask.task.id],
+          waiterTaskId: req.taskId,
+          timeoutMs: 1000,
+        });
+        assert.equal(chunk1.timedOut, true);
+        assert.deepEqual(chunk1.pendingTaskIds, [slowTask.task.id]);
+
+        // Release `slow` and wait ONLY for pendingTaskIds, mirroring real Lead chunked waits.
+        releaseSlow();
+        const chunk2 = await runtime.waitForTasks(room, {
+          taskIds: chunk1.pendingTaskIds,
+          waiterTaskId: req.taskId,
+          timeoutMs: 10_000,
+        });
+        assert.equal(chunk2.allCompleted, true);
+        assert.equal(chunk2.timedOut, false);
+        return {
+          success: true,
+          output: '已收齐全部 2/2 结果并完成汇总',
+          sessionId: 'lead-sess-1',
+        };
+      }
+      if (req.agent.id === 'fast') {
+        return { success: true, output: 'fast ok' };
+      }
+      await slowGate;
+      return { success: true, output: 'slow ok' };
+    },
+    async stopTask() {
+      releaseSlow?.();
+    },
+  });
+
+  t.after(async () => {
+    releaseSlow?.();
+    await runtime.onModuleDestroy();
+    store.onModuleDestroy();
+    rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  await runtime.dispatchTask(room, lead, {
+    prompt: 'RUN_CHUNKED_WAIT',
+    routeMode: 'router',
+    isolateWorktree: false,
+    async: false,
+  });
+
+  // Allow any erroneous microtask Fan-In wakeup to fire if the bug were present.
+  await delay(120);
+  assert.equal(
+    leadPrompts.length,
+    1,
+    'Lead must NOT receive a duplicate Fan-In wakeup after chunked wait_for_tasks already delivered all children',
+  );
+});
+
+test('semantic blocked upstream with zero file changes fails downstream dependsOn fast', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-office-blocked-dag-'));
+  const store = new StateStoreService(join(root, 'data'));
+  const gateway = { broadcast() {}, invalidate() {} };
+  const watchdog = new WatchdogService(store, gateway);
+  const worktree = new WorktreeService({ syncRoomToDir: async () => {} });
+  const memory = {
+    buildPromptContext: async () => ({}),
+    extractAndPersistPostTaskReflection: async (_r, _a, _id, output) => ({
+      cleanedOutput: output ?? '',
+      notesAdded: 0,
+    }),
+  };
+  const runtime = new RuntimeService(gateway, store, worktree, watchdog, memory);
+  const be = { id: 'be', name: '周后端', provider: 'codex', roleType: 'worker' };
+  const qa = { id: 'qa', name: '陈质检', provider: 'codex', roleType: 'worker' };
+  const room = {
+    id: 'blocked-dag-room',
+    folderPath: root,
+    leadAgentId: 'lead',
+    agents: [
+      { id: 'lead', name: '主管', provider: 'codex', roleType: 'lead' },
+      be,
+      qa,
+    ],
+    updatedAt: new Date().toISOString(),
+  };
+
+  let qaStarted = false;
+  runtime.setAdapter('codex', {
+    async runTask(req) {
+      if (req.agent.id === 'be') {
+        return {
+          success: true,
+          output: [
+            '[交付报告]',
+            '**结论：** **受阻** — Windows 沙箱命令无法执行，未修改任何代码',
+            '改动：无',
+            '验证：未执行',
+            '遗留问题：需要修复沙箱配置',
+          ].join('\n'),
+        };
+      }
+      qaStarted = true;
+      return { success: true, output: 'qa ran' };
+    },
+    async stopTask() {},
+  });
+
+  t.after(async () => {
+    await runtime.onModuleDestroy();
+    store.onModuleDestroy();
+    rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  const up = await runtime.dispatchTask(room, be, {
+    prompt: 'Implement backend',
+    routeMode: 'delegated',
+    isolateWorktree: false,
+    async: true,
+  });
+  const down = await runtime.dispatchTask(room, qa, {
+    prompt: 'Run integration tests',
+    routeMode: 'delegated',
+    dependsOn: [up.task.id],
+    isolateWorktree: false,
+    async: true,
+  });
+
+  await waitFor(
+    () => store.getTask(down.task.id)?.status === 'failed',
+    'downstream task should fail fast on semantic blocked upstream with 0 changed files',
+  );
+  assert.equal(qaStarted, false);
+  assert.match(
+    store.getTask(down.task.id)?.error ?? '',
+    /交付结论为受阻且无业务改动/,
+  );
+});
+
+test('downstream dependsOn QA runs in auto-synthesized integration worktree, preserves integratedFrom across rework, and merges cleanly', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-office-integrated-qa-'));
+  const repoDir = join(root, 'repo');
+  execFileSync('git', ['init', '-q', repoDir]);
+  writeFileSync(join(repoDir, 'base.js'), 'export const base = true;\n', 'utf8');
+  execFileSync('git', ['add', 'base.js'], { cwd: repoDir });
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'user.email=test@example.com',
+      '-c',
+      'user.name=Test',
+      'commit',
+      '-qm',
+      'init',
+    ],
+    { cwd: repoDir },
+  );
+
+  const store = new StateStoreService(join(root, 'data'));
+  const gateway = { broadcast() {}, invalidate() {} };
+  const watchdog = new WatchdogService(store, gateway);
+  const worktree = new WorktreeService({ syncRoomToDir: async () => {} });
+  const memory = {
+    buildPromptContext: async () => ({}),
+    extractAndPersistPostTaskReflection: async (_r, _a, _id, output) => ({
+      cleanedOutput: output ?? '',
+      notesAdded: 0,
+    }),
+  };
+  const runtime = new RuntimeService(gateway, store, worktree, watchdog, memory);
+
+  const lead = { id: 'lead', name: '主管', title: 'Lead', provider: 'codex', roleType: 'lead' };
+  const be = {
+    id: 'be',
+    name: '周后端',
+    title: '后端工程师',
+    provider: 'codex',
+    roleType: 'worker',
+    model: 'claude-sonnet-4-6',
+  };
+  const fe = {
+    id: 'fe',
+    name: '林前端',
+    title: '前端工程师',
+    provider: 'codex',
+    roleType: 'worker',
+    model: 'claude-sonnet-4-6',
+  };
+  const qa = {
+    id: 'qa',
+    name: '陈质检',
+    title: '测试与质量保证',
+    provider: 'codex',
+    roleType: 'worker',
+    model: 'claude-opus-5-5',
+  };
+  const room = {
+    id: 'int-qa-room',
+    folderPath: repoDir,
+    leadAgentId: 'lead',
+    agents: [lead, be, fe, qa],
+    updatedAt: new Date().toISOString(),
+  };
+
+  let qaAttempts = 0;
+  let qaReviews = 0;
+  let qaSawBothUpstreams = false;
+  let qaTeamBrief = '';
+
+  runtime.setAdapter('codex', {
+    async runTask(req) {
+      if (req.readOnlyReview) {
+        if (req.agent.id !== 'qa') {
+          qaReviews += 1;
+          return {
+            success: true,
+            output:
+              qaReviews === 1
+                ? '<office-review>{"verdict":"changes_requested","issues":["add edge case"],"evidence":["checked integration.test.mjs"]}</office-review>'
+                : '<office-review>{"verdict":"passed","issues":[],"evidence":["verified integration.test.mjs"]}</office-review>',
+          };
+        }
+        return {
+          success: true,
+          output:
+            '<office-review>{"verdict":"passed","issues":[],"evidence":["verified upstream file"]}</office-review>',
+        };
+      }
+      if (req.agent.id === 'be') {
+        writeFileSync(join(req.workingDir, 'store.js'), 'export const BE = 1;\n');
+        return { success: true, output: '[交付报告]\n结论：完成后端\n改动：store.js\n验证：ok\n遗留问题：无' };
+      }
+      if (req.agent.id === 'fe') {
+        writeFileSync(join(req.workingDir, 'ui.js'), 'export const FE = 2;\n');
+        return { success: true, output: '[交付报告]\n结论：完成前端\n改动：ui.js\n验证：ok\n遗留问题：无' };
+      }
+      qaAttempts += 1;
+      if (qaAttempts === 1) {
+        qaTeamBrief = req.teamBrief ?? '';
+      }
+      const { existsSync: hasFile } = await import('node:fs');
+      qaSawBothUpstreams =
+        hasFile(join(req.workingDir, 'store.js')) &&
+        hasFile(join(req.workingDir, 'ui.js'));
+      writeFileSync(
+        join(req.workingDir, 'integration.test.mjs'),
+        `export const attempt = ${qaAttempts};\n`,
+      );
+      return {
+        success: true,
+        output: '[交付报告]\n结论：完成集成测试\n改动：integration.test.mjs\n验证：18/18\n遗留问题：无',
+      };
+    },
+    async stopTask() {},
+  });
+
+  t.after(async () => {
+    await runtime.onModuleDestroy();
+    store.onModuleDestroy();
+    rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  const now = new Date().toISOString();
+  store.createTask({
+    id: 'lead-int',
+    roomId: room.id,
+    agentId: lead.id,
+    agentName: lead.name,
+    provider: 'codex',
+    routeMode: 'router',
+    prompt: '全栈需求',
+    status: 'running',
+    heartbeatAt: now,
+    createdAt: now,
+  });
+
+  const beTask = await runtime.dispatchTask(room, be, {
+    prompt: 'Backend work',
+    routeMode: 'delegated',
+    parentTaskId: 'lead-int',
+    async: true,
+  });
+  const feTask = await runtime.dispatchTask(room, fe, {
+    prompt: 'Frontend work',
+    routeMode: 'delegated',
+    parentTaskId: 'lead-int',
+    async: true,
+  });
+  const qaTask = await runtime.dispatchTask(room, qa, {
+    prompt: 'Integration QA',
+    routeMode: 'delegated',
+    parentTaskId: 'lead-int',
+    dependsOn: [beTask.task.id, feTask.task.id],
+    async: true,
+  });
+
+  const waited = await runtime.waitForTasks(room, {
+    taskIds: [beTask.task.id, feTask.task.id, qaTask.task.id],
+    waiterTaskId: 'lead-int',
+    timeoutMs: 20_000,
+  });
+  assert.equal(waited.allCompleted, true);
+  assert.equal(qaSawBothUpstreams, true, 'QA must see both upstream edits natively in-place');
+  assert.match(qaTeamBrief, /已自动合成到你当前隔离工作树的基线/);
+
+  const qaReceipt = waited.tasks.find((item) => item.id === qaTask.task.id);
+  assert.equal(qaReceipt.review?.status, 'passed');
+  assert.equal(qaReceipt.review?.round, 2);
+  assert.deepEqual(
+    [...(qaReceipt.integratedFrom ?? [])].sort(),
+    [beTask.task.id, feTask.task.id].sort(),
+  );
+  assert.deepEqual(qaReceipt.changedFiles, [
+    { status: 'A', path: 'integration.test.mjs' },
+  ]);
+
+  const qaDetail = await runtime.getTaskDetail(room.id, qaReceipt.effectiveTaskId);
+  assert.deepEqual(
+    [...(qaDetail.task.integratedFrom ?? [])].sort(),
+    [beTask.task.id, feTask.task.id].sort(),
+  );
+  const leadDetail = await runtime.getTaskDetail(room.id, 'lead-int');
+  const qaChildNode = leadDetail.lineage?.children.find(
+    (node) => node.id === qaTask.task.id,
+  );
+  assert.equal(qaChildNode?.integratedFromCount, 2);
+
+  // Merge BE, FE, and QA (after fallback cross-model review passed) cleanly onto main.
+  assert.equal((await runtime.mergeTaskWorktree(room, beTask.task.id)).merged, true);
+  assert.equal((await runtime.mergeTaskWorktree(room, feTask.task.id)).merged, true);
+  const qaMerge = await runtime.mergeTaskWorktree(room, qaReceipt.effectiveTaskId);
+  assert.equal(qaMerge.merged, true, qaMerge.message);
+  assert.deepEqual(qaMerge.appliedFiles, ['A integration.test.mjs']);
 });

@@ -17,6 +17,9 @@ export interface AgentOfficeDesktopBridge {
   isDesktop: true;
   platform: string;
   getMeta: () => Promise<AgentOfficeDesktopMeta>;
+  /** The embedded browser origin changes on restart. Only room-specific mode settings are shared. */
+  getCollaborationPrefs: () => Promise<unknown>;
+  saveCollaborationPrefs: (prefs: unknown) => Promise<boolean>;
   /** Available only to the main workbench frame of an embedded server. */
   getTerminalToken: () => Promise<string | null>;
   /** Opens the native folder picker; resolves `null` when cancelled. */

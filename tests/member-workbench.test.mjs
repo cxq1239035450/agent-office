@@ -54,8 +54,13 @@ const {
   hasStructuredDeliveryReport,
   resolveUpstreamDeps,
 } = await vite.ssrLoadModule('/src/components/taskLineageModel.ts');
-const { TEAM_PRESETS, MAX_ROOM_AGENTS, planTeamPreset, applyTeamPreset } =
-  await vite.ssrLoadModule('/src/components/teamPresets.ts');
+const {
+  TEAM_PRESETS,
+  MAX_ROOM_AGENTS,
+  normalizeReviewModelKey,
+  planTeamPreset,
+  applyTeamPreset,
+} = await vite.ssrLoadModule('/src/components/teamPresets.ts');
 const { AgentConfigModal } = await vite.ssrLoadModule(
   '/src/components/AgentConfigModal.tsx',
 );
@@ -73,8 +78,8 @@ const drafts = await vite.ssrLoadModule('/src/store/draftStore.ts');
 const { assignmentOutcome } = await vite.ssrLoadModule(
   '/src/components/taskPresentation.ts',
 );
-const { HiveModeMenu } = await vite.ssrLoadModule(
-  '/src/components/HiveModeMenu.tsx',
+const { CollaborationMenu } = await vite.ssrLoadModule(
+  '/src/components/CollaborationMenu.tsx',
 );
 const { useUiPrefs } = await vite.ssrLoadModule('/src/store/uiPrefs.ts');
 const { DeliverySummaryContent } = await vite.ssrLoadModule(
@@ -174,25 +179,36 @@ test('drafts are private to their target, and delayed responses only clear the s
   selectDraft('');
 });
 
-test('only an eligible lead defaults to hive and the opt-out is local to each room', () => {
+test('all leads default to auto and keep independent choices and settings by room', () => {
   const team = {
     ...room,
-    id: 'hive-test',
+    id: 'mode-test',
     agents: [
       room.agents[0],
       ...['a', 'b'].map((id) => ({ id, roleType: 'worker' })),
     ],
   };
   const render = (room) =>
-    renderToStaticMarkup(createElement(HiveModeMenu, { room }));
-  assert.match(render(room), /常规模式/);
-  assert.match(render(team), /蜂巢模式/);
-  useUiPrefs.getState().setHive(team.id, false);
-  // Zustand's server renderer always reads the initial snapshot. Check the live preference directly.
-  assert.equal(useUiPrefs.getState().hive[team.id], false);
-  assert.equal(useUiPrefs.getState().hive.other, undefined);
-  useUiPrefs.getState().setHive(team.id, true);
-  assert.equal(useUiPrefs.getState().hive[team.id], true);
+    renderToStaticMarkup(createElement(CollaborationMenu, { room }));
+  assert.match(render(room), /协作方式：自动模式/);
+  assert.match(render(team), /协作方式：自动模式/);
+  const pipeline = {
+    mode: 'pipeline',
+    memberIds: ['b', 'a'],
+    checkpoint: true,
+  };
+  const save = (options) =>
+    useUiPrefs.getState().setCollaboration(team.id, options);
+  save(pipeline);
+  save({ mode: 'hive' });
+  save({ mode: 'fake' });
+  save({ mode: 'pipeline', resumeFrom: 'task-id' });
+  const modes = useUiPrefs.getState().collaboration;
+  assert.deepEqual(modes[team.id], {
+    mode: 'hive',
+    settings: { hive: { mode: 'hive' }, pipeline },
+  });
+  assert.equal(modes.other, undefined);
 });
 
 test('one original assignment counts once across review, repairs, missing links and a blocked final result', () => {
@@ -328,7 +344,7 @@ test('mobile hive receipts belong to the selected lead, never to a direct messag
       }),
     );
   const leadView = render(lead);
-  assert.match(leadView, /协作方式：蜂巢模式/);
+  assert.match(leadView, /协作方式：自动模式/);
   assert.match(leadView, /蜂巢协作/);
   assert.match(leadView, /2\/3 已回执/);
   assert.doesNotMatch(leadView, /修复登录跳转/);
@@ -934,6 +950,7 @@ test('delegation tree surfaces live step hint, upstream deps, delivery preview, 
     routeMode: 'delegated',
     parentTaskId: 'lead-10',
     dependsOn: ['c-ready'],
+    integratedFrom: ['c-ready'],
     status: 'running',
     prompt: '运行前端回归测试',
     createdAt: at(5),
@@ -970,6 +987,7 @@ test('delegation tree surfaces live step hint, upstream deps, delivery preview, 
 
   assert.match(html, /3\/4 已回执/);
   assert.match(html, /2 个文件改动/);
+  assert.match(html, /已集成 1 项上游改动/);
   assert.match(html, /正在执行 member-workbench 单测/);
   assert.match(html, /dtree-status is-warning[^>]*>[\s\S]*?待处理/);
   assert.match(html, /依赖 小陈/);
@@ -1037,6 +1055,7 @@ test('task lineage model builds full clickable chain and merges server lineage &
     routeMode: 'delegated',
     parentTaskId: 'lead-1',
     dependsOn: ['up-1', 'older-dep'],
+    integratedFrom: ['up-1', 'older-dep'],
     prompt: '渲染任务传递链路',
     handoff: {
       expectedFiles: ['apps/web/src/components/TaskDetailModal.tsx'],
@@ -1157,6 +1176,8 @@ test('task lineage model builds full clickable chain and merges server lineage &
   assert.deepEqual(extracted.expectedFiles, [
     'apps/web/src/components/TaskDetailModal.tsx',
   ]);
+  assert.deepEqual(extracted.integratedFrom, ['up-1', 'older-dep']);
+  assert.equal(lineage.current.integratedFromCount, 2);
   assert.equal(extracted.changedFiles.length, 1);
   assert.equal(
     extracted.verifyCommand,
@@ -1313,6 +1334,168 @@ test('team presets plan idempotently within seat cap and render in solo-lead emp
   );
   assert.match(createModalHtml, /快速组建团队/);
   assert.match(createModalHtml, /全栈研发小队/);
+});
+
+test('team presets auto-assign distinct worker vs reviewer models from health catalog and keep QA instructions consistent', async () => {
+  const fullstack = TEAM_PRESETS.find((p) => p.id === 'fullstack-squad');
+  assert.ok(fullstack);
+  const qa = fullstack.members.find((m) => m.name === '陈质检');
+  assert.ok(qa?.reviewRole);
+  assert.match(qa.instructions, /tests\/\*\*/);
+  assert.match(qa.instructions, /readOnlyReview/);
+
+  assert.equal(
+    normalizeReviewModelKey('openai/GPT-6.2-Astra-high'),
+    'gpt-6.2-astra',
+  );
+  assert.equal(normalizeReviewModelKey('custom:my-model'), undefined);
+  assert.equal(normalizeReviewModelKey('auto'), undefined);
+
+  const factoryRoom = {
+    id: 'fac',
+    name: 'Factory 工作室',
+    folderPath: 'E:/demo',
+    theme: 'modern',
+    leadAgentId: 'lead',
+    createdAt: at(0),
+    updatedAt: at(0),
+    skills: [],
+    mcpServers: [],
+    agents: [
+      {
+        id: 'lead',
+        name: '主管',
+        title: 'Team Lead',
+        roleType: 'lead',
+        provider: 'factory',
+        instructions: '统筹',
+        skills: [],
+        mcpServers: [],
+        avatar: { sprite: 'lead', deskIndex: 0, accentColor: '#3b4252' },
+      },
+    ],
+  };
+
+  const multiModelHealth = {
+    ok: true,
+    providers: {
+      factory: {
+        available: true,
+        defaultModel: 'claude-sonnet-4-6',
+        models: [
+          { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+          { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+          { id: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+        ],
+      },
+      codex: { available: false },
+      antigravity: { available: false },
+    },
+  };
+
+  const multiPlan = planTeamPreset(factoryRoom, fullstack, multiModelHealth);
+  assert.equal(multiPlan.crossModelReady, true);
+  assert.equal(multiPlan.crossProviderUsed, false);
+  const fe = multiPlan.toAdd.find((m) => m.name === '林前端');
+  const be = multiPlan.toAdd.find((m) => m.name === '周后端');
+  const reviewer = multiPlan.toAdd.find((m) => m.name === '陈质检');
+  assert.equal(fe?.model, 'claude-sonnet-4-6');
+  assert.equal(be?.model, 'claude-sonnet-4-6');
+  assert.equal(reviewer?.model, 'claude-opus-5-5');
+  assert.notEqual(
+    normalizeReviewModelKey(fe?.model),
+    normalizeReviewModelKey(reviewer?.model),
+  );
+
+  // applyTeamPreset forwards distinct per-member provider & model to api.addAgent.
+  const dispatched = [];
+  await applyTeamPreset(
+    factoryRoom,
+    fullstack,
+    async (_roomId, body) => {
+      dispatched.push(body);
+      return { id: `ag-${dispatched.length}`, ...body };
+    },
+    undefined,
+    multiModelHealth,
+  );
+  assert.deepEqual(
+    dispatched.map((d) => [d.name, d.provider, d.model]),
+    [
+      ['林前端', 'factory', 'claude-sonnet-4-6'],
+      ['周后端', 'factory', 'claude-sonnet-4-6'],
+      ['陈质检', 'factory', 'claude-opus-5-5'],
+    ],
+  );
+
+  // Only reasoning-effort variants of the same model do not count as distinct -> cross-provider fallback.
+  const crossProviderHealth = {
+    ok: true,
+    providers: {
+      factory: {
+        available: true,
+        models: [
+          { id: 'gemini-4-carbon-high', label: 'Carbon High' },
+          { id: 'gemini-4-carbon-low', label: 'Carbon Low' },
+        ],
+      },
+      codex: {
+        available: true,
+        models: [{ id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' }],
+      },
+      antigravity: { available: false },
+    },
+  };
+  const crossPlan = planTeamPreset(factoryRoom, fullstack, crossProviderHealth);
+  assert.equal(crossPlan.crossModelReady, true);
+  assert.equal(crossPlan.crossProviderUsed, true);
+  assert.equal(crossPlan.toAdd[0].provider, 'factory');
+  assert.equal(crossPlan.toAdd[0].model, 'gemini-4-carbon-high');
+  assert.equal(crossPlan.toAdd[2].provider, 'codex');
+  assert.equal(crossPlan.toAdd[2].model, 'gpt-6.2-astra');
+
+  // Single model across all available CLIs surfaces gentle hint and still sets concrete model.
+  const singleModelHealth = {
+    ok: true,
+    providers: {
+      factory: {
+        available: true,
+        models: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' }],
+      },
+      codex: { available: false },
+      antigravity: { available: false },
+    },
+  };
+  const singlePlan = planTeamPreset(factoryRoom, fullstack, singleModelHealth);
+  assert.equal(singlePlan.crossModelReady, false);
+  assert.equal(singlePlan.toAdd[0].model, 'claude-sonnet-4-6');
+  assert.match(singlePlan.modelHint ?? '', /仅检测到 1 个可用模型/);
+
+  // UI preview renders auto-assigned models & cross-model badge, or single-model hint.
+  const multiHtml = renderToStaticMarkup(
+    createElement(AgentConfigModal, {
+      room: factoryRoom,
+      health: multiModelHealth,
+      initialAgentId: null,
+      onClose() {},
+      onRefreshRoom: async () => {},
+    }),
+  );
+  assert.match(multiHtml, /已自动分配异构复查模型/);
+  assert.match(multiHtml, /claude-sonnet-4-6/);
+  assert.match(multiHtml, /claude-opus-5-5/);
+
+  const singleHtml = renderToStaticMarkup(
+    createElement(AgentConfigModal, {
+      room: factoryRoom,
+      health: singleModelHealth,
+      initialAgentId: null,
+      onClose() {},
+      onRefreshRoom: async () => {},
+    }),
+  );
+  assert.doesNotMatch(singleHtml, /已自动分配异构复查模型/);
+  assert.match(singleHtml, /仅检测到 1 个可用模型/);
 });
 
 test('command palette, dock pass-through return, and statusbar policy visibility behave cleanly', () => {

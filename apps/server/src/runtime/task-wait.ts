@@ -36,6 +36,7 @@ function formatWaitResult(
       ...(t.report ? { report: t.report } : { summary: t.summary }),
       ...(parsed?.conclusion ? { conclusion: parsed.conclusion } : {}),
       ...(t.changedFiles?.length ? { changedFiles: t.changedFiles } : {}),
+      ...(t.integratedFrom?.length ? { integratedFrom: t.integratedFrom } : {}),
       ...(original.dependsOn?.length ? { dependsOn: original.dependsOn } : {}),
       ...(original.handoff ? { handoff: original.handoff } : {}),
       error: t.error,
@@ -297,27 +298,30 @@ export class TaskWaitCoordinator {
         checkProgress();
       });
 
-      const finalRecords = readTargets().targets;
+      const finalState = readTargets();
+      const finalRecords = finalState.targets;
+      const waiterAlive =
+        !finalState.waiter || !isTerminalTaskStatus(finalState.waiter.status);
       const completedIds = finalRecords
         .filter((t) => this.settlement.settled(t))
         .map((t) => t.id);
 
-      if (returnOnAny && completedIds.length < targetIds.length) {
+      // Mark every settled child delivered as soon as a live waiter receives its receipt
+      // (including partial timeout returns) so Fan-In never fires a duplicate Lead wake-up.
+      if (waiterAlive && completedIds.length > 0) {
         this.barriers.markDelivered(completedIds);
-      } else if (!timedOut && completedIds.length === targetIds.length) {
-        this.barriers.markDelivered(completedIds);
-        if (leadAgent) {
-          this.gateway.broadcast({
-            id: randomUUID(),
-            timestamp: new Date().toISOString(),
-            roomId: room.id,
-            agentId: leadAgent.id,
-            provider: leadAgent.provider,
-            taskId: resolvedWaiterTaskId,
-            status: 'thinking',
-            bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，已唤醒，正在汇总…`,
-          });
-        }
+      }
+      if (!timedOut && completedIds.length === targetIds.length && leadAgent) {
+        this.gateway.broadcast({
+          id: randomUUID(),
+          timestamp: new Date().toISOString(),
+          roomId: room.id,
+          agentId: leadAgent.id,
+          provider: leadAgent.provider,
+          taskId: resolvedWaiterTaskId,
+          status: 'thinking',
+          bubbleText: `已收齐全部汇报 (${targetIds.length}/${targetIds.length})，已唤醒，正在汇总…`,
+        });
       }
 
       return formatWaitResult(finalRecords, timedOut, this.settlement);

@@ -157,8 +157,8 @@ export function createApiClient(
   };
 }
 
-/** Kept below undici's fixed 300 s `headersTimeout`, which would otherwise abort a single long barrier request. */
-export const WAIT_CHUNK_MS = 240_000;
+/** Kept safely below Factory's 180 s MCP tool timeout and undici's fixed 300 s `headersTimeout`. */
+export const WAIT_CHUNK_MS = 120_000;
 const MIN_SERVER_WAIT_MS = 1_000;
 const WAIT_REQUEST_GRACE_MS = 15_000;
 
@@ -181,6 +181,7 @@ export async function waitForTasksChunked(
 
   for (;;) {
     const remaining = deadline - now();
+    const isFinalChunk = remaining <= chunkMs;
     const sliceMs = Math.max(MIN_SERVER_WAIT_MS, Math.min(chunkMs, remaining));
     const result = await api.request<WaitForTasksResult>(
       'POST',
@@ -196,7 +197,7 @@ export async function waitForTasksChunked(
     if (!result.ok) return result;
     const data = result.data;
     const done = !data || data.allCompleted || !data.timedOut;
-    if (done || deadline - now() <= 0) return result;
+    if (done || isFinalChunk || deadline - now() <= 0) return result;
   }
 }
 

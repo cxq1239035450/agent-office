@@ -513,3 +513,104 @@ test('MCP tools over stdio return isError results instead of crashing', async ()
     await backend.close();
   }
 });
+
+test('lead MCP wait_for_tasks caps single wait calls at <=120s and strips bold Markdown in delivery excerpts', async (t) => {
+  const { Client } = await import(new URL('client/index.js', sdkRoot).href);
+  const { StdioClientTransport } = await import(
+    new URL('client/stdio.js', sdkRoot).href
+  );
+
+  const backend = await startMockBackend((req, res) => {
+    if (req.url === '/api/rooms/r1/tasks/wait') {
+      return sendJson(res, 200, {
+        allCompleted: false,
+        timedOut: true,
+        total: 2,
+        completedCount: 1,
+        pendingCount: 1,
+        pendingTaskIds: ['t2'],
+        tasks: [
+          {
+            id: 't1',
+            effectiveTaskId: 't1',
+            agentId: 'be',
+            agentName: '周后端',
+            status: 'completed',
+            integratedFrom: ['up-1'],
+            report: '[交付报告]\n**结论：完成**。全部接口就绪\n**遗留问题：** 无',
+          },
+          {
+            id: 't2',
+            effectiveTaskId: 't2',
+            agentId: 'qa',
+            agentName: '陈质检',
+            status: 'running',
+          },
+        ],
+      });
+    }
+    if (req.url === '/api/rooms/r1/tasks/t1') {
+      return sendJson(res, 200, {
+        id: 't1',
+        roomId: 'r1',
+        agentId: 'be',
+        agentName: '周后端',
+        provider: 'factory',
+        routeMode: 'delegated',
+        prompt: 'build api',
+        status: 'completed',
+        integratedFrom: ['up-1'],
+        report: '[交付报告]\n**结论：完成**。全部接口就绪\n**遗留问题：** 无',
+        heartbeatAt: '2026-01-01T00:00:00Z',
+        createdAt: '2026-01-01T00:00:00Z',
+      });
+    }
+    return sendJson(res, 200, {});
+  });
+  t.after(() => backend.close());
+
+  const client = new Client({ name: 'mcp-cap-test', version: '0.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [entry],
+    stderr: 'pipe',
+    env: {
+      ...baseEnv(),
+      AGENT_OFFICE_SERVER_URL: backend.url,
+      AGENT_OFFICE_ROOM_ID: 'r1',
+      AGENT_OFFICE_AGENT_ID: 'lead',
+      AGENT_OFFICE_ROLE: 'lead',
+      AGENT_OFFICE_TASK_ID: 'lead-1',
+    },
+  });
+  await client.connect(transport);
+  t.after(() => client.close().catch(() => {}));
+
+  // Requesting 900s must cap the server barrier call to <= 120_000 ms (safely below Factory's 180s timeout).
+  const waited = await client.callTool({
+    name: 'wait_for_tasks',
+    arguments: { taskIds: ['t1', 't2'], timeoutSeconds: 900 },
+  });
+  assert.ok(!waited.isError, waited.content[0].text);
+  const waitReq = backend.requests.find((r) => r.url === '/api/rooms/r1/tasks/wait');
+  assert.ok(waitReq);
+  assert.ok(
+    waitReq.body.timeoutMs <= 120_000,
+    `expected timeoutMs <= 120000, got ${waitReq.body.timeoutMs}`,
+  );
+  const parsedWait = JSON.parse(waited.content[0].text);
+  assert.equal(parsedWait.timedOut, true);
+  assert.deepEqual(parsedWait.pendingTaskIds, ['t2']);
+  assert.deepEqual(parsedWait.tasks[0].integratedFrom, ['up-1']);
+  assert.equal(parsedWait.tasks[0].deliveryExcerpt, '完成。全部接口就绪');
+
+  const status = JSON.parse(
+    (
+      await client.callTool({
+        name: 'check_task_status',
+        arguments: { taskId: 't1' },
+      })
+    ).content[0].text,
+  );
+  assert.equal(status.deliveryExcerpt, '完成。全部接口就绪');
+});

@@ -156,7 +156,25 @@ test('Codex, Antigravity, and Factory enforce ask / auto / full_access and keep 
     'workspace-write',
   );
   assert.ok(!codexAsk.args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(codexAsk.args.includes('approval_policy="never"'));
+  if (process.platform === 'win32') {
+    assert.ok(codexAsk.args.includes('windows.sandbox="unelevated"'));
+  }
   assert.match(codexAsk.stdinText, /请求批准/);
+
+  const codexAuto = await runAdapter(t, CodexAdapter, baseReq('auto'), [
+    { type: 'item.completed', item: { type: 'agent_message', text: 'ok' } },
+    { type: 'turn.completed' },
+  ]);
+  assert.equal(
+    codexAuto.args[codexAuto.args.indexOf('-s') + 1],
+    'workspace-write',
+  );
+  assert.ok(!codexAuto.args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(codexAuto.args.includes('approval_policy="never"'));
+  if (process.platform === 'win32') {
+    assert.ok(codexAuto.args.includes('windows.sandbox="unelevated"'));
+  }
 
   const codexFull = await runAdapter(t, CodexAdapter, baseReq('full_access'), [
     { type: 'item.completed', item: { type: 'agent_message', text: 'ok' } },
@@ -164,6 +182,7 @@ test('Codex, Antigravity, and Factory enforce ask / auto / full_access and keep 
   ]);
   assert.ok(codexFull.args.includes('--dangerously-bypass-approvals-and-sandbox'));
   assert.ok(!codexFull.args.includes('workspace-write'));
+  assert.ok(!codexFull.args.includes('windows.sandbox="unelevated"'));
 
   const codexReview = await runAdapter(
     t,
@@ -176,6 +195,10 @@ test('Codex, Antigravity, and Factory enforce ask / auto / full_access and keep 
   );
   assert.equal(codexReview.args[codexReview.args.indexOf('-s') + 1], 'read-only');
   assert.ok(!codexReview.args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(codexReview.args.includes('approval_policy="never"'));
+  if (process.platform === 'win32') {
+    assert.ok(codexReview.args.includes('windows.sandbox="unelevated"'));
+  }
 
   // 2. Antigravity
   const agyEvent = [
@@ -414,4 +437,62 @@ test('RuntimeService.resolveLatestRoom never escalates approvalPolicy to full_ac
     async: false,
   });
   assert.deepEqual(seenPolicies, ['ask', 'ask']);
+});
+
+test('Factory, Codex, and Antigravity adapters backfill CLI-emitted model when agent.model is unset', async (t) => {
+  const unsetReq = {
+    agent: {
+      id: 'w1',
+      name: 'Backend',
+      roleType: 'worker',
+      title: 'Backend',
+      instructions: 'Implement API.',
+    },
+    room: { id: 'room-1', folderPath: 'E:/proj', approvalPolicy: 'auto' },
+    workingDir: 'E:/proj',
+    prompt: 'Add endpoint',
+  };
+
+  const factoryRes = await runAdapter(t, FactoryAdapter, unsetReq, [
+    {
+      type: 'system',
+      subtype: 'init',
+      session_id: 'fac-sess-1',
+      model: 'gemini-4-neon',
+    },
+    {
+      type: 'tool_call',
+      toolName: 'Read',
+      model: 'should-be-ignored-tool-field',
+    },
+    { type: 'completion', finalText: 'done', session_id: 'fac-sess-1' },
+  ]);
+  assert.equal(factoryRes.result.success, true);
+  assert.equal(factoryRes.result.model, 'gemini-4-neon');
+
+  const codexRes = await runAdapter(t, CodexAdapter, unsetReq, [
+    {
+      type: 'thread.started',
+      thread_id: 'codex-thread-1',
+      thread: { model: 'gpt-6.2-sol' },
+    },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'done' } },
+    { type: 'turn.completed' },
+  ]);
+  assert.equal(codexRes.result.success, true);
+  assert.equal(codexRes.result.model, 'gpt-6.2-sol');
+
+  const agyRes = await runAdapter(t, AntigravityAdapter, unsetReq, [
+    { event: 'init', init: { model: 'gemini-4-carbon-high' } },
+    {
+      event: 'result',
+      result: {
+        status: 'SUCCESS',
+        response: 'done',
+        conversation_id: 'agy-conv-1',
+      },
+    },
+  ]);
+  assert.equal(agyRes.result.success, true);
+  assert.equal(agyRes.result.model, 'gemini-4-carbon-high');
 });

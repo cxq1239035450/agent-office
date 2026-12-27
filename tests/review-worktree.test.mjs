@@ -161,3 +161,114 @@ test('unreadable Git baseline or missing metadata is never treated as an empty w
   assert.equal((await merge(approved)).merged, false);
   assert.equal(readFileSync(join(room, 'page.txt'), 'utf8'), original);
 });
+
+test('synthesizing passed upstream worktrees commits them into downstream baseCommit so diff and merge stay scoped', async (t) => {
+  const { room, svc } = await fixture(t);
+
+  const bePrep = await svc.prepareWorkerWorkspace(
+    { folderPath: room },
+    { id: 'be' },
+    'task-be',
+  );
+  const fePrep = await svc.prepareWorkerWorkspace(
+    { folderPath: room },
+    { id: 'fe' },
+    'task-fe',
+  );
+  assert.ok(bePrep.worktreePath && fePrep.worktreePath);
+
+  writeFileSync(join(bePrep.worktreePath, 'store.js'), 'export const PRIORITIES = ["high", "low"];\n');
+  writeFileSync(join(bePrep.worktreePath, 'page.txt'), original.replace('first', 'backend-edit'));
+  writeFileSync(join(fePrep.worktreePath, 'app.js'), 'export const renderStats = () => "ok";\n');
+
+  const qaPrep = await svc.prepareWorkerWorkspace(
+    { folderPath: room },
+    { id: 'qa' },
+    'task-qa',
+    undefined,
+    [
+      { taskId: 'task-be', agentName: '周后端', worktreePath: bePrep.worktreePath },
+      { taskId: 'task-fe', agentName: '林前端', worktreePath: fePrep.worktreePath },
+    ],
+  );
+  assert.ok(qaPrep.worktreePath);
+  assert.deepEqual(qaPrep.integratedFrom, ['task-be', 'task-fe']);
+  assert.equal(qaPrep.upstreamIntegrationWarning, undefined);
+
+  // Downstream QA sees all upstream edits natively in-place, while its own diff starts empty.
+  assert.equal(
+    readFileSync(join(qaPrep.worktreePath, 'store.js'), 'utf8'),
+    'export const PRIORITIES = ["high", "low"];\n',
+  );
+  assert.equal(
+    readFileSync(join(qaPrep.worktreePath, 'app.js'), 'utf8'),
+    'export const renderStats = () => "ok";\n',
+  );
+  assert.match(
+    readFileSync(join(qaPrep.worktreePath, 'page.txt'), 'utf8'),
+    /backend-edit/,
+  );
+  assert.deepEqual(await svc.verifiedChanges(room, qaPrep.worktreePath), []);
+
+  // QA writes only its own integration test file.
+  writeFileSync(join(qaPrep.worktreePath, 'app.test.mjs'), 'export const tests = 18;\n');
+  assert.deepEqual(await svc.verifiedChanges(room, qaPrep.worktreePath), [
+    { path: 'app.test.mjs', status: 'A' },
+  ]);
+  const qaDiff = await svc.getWorktreeDiff('task-qa', qaPrep.worktreePath, qaPrep.worktreeBranch);
+  assert.deepEqual(qaDiff.files, [{ path: 'app.test.mjs', status: 'A' }]);
+  assert.doesNotMatch(qaDiff.diffText, /store\.js|app\.js/);
+
+  // BE, FE, and QA all merge cleanly onto main without duplicating or conflicting.
+  const beFp = await svc.reviewFingerprint(room, bePrep.worktreePath);
+  const feFp = await svc.reviewFingerprint(room, fePrep.worktreePath);
+  const qaFp = await svc.reviewFingerprint(room, qaPrep.worktreePath);
+  assert.equal(
+    (await svc.applyWorktreeChangesToMain(room, bePrep.worktreePath, 'task-be', beFp)).merged,
+    true,
+  );
+  assert.equal(
+    (await svc.applyWorktreeChangesToMain(room, fePrep.worktreePath, 'task-fe', feFp)).merged,
+    true,
+  );
+  const qaMerged = await svc.applyWorktreeChangesToMain(
+    room,
+    qaPrep.worktreePath,
+    'task-qa',
+    qaFp,
+  );
+  assert.equal(qaMerged.merged, true, qaMerged.message);
+  assert.deepEqual(qaMerged.appliedFiles, ['A app.test.mjs']);
+  assert.equal(readFileSync(join(room, 'app.test.mjs'), 'utf8'), 'export const tests = 18;\n');
+  assert.equal(
+    readFileSync(join(room, 'store.js'), 'utf8'),
+    'export const PRIORITIES = ["high", "low"];\n',
+  );
+  assert.equal(
+    readFileSync(join(room, 'app.js'), 'utf8'),
+    'export const renderStats = () => "ok";\n',
+  );
+});
+
+test('conflicting upstream worktrees fall back cleanly to HEAD with an explicit warning', async (t) => {
+  const { room, svc } = await fixture(t);
+  const upA = await svc.prepareWorkerWorkspace({ folderPath: room }, { id: 'a' }, 'up-a');
+  const upB = await svc.prepareWorkerWorkspace({ folderPath: room }, { id: 'b' }, 'up-b');
+  writeFileSync(join(upA.worktreePath, 'page.txt'), original.replace('first', 'from-A'));
+  writeFileSync(join(upB.worktreePath, 'page.txt'), original.replace('first', 'from-B'));
+
+  const qaPrep = await svc.prepareWorkerWorkspace(
+    { folderPath: room },
+    { id: 'qa' },
+    'task-qa-conflict',
+    undefined,
+    [
+      { taskId: 'up-a', agentName: '专员A', worktreePath: upA.worktreePath },
+      { taskId: 'up-b', agentName: '专员B', worktreePath: upB.worktreePath },
+    ],
+  );
+  assert.equal(qaPrep.integratedFrom, undefined);
+  assert.match(qaPrep.upstreamIntegrationWarning ?? '', /存在冲突改动.*已回退到主目录基线/);
+  assert.equal(readFileSync(join(qaPrep.worktreePath, 'page.txt'), 'utf8'), original);
+  assert.deepEqual(await svc.verifiedChanges(room, qaPrep.worktreePath), []);
+});

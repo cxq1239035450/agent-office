@@ -6,9 +6,11 @@ import type {
   TaskRouteMode,
 } from './runtime.js';
 import type { WorktreeDiffFile } from './workspace.js';
+import type { CollaborationTrace, CollaborationStep } from './collaboration.js';
 
 /** Evidence for one original assignment. A replacement changes effectiveTaskId, not the assignment count. */
 export interface DeliveryAssignment {
+  step?: CollaborationStep;
   id: string;
   effectiveTaskId: string;
   agentName: string;
@@ -33,6 +35,7 @@ export interface DeliveryAssignment {
 
 /** Read-only, room-scoped delivery view. No session IDs, local logs or working directories. */
 export interface DeliverySummary {
+  collaboration?: Omit<CollaborationTrace, 'pipeline'>;
   roomId: string;
   taskId: string;
   goal: string;

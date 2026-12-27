@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { RoomConfig } from "@agent-office/shared";
 import { Sparkles, UserPlus, Users } from "lucide-react";
-import { api } from "../api/client";
+import { api, type HealthResponse } from "../api/client";
+import { ENGINE_LABELS } from "../engines";
+import { useOfficeStore } from "../store/officeStore";
 import { Character } from "./Character";
 import {
   applyTeamPreset,
@@ -12,6 +14,7 @@ import {
 
 interface Props {
   room: RoomConfig;
+  health?: HealthResponse | null;
   compact?: boolean;
   onRefreshRoom: () => Promise<void>;
   onCustomAdd?: () => void;
@@ -20,10 +23,12 @@ interface Props {
 
 /**
  * 1-click multi-agent team setup cards using existing `api.addAgent`.
- * Rendered in the Lead empty-state and inside AgentConfigModal's Create Mode.
+ * Auto-assigns distinct worker vs reviewer models from the live CLI health catalog
+ * so cross-model independent review works out of the box.
  */
 export function TeamPresetPicker({
   room,
+  health,
   compact = false,
   onRefreshRoom,
   onCustomAdd,
@@ -32,6 +37,16 @@ export function TeamPresetPicker({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  const storeCatalog = useOfficeStore((s) => s.providerCatalog);
+  const catalog =
+    health ?? (Object.keys(storeCatalog).length > 0 ? storeCatalog : null);
+
+  const plans = TEAM_PRESETS.map((preset) => ({
+    preset,
+    plan: planTeamPreset(room, preset, catalog),
+  }));
+  const anyCrossModel = plans.some(({ plan }) => plan.crossModelReady);
+  const sharedHint = plans.find(({ plan }) => plan.modelHint)?.plan.modelHint;
 
   async function handleApply(preset: TeamPresetTemplate) {
     if (busyId) return;
@@ -45,6 +60,7 @@ export function TeamPresetPicker({
         (roomId, body) => api.addAgent(roomId, body),
         (idx, total, memberName) =>
           setProgress(`正在入座 ${memberName} (${idx}/${total})…`),
+        catalog,
       );
       if (created.length > 0) {
         await onRefreshRoom();
@@ -72,9 +88,12 @@ export function TeamPresetPicker({
       aria-label="快速组建团队"
     >
       <div className="team-presets-head">
-        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+        <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-foreground">
           <Users size={14} aria-hidden="true" />
           快速组建团队
+          {anyCrossModel && (
+            <span className="team-preset-badge">已自动分配异构复查模型</span>
+          )}
         </span>
         {onCustomAdd && (
           <button
@@ -89,6 +108,12 @@ export function TeamPresetPicker({
         )}
       </div>
 
+      {sharedHint && (
+        <p className="team-preset-desc" role="note">
+          {sharedHint}
+        </p>
+      )}
+
       {error && (
         <div className="team-presets-error" role="alert">
           {error}
@@ -96,8 +121,7 @@ export function TeamPresetPicker({
       )}
 
       <div className="team-presets-grid">
-        {TEAM_PRESETS.map((preset) => {
-          const plan = planTeamPreset(room, preset);
+        {plans.map(({ preset, plan }) => {
           const isRunning = busyId === preset.id;
           const disabled = Boolean(busyId) || plan.toAdd.length === 0;
           const ctaLabel = isRunning
@@ -116,12 +140,32 @@ export function TeamPresetPicker({
               </div>
               <p className="team-preset-desc">{preset.description}</p>
               <div className="team-preset-members" aria-label="包含角色">
-                {preset.members.map((member) => (
-                  <span key={member.name} className="team-preset-member">
-                    <Character id={member.sprite} size={20} />
-                    <span>{member.title}</span>
-                  </span>
-                ))}
+                {plan.assignments.map((member) => {
+                  const modelTag = member.model
+                    ? member.provider !== plan.provider
+                      ? `${ENGINE_LABELS[member.provider].replace(/ CLI$/i, "")} · ${member.model}`
+                      : member.model
+                    : undefined;
+                  return (
+                    <span
+                      key={member.name}
+                      className="team-preset-member"
+                      title={
+                        modelTag
+                          ? `${member.name}（${member.title}）· ${modelTag}`
+                          : `${member.name}（${member.title}）`
+                      }
+                    >
+                      <Character id={member.sprite} size={20} />
+                      <span>{member.title}</span>
+                      {modelTag && (
+                        <code className="font-mono text-[10.5px] text-muted-foreground">
+                          {modelTag}
+                        </code>
+                      )}
+                    </span>
+                  );
+                })}
               </div>
               <div className="team-preset-foot">
                 <button

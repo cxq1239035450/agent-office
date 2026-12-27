@@ -37,8 +37,14 @@ import { useTaskReply } from "../hooks/useTaskReply";
 import { setDraftPrompt, useDraftStore } from "../store/draftStore";
 import { useAgentRuntime } from "../store/officeStore";
 import { ApprovalCards } from "./ApprovalCards";
-import { HiveModeMenu } from "./HiveModeMenu";
+import { CollaborationMenu } from "./CollaborationMenu";
+import {
+  CollaborationHint,
+  useCollaborationPreview,
+} from "./CollaborationMode";
+import { useCollaborationOptions } from "../store/uiPrefs";
 import { Character } from "./Character";
+import { CollaborationStatus } from "./CollaborationStatus";
 import { DelegationTreeCard } from "./DelegationTreeCard";
 import { FormattedMarkdown } from "./FormattedMarkdown";
 import { Icon } from "./Icon";
@@ -122,6 +128,12 @@ function MobileTurn({
             详情
           </button>
         </div>
+        <CollaborationStatus
+          task={task}
+          agentsById={agentsById}
+          byId={byId}
+          onOpenTask={onOpenTask}
+        />
         {replyText ? (
           <div className="mob-markdown">
             <Reply content={replyText} />
@@ -286,6 +298,15 @@ export function MobileController({
   >([]);
 
   const prompt = useDraftStore((state) => state.prompt);
+  const collaboration = useCollaborationOptions(selectedRoom);
+  const hint = useCollaborationPreview(
+    !broadcastMode && selectedAgent?.id === selectedRoom?.leadAgentId
+      ? selectedRoom
+      : null,
+    prompt,
+    collaboration,
+    tasks,
+  );
   const runtime = useAgentRuntime(selectedRoom?.id, selectedAgent?.id);
   const running =
     dispatching ||
@@ -387,7 +408,13 @@ export function MobileController({
   function handleSend(e: FormEvent) {
     e.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed || dispatching || (!broadcastMode && !selectedAgent)) return;
+    if (
+      !trimmed ||
+      hint?.error ||
+      dispatching ||
+      (!broadcastMode && !selectedAgent)
+    )
+      return;
     void onSubmitPrompt(trimmed);
   }
 
@@ -576,7 +603,7 @@ export function MobileController({
                   </h2>
                   <p>
                     {selectedAgent?.id === selectedRoom.leadAgentId
-                      ? "告诉主管你的目标，主管会按需分配给专员。"
+                      ? "描述目标，自动选择协作方式，或在下方手动切换。"
                       : "指令将直接发给这位专员。"}
                   </p>
                 </div>
@@ -586,7 +613,10 @@ export function MobileController({
             {!broadcastMode && selectedAgent && (
               <div className="mob-quick-strip">
                 {selectedAgent.id === selectedRoom.leadAgentId && (
-                  <HiveModeMenu room={selectedRoom} />
+                  <CollaborationMenu
+                    key={selectedRoom.id}
+                    room={selectedRoom}
+                  />
                 )}
                 {quickPrompts.slice(0, 4).map((qp) => (
                   <button
@@ -625,6 +655,7 @@ export function MobileController({
                   {receipt}
                 </p>
               ))}
+            <CollaborationHint value={hint} />
             <form
               className="mob-composer"
               onSubmit={handleSend}
@@ -664,6 +695,7 @@ export function MobileController({
                   disabled={
                     dispatching ||
                     !prompt.trim() ||
+                    !!hint?.error ||
                     (!broadcastMode && !selectedAgent)
                   }
                   aria-label={

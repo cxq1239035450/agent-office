@@ -22,6 +22,7 @@ import { useAgentRuntime, useRoomEvents } from "../store/officeStore";
 import { ApprovalCards } from "./ApprovalCards";
 import { Character } from "./Character";
 import { DeliverySummaryButton } from "./DeliverySummarySheet";
+import { CollaborationStatus } from "./CollaborationStatus";
 import { DelegationTreeCard } from "./DelegationTreeCard";
 import { FormattedMarkdown } from "./FormattedMarkdown";
 import { isActiveTask } from "./agentFeedbackModel";
@@ -339,6 +340,13 @@ export function WorkbenchTurn({
               ))}
             </div>
           )}
+          <CollaborationStatus
+            task={task}
+            agentsById={agentsById}
+            byId={byId}
+            preview={preview}
+            onOpenTask={onOpenTask}
+          />
           {live ? (
             <LiveSteps task={task} step={step} />
           ) : showFull ? (

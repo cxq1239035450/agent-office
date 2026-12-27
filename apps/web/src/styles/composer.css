@@ -232,43 +232,6 @@ span.dock-target {
   color: var(--danger);
 }
 
-.hive-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-secondary);
-  background: transparent;
-  border: none;
-  white-space: nowrap;
-}
-.dock-tools button.hive-trigger[data-active='true'], .hive-trigger[data-active='true'] {
-  color: var(--text-main);
-  font-weight: 600;
-}
-.hive-option {
-  display: grid;
-  grid-template-columns: 20px 1fr 18px;
-  align-items: start;
-  gap: 10px;
-  padding: 12px 10px;
-  border-radius: 9px;
-  cursor: pointer;
-  outline: none;
-  font-size: 14px;
-}
-.hive-option strong { font-weight: 600; }
-.hive-option small {
-  display: block;
-  margin-top: 4px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--text-muted);
-}
-.hive-option[data-state='checked'] { color: var(--accent); }
-.hive-option[data-highlighted] { background: var(--accent-soft); }
-.hive-option[data-disabled] { cursor: not-allowed; opacity: 0.72; }
-.hive-menu { max-height: var(--radix-dropdown-menu-content-available-height); overflow: auto; }
-.hive-menu .policy-popover-head { overflow-wrap: anywhere; }
 .policy-popover, .dock-quick-list, .floating-output-drawer {
   animation: panel-reveal 140ms ease-out;
 }
@@ -579,7 +542,7 @@ span.dock-target {
 }
 @container (max-width: 560px) {
   .dock-divider, .dock-tools button.dock-policy-trigger > span { display: none; }
-  .dock-tools button:not(.hive-trigger, .dock-target) > span {
+  .dock-tools button:not(.collab-trigger, .dock-target) > span {
     display: none;
   }
 }
@@ -613,7 +576,7 @@ span.dock-target {
 
   .dock-divider,
   button.dock-target > svg,
-  .dock-tools [aria-haspopup='menu']:not(.hive-trigger) > span,
+  .dock-tools [aria-haspopup='menu']:not(.collab-trigger) > span,
   .dock-policy-caret {
     display: none;
   }
@@ -621,10 +584,10 @@ span.dock-target {
 @container (max-width: 385px) {
   .dock-tools { gap: 0; }
   .dock-tools button:not(.dock-send-btn) { padding-inline: 4px; }
-  .dock-tools button.hive-trigger > svg:last-child { display: none; }
+  .dock-tools button.collab-trigger > svg:last-child { display: none; }
   .dock-actions .dock-send-btn { width: 32px; height: 32px; }
   .dock-tools button.dock-target { max-width: 24%; }
 }
 @container (max-width: 321px) {
-  .dock-tools button.hive-trigger > span { display: none; }
+  .dock-tools button.collab-trigger > span { display: none; }
 }

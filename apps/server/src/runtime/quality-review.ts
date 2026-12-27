@@ -18,6 +18,8 @@ export interface ReviewDispatch {
   kind: 'review' | 'rework';
   source: TaskRecord;
   fingerprint: string;
+  /** True when a non-author distinct-model worker acts as fallback reviewer because the author is the room's only review-role member. */
+  fallbackReviewer?: boolean;
 }
 type Dispatch = (
   room: RoomConfig,
@@ -276,31 +278,45 @@ export class QualityReview {
       updatedAt: now(),
     };
     const model = modelId(task.model);
-    const reviewer = room.agents.find(
+    const otherReviewRoles = room.agents.filter(
       (a) =>
         hasReviewRole(a) &&
         a.id !== task.agentId &&
-        a.id !== room.leadAgentId &&
-        modelId(a.model) &&
-        modelId(a.model) !== model,
+        a.id !== room.leadAgentId,
     );
+    const dedicatedReviewer = otherReviewRoles.find(
+      (a) => modelId(a.model) && modelId(a.model) !== model,
+    );
+    // When the author IS the room's only review-role member (e.g. QA editing tests in a 3-person team),
+    // allow another non-author worker with a distinct verified model to serve as read-only reviewer.
+    const otherWorkers = room.agents.filter(
+      (a) =>
+        a.roleType === 'worker' &&
+        a.id !== task.agentId &&
+        a.id !== room.leadAgentId,
+    );
+    const fallbackReviewer =
+      !dedicatedReviewer && otherReviewRoles.length === 0
+        ? otherWorkers.find(
+            (a) => modelId(a.model) && modelId(a.model) !== model,
+          )
+        : undefined;
+    const reviewer = dedicatedReviewer ?? fallbackReviewer;
     if (!model || !reviewer) {
-      const candidate = room.agents.find(
-        (a) =>
-          hasReviewRole(a) &&
-          a.id !== task.agentId &&
-          a.id !== room.leadAgentId,
-      );
+      const candidate = otherReviewRoles[0] ?? otherWorkers[0];
       review.modelSetup = !model
         ? { role: 'worker', agentId: task.agentId }
         : { role: 'reviewer', agentId: candidate?.id };
-      return this.block(
-        { ...task, review },
-        !model
-          ? '无法确认本次执行模型。请为原执行人指定模型后重新执行，旧版本无法补录模型。'
-          : '请为独立复查员指定与执行人不同的明确模型，保存后可重新复查。',
-      );
+      const reason = !model
+        ? '无法确认本次执行模型。请为原执行人指定模型后重新执行，旧版本无法补录模型。'
+        : otherReviewRoles.length > 0
+          ? '请为独立复查员指定与执行人不同的明确模型，保存后可重新复查。'
+          : otherWorkers.length > 0
+            ? '当前没有其他复查角色，且其余专员与执行人模型相同或未指定模型。请为另一位专员指定不同模型（或新增异构模型复查员），保存后可重新复查。'
+            : '当前工作室没有其他专员可担任独立复查。请添加另一位使用不同模型的专员后重新复查。';
+      return this.block({ ...task, review }, reason);
     }
+    const isFallbackReviewer = Boolean(!dedicatedReviewer && fallbackReviewer);
     const current = this.save(task, {
       ...review,
       reviewerId: reviewer.id,
@@ -309,7 +325,7 @@ export class QualityReview {
       reviewerReasoningEffort: reviewer.reasoningEffort,
     });
     this.start(room, current, () =>
-      this.inspect(room, current, reviewer, auto, prior),
+      this.inspect(room, current, reviewer, auto, prior, isFallbackReviewer),
     );
     return current;
   }
@@ -364,6 +380,7 @@ export class QualityReview {
     reviewer: AgentProfile,
     auto: boolean,
     rejected?: TaskReview,
+    fallbackReviewer = false,
   ) {
     const dir = task.worktreePath!;
     const { fingerprint, paths: files } = await this.git.reviewCandidate(
@@ -531,7 +548,12 @@ export class QualityReview {
         autoWakeLead: false,
       },
       review.reviewTaskId,
-      { kind: 'review', source: checked, fingerprint },
+      {
+        kind: 'review',
+        source: checked,
+        fingerprint,
+        ...(fallbackReviewer ? { fallbackReviewer: true } : {}),
+      },
     );
     if (
       (await this.git
@@ -585,19 +607,25 @@ export class QualityReview {
     const worker = room.agents.find(
       (a) => a.id === task.agentId && a.roleType === 'worker',
     );
+    const modelChanged =
+      worker?.model !== undefined && worker.model !== task.model;
     if (
       !worker ||
       worker.provider !== task.provider ||
-      worker.model !== task.model ||
+      modelChanged ||
       worker.reasoningEffort !== task.reasoningEffort
     ) {
       return this.block(task, '原员工或模型配置已变化，请重新派单。');
     }
+    const reworkWorker =
+      worker.model === undefined && task.model
+        ? { ...worker, model: task.model }
+        : worker;
     const originalTask = this.original(task);
     const originalHandoff = originalTask.handoff;
     const { task: next } = await this.dispatch(
       room,
-      worker,
+      reworkWorker,
       {
         prompt: [
           '在当前隔离工作树按原始需求修复复查指出的问题，不扩大范围，不要提交、合并或另行派单。验证后说明改动和剩余风险。',

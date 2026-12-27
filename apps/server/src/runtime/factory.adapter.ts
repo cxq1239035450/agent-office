@@ -420,7 +420,8 @@ export class FactoryAdapter implements CliRuntimeAdapter {
         output = '',
         completed = false,
         settled = false,
-        failure: string | undefined;
+        failure: string | undefined,
+        detectedModel = model;
       const finish = (code: number | null) => {
         if (settled) return;
         settled = true;
@@ -443,6 +444,7 @@ export class FactoryAdapter implements CliRuntimeAdapter {
               type: 'factory.result',
               text: output,
               session_id: sessionId,
+              ...(detectedModel ? { model: detectedModel } : {}),
             }) + '\n',
             'stdout',
           );
@@ -451,7 +453,13 @@ export class FactoryAdapter implements CliRuntimeAdapter {
           success ? 'Factory 任务完成' : 'Factory 任务失败',
           success ? undefined : error,
         );
-        resolve({ success, output, sessionId, ...(success ? {} : { error }) });
+        resolve({
+          success,
+          output,
+          sessionId,
+          ...(detectedModel ? { model: detectedModel } : {}),
+          ...(success ? {} : { error }),
+        });
       };
       const handle = (line: string) => {
         if (!line.trim()) return;
@@ -478,6 +486,21 @@ export class FactoryAdapter implements CliRuntimeAdapter {
           identifier.test(value.session_id)
         )
           sessionId = value.session_id;
+        if (
+          value.type !== 'tool_call' &&
+          value.type !== 'tool_result'
+        ) {
+          const nestedInit = record(value.init) ? value.init : undefined;
+          const nestedResult = record(value.result) ? value.result : undefined;
+          const observedModel =
+            (typeof value.model === 'string' && value.model.trim()) ||
+            (typeof nestedInit?.model === 'string' && nestedInit.model.trim()) ||
+            (typeof nestedResult?.model === 'string' && nestedResult.model.trim()) ||
+            '';
+          if (observedModel && identifier.test(observedModel)) {
+            detectedModel = observedModel;
+          }
+        }
         if (
           value.type === 'error' ||
           value.is_error === true ||

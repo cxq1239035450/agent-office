@@ -6,6 +6,10 @@ import type {
   WorktreeDiffFile,
 } from './workspace.js';
 import type { OfficeEvent } from './events.js';
+import type {
+  CollaborationOptions,
+  CollaborationTrace,
+} from './collaboration.js';
 
 export type TaskStatus =
   | 'queued'
@@ -90,6 +94,7 @@ export interface TaskLineageNode {
   summaryPreview?: string;
   worktreeBranch?: string;
   changedFilesCount?: number;
+  integratedFromCount?: number;
   reviewStatus?: TaskReview['status'];
   reviewRound?: number;
   mergedAt?: string;
@@ -109,6 +114,8 @@ export interface TaskHandoffLineage {
 }
 
 export interface TaskRecord {
+  /** Resolved routing snapshot, not inferred from mutable preferences or prompt text. */
+  collaboration?: CollaborationTrace;
   id: string;
   roomId: string;
   agentId: string;
@@ -147,6 +154,8 @@ export interface TaskRecord {
   handoff?: TaskHandoffMetadata;
   /** Verified worktree changed files captured when the task settled (bounded snapshot). */
   changedFiles?: WorktreeDiffFile[];
+  /** Effective upstream task IDs whose independently passed worktree changes were synthesized into this task's worktree baseline. */
+  integratedFrom?: string[];
   error?: string;
   heartbeatAt: string;
   createdAt: string;
@@ -216,6 +225,8 @@ export interface TaskDetailResponse {
 /** One instruction for the room router or a specialist. */
 export interface DispatchTaskRequest {
   prompt: string;
+  /** Only for a new conversation with the lead. Child metadata is assigned by the runtime. */
+  collaboration?: CollaborationOptions;
   /** Enable hive coordination for a new lead turn only. Does not grant any additional permissions. */
   hive?: boolean;
   routeMode?: TaskRouteMode;
@@ -274,6 +285,7 @@ export interface WaitForTasksResult {
           | 'dependsOn'
           | 'handoff'
           | 'changedFiles'
+          | 'integratedFrom'
         >
       > & {
         /** ID of the latest attempt (a rework replacement) whose result is reported here. */
@@ -303,7 +315,7 @@ export interface DispatchTaskResponse {
 }
 
 export interface RunTaskRequest {
-  /** Set internally only for version-bound, fresh-session review tasks. */
+  /** Set internally for version-bound reviews and stateless, read-only collaboration stages. */
   readOnlyReview?: boolean;
   taskId?: string;
   room: RoomConfig;
@@ -331,6 +343,8 @@ export interface RunTaskResult {
   output: string;
   summary?: string;
   sessionId?: string;
+  /** Actual execution model reported by the CLI (used to backfill TaskRecord.model when unset). */
+  model?: string;
   error?: string;
   taskId?: string;
   logPath?: string;

@@ -159,8 +159,19 @@ function summarizeFirstLine(text: string, maxLen = 44): string {
 interface CodexTurnState {
   turnCompleted: boolean;
   turnFailure?: string;
+  /** Execution model observed from CLI stream events (used when profile.model was unset). */
+  detectedModel?: string;
   /** Final `agent_message` text of the turn; only tracked for read-only reviews. */
   reviewResponse: string;
+}
+
+function safeModelId(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  try {
+    return sanitizeCliIdentifier(value.trim(), 'model');
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -181,6 +192,19 @@ function handleCodexJsonLine(
   } catch {
     return undefined;
   }
+  const threadObj =
+    parsed.thread && typeof parsed.thread === 'object'
+      ? (parsed.thread as Record<string, unknown>)
+      : undefined;
+  const turnObj =
+    parsed.turn && typeof parsed.turn === 'object'
+      ? (parsed.turn as Record<string, unknown>)
+      : undefined;
+  const observedModel =
+    safeModelId(parsed.model) ??
+    safeModelId(threadObj?.model) ??
+    safeModelId(turnObj?.model);
+  if (observedModel) state.detectedModel = observedModel;
   const sessionId =
     typeof parsed.thread_id === 'string'
       ? parsed.thread_id
@@ -359,12 +383,29 @@ export class CodexAdapter extends BaseCliAdapter {
       'features.unbounded_connection_retries=false',
     ];
     const fullAccess = !review && policy === 'full_access';
+    // On Windows, user `~/.codex/config.toml` may configure `[windows] sandbox = "elevated"`,
+    // whose setup helper fails headlessly (`orchestrator_helper_exit_nonzero`) when elevated
+    // provisioning is incomplete. Force the unelevated Windows restricted-token sandbox for all
+    // sandboxed modes (`read-only` and `workspace-write`) while keeping OS sandboxing intact.
+    const windowsSandboxOverrides =
+      process.platform === 'win32' && !fullAccess
+        ? ['-c', 'windows.sandbox="unelevated"']
+        : [];
+    // `codex exec` is non-interactive: OnRequest immediately fails escalations with
+    // `client approval request failed` (and codex 0.179+ warns unless `approval_policy="never"` is set).
+    // Keep the OS sandbox (`-s read-only` / `-s workspace-write`) strict while suppressing headless
+    // interactive approval deadlocks (`ask` mode uses `ask_user` via MCP).
+    const headlessApprovalOverrides = !fullAccess
+      ? ['-c', 'approval_policy="never"']
+      : [];
     const args = safeSessionId
       ? [
           'exec',
           ...(fullAccess ? [] : ['-s', 'workspace-write']),
           ...mcpOverrides,
           ...connectionOverrides,
+          ...windowsSandboxOverrides,
+          ...headlessApprovalOverrides,
           'resume',
           '--trust',
           '--skip-git-repo-check',
@@ -386,13 +427,19 @@ export class CodexAdapter extends BaseCliAdapter {
               : ['-s', 'workspace-write']),
           ...mcpOverrides,
           ...connectionOverrides,
+          ...windowsSandboxOverrides,
+          ...headlessApprovalOverrides,
           ...modelFlags,
           '--json',
           '-',
         ];
 
     let detectedSessionId = safeSessionId;
-    const turn: CodexTurnState = { turnCompleted: false, reviewResponse: '' };
+    const turn: CodexTurnState = {
+      turnCompleted: false,
+      detectedModel: selectedModel,
+      reviewResponse: '',
+    };
     return this.runStreamingTask({
       request,
       bin: resolveSafeCliBinary('codex'),
@@ -425,9 +472,13 @@ export class CodexAdapter extends BaseCliAdapter {
         ) {
           turn.turnFailure ??= 'Codex 未返回完整的复查结论。';
         }
+        const resolvedModel =
+          turn.detectedModel ??
+          (code === 0 ? safeModelId(discoverLocalCodexModels().defaultModel) : undefined);
         return {
           failure: turn.turnFailure,
           output: review ? turn.reviewResponse : undefined,
+          model: resolvedModel,
         };
       },
     });

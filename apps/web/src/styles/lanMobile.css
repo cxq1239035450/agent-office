@@ -11,7 +11,7 @@
   box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
-.mob-quick-strip .hive-trigger {
+.mob-quick-strip .collab-trigger {
   flex: none;
   padding: 6px 10px;
   border: 1px solid var(--border-subtle);

@@ -182,7 +182,7 @@ export interface StreamingRunOptions {
    */
   finalize?: (
     code: number | null,
-  ) => { failure?: string; output?: string } | void;
+  ) => { failure?: string; output?: string; model?: string } | void;
 }
 
 export interface CliCaptureResult {
@@ -445,7 +445,9 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
         const tail = lines.flush();
         if (tail?.trim()) deliverLine(tail);
         if (settled) return;
-        let verdict: { failure?: string; output?: string } | void;
+        let verdict:
+          | { failure?: string; output?: string; model?: string }
+          | void;
         try {
           verdict = options.finalize?.(code);
         } catch (err) {
@@ -460,6 +462,7 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
             success: true,
             output: verdict?.output ?? stdoutBuf.trim(),
             sessionId: options.getSessionId(),
+            ...(verdict?.model ? { model: verdict.model } : {}),
           });
         } else {
           emitter.emit(
@@ -471,6 +474,7 @@ export abstract class BaseCliAdapter implements CliRuntimeAdapter {
             success: false,
             output: stdoutBuf.trim(),
             sessionId: options.getSessionId(),
+            ...(verdict?.model ? { model: verdict.model } : {}),
             error:
               failure || stderrBuf.trim() || `Process exited with code ${code}`,
           });

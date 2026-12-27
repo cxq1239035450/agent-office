@@ -311,6 +311,7 @@ export class RoomsController {
     return this.runtimeService.dispatchTask(room, agent, {
       prompt: body.prompt,
       hive: body.hive,
+      collaboration: body.collaboration,
       routeMode: body.routeMode,
       parentTaskId: body.parentTaskId,
       mandate: body.mandate,

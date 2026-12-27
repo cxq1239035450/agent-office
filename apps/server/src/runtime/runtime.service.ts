@@ -13,6 +13,7 @@ import type {
   AgentProfile,
   CliProvider,
   CliRuntimeAdapter,
+  CollaborationTrace,
   DispatchQueueNotice,
   DispatchTaskRequest,
   DispatchTaskResponse,
@@ -35,6 +36,12 @@ import { StateStoreService } from '../store/state-store.service';
 import { AntigravityAdapter } from './antigravity.adapter';
 import { ApprovalService } from './approval.service';
 import { CodexAdapter } from './codex.adapter';
+import {
+  CollaborationCoordinator,
+  interruptedTrace,
+  isManagedGoal,
+} from './collaboration-coordinator';
+import { readSwarmStep, swarmText } from './collaboration-protocol';
 import { FactoryAdapter } from './factory.adapter';
 import { FanInBarrierCoordinator, MAX_PROMPT_LENGTH } from './fan-in-barrier';
 import { safeProbe } from './provider-diagnostics';
@@ -50,6 +57,7 @@ import {
   DELIVERY_REPORT_FORMAT,
   extractFinalMessage,
   formatChangedFilesBrief,
+  isBlockedUpstreamDelivery,
   normalizeHandoffMetadata,
 } from './team-brief';
 import {
@@ -65,7 +73,10 @@ import { WorktreeJanitor } from './worktree-janitor';
 import { WorktreeMergeFacade } from './worktree-merge.facade';
 import { runProjectEnvironment } from './project-environment';
 import { prepareTaskScratch, removeTaskScratch } from './task-scratch';
-import { WorktreeService } from './worktree.service';
+import {
+  WorktreeService,
+  type UpstreamWorktreeSource,
+} from './worktree.service';
 
 export type { WaitForTasksResult } from '@agent-office/shared';
 
@@ -94,6 +105,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   /** Release hooks of tasks waiting for their dependencies, so shutdown can drop them. */
   private readonly dependencyWaits = new Set<() => void>();
   private readonly quality: QualityReview;
+  private readonly collaborations: CollaborationCoordinator;
   private readonly barriers: FanInBarrierCoordinator;
   private readonly waits: TaskWaitCoordinator;
   private readonly merges: WorktreeMergeFacade;
@@ -133,6 +145,29 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       codex: new CodexAdapter(),
       factory: new FactoryAdapter(),
     };
+    this.collaborations = new CollaborationCoordinator({
+      store: stateStore,
+      gateway,
+      quality: this.quality,
+      approvals: this.approvals,
+      watchdog,
+      adapter: (provider) => this.adapters[provider],
+      currentRoom: (room) => this.resolveLatestRoom(room),
+      fingerprint: (room, path) =>
+        this.worktreeService.reviewFingerprint(room.folderPath, path),
+      dispatch: (room, agent, dto, trace) =>
+        this.dispatchTask(
+          room,
+          agent,
+          dto,
+          undefined,
+          undefined,
+          undefined,
+          trace,
+        ),
+      stop: (task) =>
+        this.stopAgentTask(task.provider, task.roomId, task.agentId, task.id),
+    });
     const settlement: TaskSettlement = {
       latest: (task) => this.quality.latest(task),
       settled: (task) => this.settled(task),
@@ -176,6 +211,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
    * next start, so nothing here touches the (possibly already closing) database.
    */
   async onModuleDestroy(): Promise<void> {
+    this.collaborations.shutdown();
     for (const controller of this.preparing.values()) controller.abort();
     for (const release of Array.from(this.dependencyWaits)) release();
     // Partial approval test doubles may omit clearTimers.
@@ -253,6 +289,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     internal?: ReviewDispatch,
     /** Placeholder record of a task that waited for its dependencies. */
     existing?: TaskRecord,
+    /** Private controller metadata, never copied from the HTTP request. */
+    stepTrace?: CollaborationTrace,
   ): Promise<DispatchTaskResponse> {
     // A profile may change while this task is awaiting its execution slot.
     const agent = { ...profile };
@@ -278,6 +316,17 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         '主管只能派单给专员，不能将子任务排在自己的队列中。',
       );
     }
+    const collaboration =
+      existing?.collaboration ??
+      stepTrace ??
+      this.collaborations.prepare(
+        room,
+        agent,
+        dto,
+        Boolean(internal || existing),
+      );
+    const step = collaboration?.step;
+    if (step) this.collaborations.assertParent(dto.parentTaskId);
     if (dto.hive) {
       if (
         routeMode !== 'router' ||
@@ -311,6 +360,19 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     const resolvedParentTaskId = existing
       ? existing.parentTaskId
       : this.resolveParentTaskId(room, dto, routeMode);
+    if (
+      resolvedParentTaskId &&
+      !step &&
+      !internal &&
+      routeMode === 'delegated'
+    ) {
+      const parent = this.stateStore.getTask(resolvedParentTaskId);
+      if (parent?.collaboration && parent.collaboration.mode !== 'supervisor') {
+        throw new BadRequestException(
+          '本次协作的分工由系统管理，不能额外派单。',
+        );
+      }
+    }
     const handoff = existing?.handoff ?? normalizeHandoffMetadata(dto);
 
     if (!existing && dto.dependsOn?.length) {
@@ -329,6 +391,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         resolvedParentTaskId,
         dependencies,
         handoff,
+        collaboration,
       );
     }
 
@@ -350,6 +413,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
 
       const hasReviewer = room.agents.some(hasReviewRole);
       const shouldIsolate =
+        !step?.readOnly &&
         agent.roleType === 'worker' &&
         (dto.isolateWorktree !== false ||
           hasReviewer ||
@@ -379,6 +443,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
             worktreePath: kind === 'rework' ? workingDir : undefined,
             worktreeBranch:
               kind === 'rework' ? source.worktreeBranch : undefined,
+            integratedFrom:
+              kind === 'rework' ? source.integratedFrom : undefined,
           };
         }
         if (!shouldIsolate)
@@ -387,6 +453,41 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           routeMode === 'pass_through' &&
           session?.worktreePath &&
           !this.quality.busy(session.worktreePath);
+        // For delegated downstream tasks with `dependsOn`, synthesize independently passed
+        // unmerged upstream worktrees (including transitive integrated ancestors in topological
+        // order) into an internal base commit so integration QA can run `verifyCommand` directly
+        // in-place while diff/review/merge remain scoped to its own edits.
+        const dependencyIds = existing?.dependsOn ?? dto.dependsOn ?? [];
+        const upstreamSources: UpstreamWorktreeSource[] = [];
+        if (routeMode === 'delegated' && !reuse && dependencyIds.length > 0) {
+          const visited = new Set<string>();
+          const collectUpstream = (ids: string[]) => {
+            for (const rawDep of this.stateStore.getTasksByIds(ids)) {
+              if (rawDep.roomId !== room.id) continue;
+              const dep = this.quality.latest(rawDep);
+              if (visited.has(dep.id)) continue;
+              visited.add(dep.id);
+              if (
+                dep.status !== 'completed' ||
+                dep.review?.status !== 'passed' ||
+                dep.mergedAt ||
+                !dep.worktreePath ||
+                !existsSync(dep.worktreePath)
+              ) {
+                continue;
+              }
+              if (dep.integratedFrom?.length) {
+                collectUpstream(dep.integratedFrom);
+              }
+              upstreamSources.push({
+                taskId: dep.id,
+                agentName: dep.agentName,
+                worktreePath: dep.worktreePath,
+              });
+            }
+          };
+          collectUpstream(dependencyIds);
+        }
         const prepared = await this.worktreeService.prepareWorkerWorkspace(
           room,
           agent,
@@ -394,7 +495,18 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           reuse
             ? { path: session.worktreePath, branch: session.worktreeBranch }
             : undefined,
+          upstreamSources.length > 0 ? upstreamSources : undefined,
         );
+        if (
+          step?.kind === 'candidate' &&
+          (!prepared.isolated ||
+            !prepared.worktreePath ||
+            prepared.workingDir === room.folderPath)
+        ) {
+          throw new BadRequestException(
+            '代码竞争需要独立 Git 工作树。请先完成 Git 初始化和首次提交，或选择只读方案。',
+          );
+        }
         if (!prepared.worktreePath && room.projectEnvironment) {
           throw new BadRequestException(
             '自动准备环境需要独立 Git 工作树，未在主目录执行项目脚本。',
@@ -464,6 +576,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
 
       const initialTask: TaskRecord = {
         ...existing,
+        collaboration,
         id: taskId,
         roomId: room.id,
         agentId: agent.id,
@@ -482,6 +595,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         summary: queue?.message,
         worktreePath: immediatePrepared?.worktreePath,
         worktreeBranch: immediatePrepared?.worktreeBranch,
+        integratedFrom: immediatePrepared?.integratedFrom,
         sessionId: initialSessionId,
         heartbeatAt: now,
         createdAt: existing?.createdAt ?? now,
@@ -495,6 +609,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
             summary: initialTask.summary,
             worktreePath: initialTask.worktreePath,
             worktreeBranch: initialTask.worktreeBranch,
+            integratedFrom: initialTask.integratedFrom,
             sessionId: initialTask.sessionId,
             heartbeatAt: now,
           }),
@@ -504,6 +619,11 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           room.folderPath,
           initialTask,
           agent.model,
+        );
+        if (step) this.collaborations.assertParent(resolvedParentTaskId);
+        this.collaborations.assertCanResume(
+          room.id,
+          collaboration?.pipeline?.resumeFrom,
         );
         this.stateStore.createTask(initialTask);
       }
@@ -558,6 +678,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
 
           let workingDir = immediatePrepared?.workingDir ?? room.folderPath;
           let isolationWarning = immediatePrepared?.nonIsolatedReason;
+          let upstreamIntegrationWarning =
+            immediatePrepared?.upstreamIntegrationWarning;
           let activeTask = current;
           let priorSummary = immediateSession?.lastSummary;
 
@@ -581,6 +703,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
 
             workingDir = preparedAfterWait.workingDir;
             isolationWarning = preparedAfterWait.nonIsolatedReason;
+            upstreamIntegrationWarning =
+              preparedAfterWait.upstreamIntegrationWarning;
             const resolvedSessionId =
               dto.sessionId ??
               (routeMode === 'pass_through'
@@ -593,6 +717,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
                 summary: undefined,
                 worktreePath: preparedAfterWait.worktreePath,
                 worktreeBranch: preparedAfterWait.worktreeBranch,
+                integratedFrom: preparedAfterWait.integratedFrom,
                 sessionId: resolvedSessionId,
                 heartbeatAt: new Date().toISOString(),
               }) ?? current;
@@ -612,7 +737,20 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           }
           if (isTerminalTaskStatus(activeTask.status))
             return { finalTask: activeTask, rawOutput: '' };
-          if (!internal && this.quality.busy(workingDir)) {
+          if (step) this.collaborations.assertParent(resolvedParentTaskId);
+          if (isManagedGoal(activeTask) && dto.collaboration) {
+            return await this.collaborations.run(
+              room,
+              agent,
+              activeTask,
+              dto.collaboration,
+            );
+          }
+          if (
+            !internal &&
+            !collaboration?.readOnly &&
+            this.quality.busy(workingDir)
+          ) {
             throw new BadRequestException(
               '该目录正在复查或合并，暂时不能修改。',
             );
@@ -622,13 +760,27 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
             const live = this.resolveLatestRoom(room).agents.find(
               (member) => member.id === agent.id,
             );
+            const liveModelMismatch =
+              internal.kind === 'rework' && live?.model === undefined
+                ? !internal.source.model
+                : live?.model !== agent.model;
+            const reviewerRoleInvalid =
+              internal.kind === 'review' &&
+              !(
+                (live && hasReviewRole(live)) ||
+                (internal.fallbackReviewer === true &&
+                  live &&
+                  live.roleType === 'worker' &&
+                  live.id !== room.leadAgentId &&
+                  live.id !== internal.source.agentId)
+              );
             if (
               !live ||
               live.roleType !== 'worker' ||
               live.provider !== agent.provider ||
-              live.model !== agent.model ||
+              liveModelMismatch ||
               live.reasoningEffort !== agent.reasoningEffort ||
-              (internal.kind === 'review' && !hasReviewRole(live))
+              reviewerRoleInvalid
             ) {
               throw new BadRequestException(
                 '执行人或模型配置已变化，已停止自动处理，请核对成员配置。',
@@ -721,6 +873,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
             // A delegated run gets the team brief instead of the worker's unrelated last summary.
             internal || routeMode === 'delegated' ? undefined : priorSummary,
             baseline,
+            upstreamIntegrationWarning,
           );
         } catch (queueSetupErr) {
           const stopped = this.stateStore.getTask(taskId);
@@ -871,6 +1024,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     parentTaskId: string | undefined,
     dependencies: TaskRecord[],
     handoff?: TaskRecord['handoff'],
+    collaboration?: CollaborationTrace,
   ): Promise<DispatchTaskResponse> {
     const now = new Date().toISOString();
     const pending = dependencies.filter((dep) => !this.settled(dep));
@@ -878,6 +1032,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       ? `等待上游任务完成：${pending.map((d) => d.agentName).join('、')}`
       : '正在核对上游任务结果';
     const placeholder: TaskRecord = {
+      collaboration,
       id: taskId,
       roomId: room.id,
       agentId: agent.id,
@@ -901,6 +1056,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       placeholder,
       agent.model,
     );
+    if (collaboration?.step) this.collaborations.assertParent(parentTaskId);
     this.stateStore.createTask(placeholder);
     const lead = room.agents.find((a) => a.id === room.leadAgentId);
     if (lead)
@@ -1034,17 +1190,22 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           return finish('依赖的任务已不存在，本任务未启动。');
         const settledDeps = deps.filter((dep) => this.settled(dep));
         // Fail fast as soon as any settled dependency is rejected instead of waiting on unrelated peers.
-        const rejected = settledDeps
-          .map((dep) => this.quality.latest(dep))
-          .find(
-            (dep) =>
-              dep.status !== 'completed' ||
-              (dep.review !== undefined && dep.review.status !== 'passed'),
-          );
-        if (rejected) {
-          return finish(
-            `上游任务「${rejected.agentName}」未通过（${rejected.status}${rejected.review ? '，复查 ' + rejected.review.status : ''}），本任务未启动。请主管确认后重新派单。`,
-          );
+        for (const rawDep of settledDeps) {
+          const dep = this.quality.latest(rawDep);
+          if (
+            dep.status !== 'completed' ||
+            (dep.review !== undefined && dep.review.status !== 'passed')
+          ) {
+            return finish(
+              `上游任务「${dep.agentName}」未通过（${dep.status}${dep.review ? '，复查 ' + dep.review.status : ''}），本任务未启动。请主管确认后重新派单。`,
+            );
+          }
+          const blockedDelivery = isBlockedUpstreamDelivery(dep);
+          if (blockedDelivery.blocked) {
+            return finish(
+              `上游任务「${dep.agentName}」交付结论为受阻且无业务改动（${blockedDelivery.reason ?? '受阻'}），本任务未启动。请主管确认后重新派单。`,
+            );
+          }
         }
         if (settledDeps.length < deps.length) return;
         finish(undefined);
@@ -1073,6 +1234,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       output: output ?? task.summary ?? '',
       summary: task.summary,
       sessionId: task.sessionId,
+      ...(task.model ? { model: task.model } : {}),
       error: task.error,
       taskId: task.id,
       logPath: task.logPath,
@@ -1182,9 +1344,13 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     for (const t of tasks) {
       if (!ACTIVE_TASK_STATUSES.has(t.status)) continue;
       this.watchdog.unregister(t.id);
+      this.collaborations.cancel(t.id);
       this.barriers.drop(t.id);
       this.stateStore.updateTask(t.id, {
         status: 'cancelled',
+        ...(t.collaboration && {
+          collaboration: interruptedTrace(t.collaboration),
+        }),
         error: '已手动停止任务',
         completedAt: nowIso,
         heartbeatAt: nowIso,
@@ -1423,6 +1589,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   private async teamBriefFor(
     room: RoomConfig,
     task: TaskRecord,
+    upstreamIntegrationWarning?: string,
   ): Promise<string> {
     let root = task.parentTaskId
       ? this.stateStore.getTask(task.parentTaskId)
@@ -1488,6 +1655,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       siblings,
       upstream,
       upstreamDiffStats,
+      upstreamIntegrationWarning,
     });
   }
 
@@ -1499,6 +1667,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     workingDir: string,
     priorSummary?: string,
     baseline = '',
+    upstreamIntegrationWarning?: string,
   ): Promise<{ finalTask: TaskRecord; rawOutput: string }> {
     this.watchdog.register({
       taskId: task.id,
@@ -1509,6 +1678,15 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         this.adapters[agent.provider].stopTask(room.id, agent.id, task.id),
     });
 
+    const step = task.collaboration?.step;
+    const readOnly = Boolean(
+      task.reviewOf || step?.readOnly || task.collaboration?.readOnly,
+    );
+    const isolatedContext = readOnly || step?.kind === 'candidate';
+    const soloLead =
+      task.collaboration?.mode === 'solo' &&
+      !step &&
+      agent.id === room.leadAgentId;
     const spill = task.logPath
       ? this.stateStore.openTaskSpillWriter(task.logPath)
       : undefined;
@@ -1519,7 +1697,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       // Isolate memory recall failure from blocking task execution
       let memoryContext = '';
       let skillContext = '';
-      if (!task.reviewOf) {
+      if (!isolatedContext) {
         try {
           const ctx = await this.memory.buildPromptContext(
             room,
@@ -1537,7 +1715,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       if (beforeRun?.status === 'cancelled' || beforeRun?.status === 'stalled')
         return { finalTask: beforeRun, rawOutput: '' };
       const effectiveTask = beforeRun ?? task;
-      const teamBrief = task.reviewOf
+      const teamBrief = isolatedContext
         ? undefined
         : task.reworkOf
           ? effectiveTask.handoff
@@ -1548,7 +1726,11 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
               })
             : DELIVERY_REPORT_FORMAT
           : task.routeMode === 'delegated'
-            ? await this.teamBriefFor(room, effectiveTask)
+            ? await this.teamBriefFor(
+                room,
+                effectiveTask,
+                upstreamIntegrationWarning,
+              )
             : undefined;
       const scratchDir =
         !task.reviewOf && task.worktreePath && workingDir === task.worktreePath
@@ -1559,13 +1741,20 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
           {
             taskId: task.id,
             room,
-            agent,
+            agent: soloLead
+              ? {
+                  ...agent,
+                  roleType: 'worker',
+                  instructions:
+                    '本轮由你独立完成用户指令，保持在工作区授权范围内。不得派发子任务、调用团队工作流或把工作转给他人。',
+                }
+              : agent,
             prompt: baseline ? baseline + '\n' + task.prompt : task.prompt,
             mandate: task.mandate,
             routeMode: task.routeMode,
             workingDir,
             sessionId: task.sessionId,
-            readOnlyReview: Boolean(task.reviewOf),
+            readOnlyReview: readOnly,
             priorSummary,
             memoryContext,
             skillContext,
@@ -1601,7 +1790,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       // Isolate post-task reflection / memory write errors from task result finalization
       let cleanedOutput = result.output ?? '';
       let notesAdded = 0;
-      if (!task.reviewOf) {
+      if (!isolatedContext) {
         try {
           const reflection =
             await this.memory.extractAndPersistPostTaskReflection(
@@ -1632,6 +1821,17 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
         });
       }
 
+      let progress = task.collaboration;
+      if (result.success && progress?.mode === 'swarm' && step) {
+        const message = extractFinalMessage(cleanedOutput);
+        const parsed = readSwarmStep(step, message);
+        progress = { ...progress, step: parsed };
+        cleanedOutput =
+          swarmText(message) ||
+          (parsed.claimId
+            ? `申请认领第 ${parsed.claimId} 项`
+            : (parsed.help?.question ?? '未返回有效说明'));
+      }
       const baseSummary =
         (baseline ? baseline + '\n' : '') +
         this.stateStore.buildInlineSummary(cleanedOutput || result.error || '');
@@ -1687,9 +1887,14 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
 
       const completedAt = new Date().toISOString();
       const finalSessionId = result.sessionId ?? task.sessionId;
+      const backfilledModel =
+        !task.model && typeof result.model === 'string' && result.model.trim()
+          ? result.model.trim()
+          : undefined;
       let finalTask =
         this.stateStore.updateTask(task.id, {
           status: result.success ? 'completed' : 'failed',
+          ...(backfilledModel ? { model: backfilledModel } : {}),
           review:
             result.success && inspectionError
               ? this.quality.inspectionFailure(task, inspectionError)
@@ -1704,6 +1909,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
                   }
                 : undefined,
           summary: inlineSummary,
+          collaboration: progress,
           report,
           changedFiles,
           // A clean pass-through checkout belongs to the session, not to the merge queue.
@@ -1741,7 +1947,8 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (
-        !task.reviewOf &&
+        !isolatedContext &&
+        !step &&
         !task.reworkOf &&
         room.agents.find((member) => member.id === agent.id)?.provider ===
           agent.provider

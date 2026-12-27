@@ -27,6 +27,45 @@ export function formatChangedFilesSummary(
     : `${files.length} files: ${shown}`;
 }
 
+function cleanExcerptValue(raw: string): string {
+  let text = raw.trim();
+  for (let i = 0; i < 3; i += 1) {
+    const next = text
+      .replace(/^\*\*([^*\n]+?)\*\*(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/, '$1')
+      .replace(/^__([^_\n]+?)__(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/, '$1')
+      .replace(
+        /^\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?=$|[\s。.!！,，;；:：()（）[\]【】—-])/,
+        '$1',
+      )
+      .trim();
+    if (next === text) break;
+    text = next;
+  }
+  const stripUnmatched = (marker: string) => {
+    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const count = (text.match(new RegExp(escaped, 'g')) ?? []).length;
+    if (count % 2 !== 1) return;
+    if (text.startsWith(marker)) {
+      text = text.slice(marker.length).trim();
+    } else if (text.endsWith(marker)) {
+      text = text.slice(0, -marker.length).trim();
+    } else {
+      text = text
+        .replace(
+          new RegExp(
+            `(?<=\\S)${escaped}(?=$|[\\s。.!！,，;；:：()（）\\[\\]【】—-])`,
+          ),
+          '',
+        )
+        .trim();
+    }
+  };
+  stripUnmatched('**');
+  stripUnmatched('__');
+  stripUnmatched('*');
+  return text;
+}
+
 export function extractDeliveryExcerpt(
   report?: string,
   summary?: string,
@@ -34,16 +73,16 @@ export function extractDeliveryExcerpt(
   const source = report?.trim();
   if (source) {
     const conclusion = source.match(
-      /(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:结论|总结|交付结论|conclusion|summary)(?:\*\*)?\s*[:：]\s*(.+)/i,
+      /(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*|__|\*)?(?:结论|总结|交付结论|conclusion|summary)(?:\*\*|__|\*)?\s*[:：](?:(?:\*\*|__|\*)(?=\s|$))?\s*(.+)/i,
     );
     if (conclusion?.[1]?.trim()) {
-      return brief(conclusion[1], EXCERPT_MAX);
+      return brief(cleanExcerptValue(conclusion[1]), EXCERPT_MAX);
     }
     const cleaned = source
       .replace(/\[交付报告\]\s*/g, '')
       .replace(/\n\[变更文件 \([\s\S]*\]\s*$/, '')
       .trim();
-    if (cleaned) return brief(cleaned, EXCERPT_MAX);
+    if (cleaned) return brief(cleanExcerptValue(cleaned), EXCERPT_MAX);
   }
   return brief(summary, EXCERPT_MAX);
 }
@@ -89,6 +128,9 @@ export function formatTaskPreview(task: TaskRecord) {
     ...(task.worktreeBranch ? { worktreeBranch: task.worktreeBranch } : {}),
     ...(changedFilesSummary ? { changedFilesSummary } : {}),
     ...(task.dependsOn?.length ? { dependsOn: task.dependsOn } : {}),
+    ...(task.integratedFrom?.length
+      ? { integratedFrom: task.integratedFrom }
+      : {}),
     ...(task.mergedAt ? { mergedAt: task.mergedAt } : {}),
     review: review && {
       status: review.status,

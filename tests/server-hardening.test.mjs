@@ -203,14 +203,20 @@ test('snapshot is cached per store revision and room roster', (t) => {
     'new agents appear without a store change',
   );
   store.createTask({
-    ...store.getTask('t1'), id: 'queued', agentId: 'other',
-    status: 'queued', summary: '等待其他专员释放主目录',
+    ...store.getTask('t1'),
+    id: 'queued',
+    agentId: 'other',
+    status: 'queued',
+    summary: '等待其他专员释放主目录',
   });
   const waiting = snapshots.getSnapshot().agentStates['room:other'];
   assert.equal(waiting.status, 'queued');
   assert.equal(waiting.bubbleText, '等待其他专员释放主目录');
   store.updateTask('queued', { status: 'running', summary: undefined });
-  assert.equal(snapshots.getSnapshot().agentStates['room:other'].status, 'thinking');
+  assert.equal(
+    snapshots.getSnapshot().agentStates['room:other'].status,
+    'thinking',
+  );
 });
 
 test('snapshot reports pending approvals from a single cross-room query', (t) => {
@@ -555,12 +561,29 @@ test('request DTOs reject missing names and unknown providers; whitelist strips 
   const { injected: _injected, ...expected } = mcpBody;
   assert.deepEqual(
     { ...out },
-    expected,
+    { ...expected, collaboration: undefined },
     'every orchestrator-MCP field survives the whitelist',
   );
   const router = { type: 'body', metatype: dto.DispatchTaskDto };
-  const hive = await pipe.transform({ prompt: 'go', routeMode: 'router', hive: true }, router);
+  const hive = await pipe.transform(
+    { prompt: 'go', routeMode: 'router', hive: true },
+    router,
+  );
   assert.equal(hive.hive, true);
+  const collaboration = {
+    mode: 'pipeline',
+    memberIds: ['a', 'b'],
+    stages: [{ agentId: 'a', instruction: 'first' }],
+  };
+  const routed = await pipe.transform(
+    { prompt: 'work', routeMode: 'router', collaboration },
+    router,
+  );
+  assert.deepEqual(routed.collaboration, collaboration);
+  await assert.rejects(
+    pipe.transform({ prompt: 'work', collaboration: 'auto' }, router),
+    (err) => err.getStatus?.() === 400,
+  );
   await assert.rejects(
     pipe.transform({ prompt: 'go', hive: 'true' }, router),
     (err) => err.getStatus?.() === 400,

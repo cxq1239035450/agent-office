@@ -4,6 +4,12 @@ import type {
   QualityCheck,
   TaskReview,
 } from '@agent-office/shared';
+import {
+  modeLabel,
+  stepLabel,
+  ticketState,
+  receiptTotal,
+} from './collaborationPresentation';
 import { TASK_LABELS } from './roleOverview';
 
 const REVIEW: Record<TaskReview['status'], string> = {
@@ -18,6 +24,7 @@ const REVIEW: Record<TaskReview['status'], string> = {
 };
 
 export function deliveryMode(item: DeliverySummary) {
+  if (item.collaboration) return modeLabel(item.collaboration);
   if (item.hive) return '蜂巢协作';
   if (item.delegated) return '团队协作';
   if (item.routeMode === 'pass_through') return '成员直通';
@@ -113,13 +120,29 @@ export function deliveryEvidence(item: DeliveryAssignment) {
 export function copyDeliveryText(data: DeliverySummary) {
   const lines = [
     data.goal,
-    `${data.agentName} · ${deliveryMode(data)} · ${data.settled}/${data.total} 已回执`,
+    `${data.agentName} · ${deliveryMode(data)} · ${data.settled}/${receiptTotal(data.collaboration, data.status, data.total)} 已回执`,
   ];
+  if (data.collaboration) {
+    const trace = data.collaboration;
+    if (trace.requestedMode === 'auto') lines.push(trace.reason);
+    if (trace.decision) lines.push(trace.decision);
+    for (const row of trace.board ?? [])
+      lines.push(
+        [
+          row.id + '. ' + row.title,
+          row.memberName ?? row.memberId,
+          row.source,
+          ticketState[row.status],
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      );
+  }
   if (data.summary) lines.push(data.summary);
   for (const item of data.assignments) {
     lines.push(
       '',
-      `${item.agentName} · ${deliveryState(item).text} · ${item.goal}`,
+      `${item.agentName} · ${item.step && !item.goal.startsWith(stepLabel(item.step)) ? stepLabel(item.step) + ' · ' : ''}${deliveryState(item).text} · ${item.goal}`,
     );
     if (item.dependencies.length)
       lines.push('依赖 ' + item.dependencies.join('、'));

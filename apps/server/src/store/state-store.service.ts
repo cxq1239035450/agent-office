@@ -5,6 +5,7 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
+import { swarmText } from '../runtime/collaboration-protocol';
 import { EventEmitter } from 'node:events';
 import {
   createReadStream,
@@ -71,6 +72,9 @@ function toLineageNode(task: TaskRecord): TaskLineageNode {
       !task.reviewOf && summaryRaw ? previewText(summaryRaw, 160) : undefined,
     worktreeBranch: task.worktreeBranch,
     changedFilesCount: task.changedFiles?.length,
+    ...(task.integratedFrom?.length
+      ? { integratedFromCount: task.integratedFrom.length }
+      : {}),
     reviewStatus: task.review?.status,
     reviewRound: task.review?.round,
     mergedAt: task.mergedAt,
@@ -309,6 +313,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       'report',
       'handoff_json',
       'changed_files_json',
+      'collaboration_json',
+      'integrated_from_json',
     ]) {
       if (!columns.has(column))
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
@@ -413,8 +419,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
           heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json,
-          depends_on, report, handoff_json, changed_files_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          depends_on, report, handoff_json, changed_files_json, collaboration_json, integrated_from_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       task.id,
       task.roomId,
@@ -444,6 +450,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       task.report ?? null,
       task.handoff ? JSON.stringify(task.handoff) : null,
       task.changedFiles?.length ? JSON.stringify(task.changedFiles) : null,
+      task.collaboration ? JSON.stringify(task.collaboration) : null,
+      task.integratedFrom?.length ? JSON.stringify(task.integratedFrom) : null,
     );
     this.changed();
     return task;
@@ -455,6 +463,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       Pick<
         TaskRecord,
         | 'status'
+        | 'model'
         | 'summary'
         | 'logPath'
         | 'worktreePath'
@@ -468,6 +477,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         | 'report'
         | 'handoff'
         | 'changedFiles'
+        | 'collaboration'
+        | 'integratedFrom'
       >
     >,
   ): TaskRecord | undefined {
@@ -480,10 +491,13 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       terminal.includes(existing.status)
     )
       return existing;
-    const next: TaskRecord = { ...existing, ...patch };
+    // Allow runtime backfill of `model` only when no model was recorded at dispatch.
+    const nextModel = existing.model?.trim() ? existing.model : patch.model;
+    const next: TaskRecord = { ...existing, ...patch, model: nextModel };
     this.stmt(
       `UPDATE tasks SET
           status = ?,
+          model = ?,
           summary = ?,
           log_path = ?,
           worktree_path = ?,
@@ -496,10 +510,13 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           completed_at = ?,
           report = ?,
           handoff_json = ?,
-          changed_files_json = ?
+          changed_files_json = ?,
+          collaboration_json = ?,
+          integrated_from_json = ?
          WHERE id = ?`,
     ).run(
       next.status,
+      next.model ?? null,
       next.summary ?? null,
       next.logPath ?? null,
       next.worktreePath ?? null,
@@ -513,6 +530,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       next.report ?? null,
       next.handoff ? JSON.stringify(next.handoff) : null,
       next.changedFiles?.length ? JSON.stringify(next.changedFiles) : null,
+      next.collaboration ? JSON.stringify(next.collaboration) : null,
+      next.integratedFrom?.length ? JSON.stringify(next.integratedFrom) : null,
       taskId,
     );
     this.changed();
@@ -749,10 +768,15 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         ? [`verify_command: ${task.handoff.verifyCommand}`]
         : []),
       ...(task.handoff?.handoffNotes
-        ? [`handoff_notes: ${task.handoff.handoffNotes.replace(/\s+/g, ' ').slice(0, 400)}`]
+        ? [
+            `handoff_notes: ${task.handoff.handoffNotes.replace(/\s+/g, ' ').slice(0, 400)}`,
+          ]
         : []),
       ...(task.dependsOn?.length
         ? [`depends_on: ${task.dependsOn.join(', ')}`]
+        : []),
+      ...(task.integratedFrom?.length
+        ? [`integrated_from: ${task.integratedFrom.join(', ')}`]
         : []),
       ...(task.worktreeBranch
         ? [`worktree_branch: ${task.worktreeBranch}`]
@@ -1103,19 +1127,26 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       this.consumeTaskDetailLines(view, task.provider, tail);
     }
 
-    const fullResponse =
+    const latestMessage =
       view.messages.length > 0
         ? view.messages[view.messages.length - 1]
         : view.plainOutLines.length > 0
           ? stripReflectionComments(view.plainOutLines.join('\n'))
           : task.summary || task.error || '(暂无输出内容)';
+    const protocol =
+      task.collaboration?.mode === 'swarm' && task.collaboration.step;
+    const fullResponse = protocol
+      ? swarmText(latestMessage) || task.summary || '暂无输出内容'
+      : latestMessage;
 
     const deliveryReport = parseDeliveryReport(task.report ?? fullResponse);
 
     return {
       task,
       fullResponse,
-      messages: [...view.messages],
+      messages: protocol
+        ? view.messages.map(swarmText).filter(Boolean)
+        : [...view.messages],
       steps: Array.from(view.steps.values()),
       usage: view.usage ? { ...view.usage } : undefined,
       ...(deliveryReport ? { deliveryReport } : {}),
@@ -1196,7 +1227,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('[stderr]') || isRuntimeLogLine(trimmed)) return;
+    if (!trimmed || trimmed.startsWith('[stderr]') || isRuntimeLogLine(trimmed))
+      return;
 
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
@@ -1430,7 +1462,11 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       dependsOn: parseIdList(row.depends_on),
       report: row.report ? String(row.report) : undefined,
       handoff: parseJsonSafe<TaskHandoffMetadata>(row.handoff_json),
+      collaboration: parseJsonSafe<NonNullable<TaskRecord['collaboration']>>(
+        row.collaboration_json,
+      ),
       changedFiles: parseJsonSafe<WorktreeDiffFile[]>(row.changed_files_json),
+      integratedFrom: parseIdList(row.integrated_from_json),
     };
   }
 

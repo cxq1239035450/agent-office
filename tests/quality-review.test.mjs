@@ -611,3 +611,105 @@ test('stopping a project check blocks acceptance without launching another agent
   assert.match(final.review.issues[0], /停止/);
   assert.equal(f.calls.length, 1);
 });
+
+test('runtime backfills CLI-emitted model when agent.model is unset so review and auto-rework succeed', async (t) => {
+  const f = setup(t, [fail, pass], 'claude-opus-5-5');
+  // Simulate an out-of-the-box worker with no explicit model configured.
+  f.room.agents[0].model = undefined;
+  let workerRuns = 0;
+  f.runtime.setAdapter('codex', {
+    async runTask(req) {
+      f.calls.push(req);
+      if (req.readOnlyReview) {
+        return {
+          success: true,
+          model: req.agent.model,
+          output: workerRuns === 1 ? fail : pass,
+        };
+      }
+      workerRuns += 1;
+      writeFileSync(
+        join(req.workingDir, 'page.tsx'),
+        `backfilled candidate ${workerRuns}\n`,
+      );
+      return {
+        success: true,
+        model: 'gemini-4-neon',
+        output: 'done',
+      };
+    },
+  });
+
+  const first = await f.run();
+  assert.equal(first.status, 'completed');
+  assert.equal(f.store.getTask(first.id).model, 'gemini-4-neon');
+
+  const final = await f.wait(first);
+  assert.equal(final.review.status, 'passed', JSON.stringify(final.review));
+  assert.equal(final.review.round, 2);
+  // Rework must stay pinned to the backfilled model from Round 1.
+  assert.equal(f.calls[2].agent.model, 'gemini-4-neon');
+  assert.equal(f.store.getTask(final.effectiveTaskId).model, 'gemini-4-neon');
+
+  const merged = await f.runtime.mergeTaskWorktree(f.room, final.effectiveTaskId);
+  assert.equal(merged.merged, true, merged.message);
+  assert.match(
+    readFileSync(join(f.room.folderPath, 'page.tsx'), 'utf8'),
+    /backfilled candidate 2/,
+  );
+});
+
+test('3-person team QA self-edit falls back to a distinct-model non-author worker and blocks accurately when unavailable', async (t) => {
+  const f = setup(t, [pass], 'claude-opus-5-5');
+  addSupervisor(f);
+  // 3-specialist team: devA (sonnet), devB (sonnet), inspect/QA (opus, the ONLY hasReviewRole worker).
+  f.room.agents[0].model = 'claude-sonnet-4-6';
+  f.room.agents.push({
+    id: 'fe',
+    name: '林前端',
+    title: '前端工程师',
+    provider: 'codex',
+    roleType: 'worker',
+    model: 'claude-sonnet-4-6',
+  });
+  const qaAgent = f.room.agents[1];
+
+  const qaTask = (
+    await f.runtime.dispatchTask(f.room, qaAgent, {
+      prompt: 'Write tests/app.test.mjs',
+      routeMode: 'delegated',
+      parentTaskId: 'parent',
+      async: false,
+    })
+  ).task;
+  const settled = await f.wait(qaTask);
+  assert.equal(settled.review.status, 'passed', JSON.stringify(settled.review));
+  assert.equal(settled.review.reviewerId, 'site');
+  assert.equal(settled.review.reviewerModel, 'claude-sonnet-4-6');
+  assert.equal(f.calls[1].readOnlyReview, true);
+  assert.equal(f.calls[1].agent.id, 'site');
+
+  const merged = await f.runtime.mergeTaskWorktree(f.room, settled.effectiveTaskId);
+  assert.equal(merged.merged, true, merged.message);
+
+  // When no non-author worker has a distinct model, block with an accurate non-misleading message.
+  f.room.agents[0].model = 'claude-opus-5-5';
+  const feAgent = f.room.agents.find((a) => a.id === 'fe');
+  feAgent.model = undefined;
+  const blockedTask = (
+    await f.runtime.dispatchTask(f.room, qaAgent, {
+      prompt: 'Edit tests again',
+      routeMode: 'delegated',
+      parentTaskId: 'parent',
+      async: false,
+    })
+  ).task;
+  const blocked = await f.wait(blockedTask);
+  assert.equal(blocked.review.status, 'blocked');
+  assert.equal(blocked.review.modelSetup?.role, 'reviewer');
+  assert.equal(blocked.review.modelSetup?.agentId, 'site');
+  assert.match(
+    blocked.review.issues[0],
+    /当前没有其他复查角色，且其余专员与执行人模型相同或未指定模型/,
+  );
+});

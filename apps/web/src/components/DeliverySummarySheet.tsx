@@ -28,6 +28,8 @@ import {
   deliveryState,
 } from "./deliveryModel";
 import { Button } from "./ui/button";
+import { CollaborationBoard } from "./CollaborationStatus";
+import { stepLabel, receiptTotal } from "./collaborationPresentation";
 import "../styles/deliverySummary.css";
 
 function DeliveryRow({
@@ -63,6 +65,9 @@ function DeliveryRow({
         <span className="delivery-row-title">
           <span>
             <strong>{item.agentName}</strong>
+            {item.step && !item.goal.startsWith(stepLabel(item.step)) && (
+              <span>{stepLabel(item.step)}</span>
+            )}
             <span className="delivery-state">{text}</span>
           </span>
           <span>{item.goal}</span>
@@ -132,6 +137,7 @@ export function DeliverySummaryContent({
   data: DeliverySummary;
   onOpenTask?: (id: string) => void;
 }) {
+  const expected = receiptTotal(data.collaboration, data.status, data.total);
   return (
     <div className="delivery-content">
       <h3>{data.goal}</h3>
@@ -139,10 +145,21 @@ export function DeliverySummaryContent({
         <span>{data.agentName}</span>
         <span>{deliveryMode(data)}</span>
         <span aria-live="polite">
-          {data.settled}/{data.total} 已回执
+          {data.settled}/{expected} 已回执
         </span>
       </div>
-      <progress aria-label="已回执任务" value={data.settled} max={data.total} />
+      <progress aria-label="已回执任务" value={data.settled} max={expected} />
+      {data.collaboration && (
+        <>
+          {data.collaboration.requestedMode === "auto" && (
+            <p>{data.collaboration.reason}</p>
+          )}
+          <CollaborationBoard
+            trace={data.collaboration}
+            onOpenTask={onOpenTask}
+          />
+        </>
+      )}
       {data.summary && <p>{data.summary}</p>}
       <div className="delivery-heading">
         <h4>{data.delegated ? "分工与结果" : "任务结果"}</h4>

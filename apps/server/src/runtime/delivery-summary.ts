@@ -1,3 +1,4 @@
+import { compareCollaborationSteps } from '@agent-office/shared';
 import type {
   DeliveryAssignment,
   DeliverySummary,
@@ -95,6 +96,7 @@ export function buildDeliverySummary(
     (child) =>
       child.routeMode === 'delegated' && !child.reviewOf && !child.reworkOf,
   );
+  delegated.sort(compareCollaborationSteps);
   const originals = delegated.length ? delegated : [root];
   const attempts = originals.map((source) => ({
     source,
@@ -116,6 +118,7 @@ export function buildDeliverySummary(
       review?.status === 'passed' && !quality.reviewedFingerprint(latest);
     const files = latest.changedFiles ?? [];
     return {
+      step: source.collaboration?.step,
       id: source.id,
       effectiveTaskId: latest.id,
       agentName: latest.agentName,
@@ -127,12 +130,10 @@ export function buildDeliverySummary(
         .slice(0, 20)
         .map((id) => dependencies.get(id) ?? '未知成员'),
       reported: reported(latest),
-      files: files
-        .slice(0, MAX_FILES)
-        .map(({ status, path }) => ({
-          status,
-          path: excerpt(path, 320) ?? '',
-        })),
+      files: files.slice(0, MAX_FILES).map(({ status, path }) => ({
+        status,
+        path: excerpt(path, 320) ?? '',
+      })),
       fileCount: files.length,
       mergedAt: latest.mergedAt,
       checks: (review?.checks ?? [])
@@ -171,7 +172,22 @@ export function buildDeliverySummary(
         child.status === 'completed' &&
         child.summary?.trim(),
     );
+  const trace: DeliverySummary['collaboration'] = root.collaboration && {
+    requestedMode: root.collaboration.requestedMode,
+    mode: root.collaboration.mode,
+    readOnly: root.collaboration.readOnly,
+    memberIds: root.collaboration.memberIds,
+    reason: root.collaboration.reason,
+    rounds: root.collaboration.rounds,
+    round: root.collaboration.round,
+    stage: root.collaboration.stage,
+    board: root.collaboration.board,
+    winnerTaskId: root.collaboration.winnerTaskId,
+    decision: root.collaboration.decision,
+    planned: root.collaboration.planned,
+  };
   return {
+    collaboration: trace,
     roomId: root.roomId,
     taskId: root.id,
     goal: goalText(root, 1000),
@@ -182,7 +198,9 @@ export function buildDeliverySummary(
       ? excerpt(reply?.summary ?? root.summary, 1000)
       : undefined,
     delegated: delegated.length > 0,
-    hive: root.mandate?.includes('[蜂巢模式]') ?? false,
+    hive: root.collaboration
+      ? root.collaboration.mode === 'hive'
+      : (root.mandate?.includes('[蜂巢模式]') ?? false),
     total: attempts.length,
     settled: attempts.filter(({ latest }) => isDeliverySettled(latest)).length,
     assignments,
