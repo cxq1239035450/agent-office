@@ -319,6 +319,7 @@ export class RoomsController {
       collaboration: body.collaboration,
       routeMode: body.routeMode,
       parentTaskId: body.parentTaskId,
+      goalId: body.goalId,
       mandate: body.mandate,
       isolateWorktree: body.isolateWorktree,
       autoWakeLead: body.autoWakeLead,
@@ -529,6 +530,43 @@ export class RoomsController {
   }
 
   // -------------------- Tasks & Chain of Recall Endpoints --------------------
+
+  @Get('goals')
+  listGoals(
+    @Query('q') query?: string,
+    @Query('limit') limit?: string,
+    @Query('before') before?: string,
+  ) {
+    if (
+      (query !== undefined &&
+        (typeof query !== 'string' || query.length > 200)) ||
+      (before !== undefined &&
+        (typeof before !== 'string' || before.length > 128))
+    ) {
+      throw new BadRequestException('目标查询参数无效。');
+    }
+    return this.runtimeService.listGoals(
+      this.roomsService.listRooms(),
+      query ?? '',
+      parseIntQuery(limit, 30, { min: 1, max: 80 }),
+      before,
+    );
+  }
+
+  @Get('rooms/:roomId/goals/:goalId')
+  goalHistory(
+    @Param('roomId') roomId: string,
+    @Param('goalId') goalId: string,
+    @Query('before') before?: string,
+  ) {
+    this.roomsService.getRoom(roomId);
+    if (
+      before !== undefined &&
+      (typeof before !== 'string' || before.length > 128)
+    )
+      throw new BadRequestException('历史记录位置无效。');
+    return this.runtimeService.goalHistory(roomId, goalId, before);
+  }
 
   @Get('rooms/:roomId/tasks')
   listTasks(

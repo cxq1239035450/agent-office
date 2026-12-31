@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { goalBrief } from './goal-thread';
 import {
   MODE_LABELS,
   isCollaborationOptions,
@@ -400,8 +401,13 @@ export class CollaborationCoordinator {
             taskId: root.id,
             routeMode: 'router',
             readOnlyReview: true,
-            prompt:
-              '[用户目标]\n' + root.prompt + '\n\n[协作汇总]\n' + instructions,
+            prompt: [
+              goalBrief(store, root),
+              '[用户目标]\n' + root.prompt,
+              '[协作汇总]\n' + instructions,
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
             mandate: root.mandate,
           },
           (event) => {

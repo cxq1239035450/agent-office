@@ -590,7 +590,10 @@ test('a task that failed because of its engine can be given once to another engi
   );
   f.probed({ factory: { available: true } });
 
-  const moved = await f.runtime.reassignTask(f.room, failed.id, 'ui');
+  const firstMove = f.runtime.reassignTask(f.room, failed.id, 'ui');
+  await refuse('api', /正在改派/);
+  const moved = await firstMove;
+  assert.equal(moved.task.goalId, failed.id);
   assert.equal(moved.task.agentId, 'ui');
   assert.equal(moved.task.prompt, failed.prompt);
   assert.equal(moved.task.routeMode, 'pass_through');
@@ -665,6 +668,7 @@ test('the lead learns the cause of an engine failure and the replacement stays u
   assert.equal(record.status, 'completed');
   assert.equal(record.routeMode, 'delegated');
   assert.equal(record.parentTaskId, lead.id);
+  assert.equal(record.goalId, undefined);
   assert.equal(record.prompt, '做登录页');
   assert.deepEqual(record.handoff?.expectedFiles, ['src/login.tsx']);
   assert.notEqual(

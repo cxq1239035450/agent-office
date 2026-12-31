@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { goalBrief } from './goal-thread';
 import {
   classifyEngineFailure,
   type AgentProfile,
@@ -136,7 +137,7 @@ export class TaskExecution {
   private directWorkBrief(room: RoomConfig, task: TaskRecord) {
     if (task.agentId !== room.leadAgentId || task.routeMode !== 'router')
       return undefined;
-    const recent = this.stateStore.listRoomTasks(room.id, 80);
+    const recent = this.stateStore.recentMemberTurns(room.id, 80);
     const previous = recent.find(
       (t) =>
         t.id !== task.id &&
@@ -194,6 +195,7 @@ export class TaskExecution {
     baseline: string,
     upstreamIntegrationWarning: string | undefined,
     continuing: boolean,
+    goalTurnId?: string,
   ): Promise<RunTaskResult | undefined> {
     const step = task.collaboration?.step;
     const soloLead =
@@ -211,6 +213,19 @@ export class TaskExecution {
     if (beforeRun?.status === 'cancelled' || beforeRun?.status === 'stalled')
       return;
     const effectiveTask = beforeRun ?? task;
+    // Consultation and independent review receive only the material explicitly
+    // supplied to them. Regular assignments can use their own goal's earlier turns.
+    const owner =
+      !goalTurnId ||
+      task.reviewOf ||
+      task.reworkOf ||
+      task.peer?.kind === 'consult'
+        ? undefined
+        : goalTurnId === task.id
+          ? effectiveTask
+          : this.stateStore.getTask(goalTurnId);
+    const history =
+      owner?.roomId === room.id ? goalBrief(this.stateStore, owner) : undefined;
     const teamBrief = isolatedContext
       ? undefined
       : task.reworkOf
@@ -227,7 +242,7 @@ export class TaskExecution {
               effectiveTask,
               upstreamIntegrationWarning,
             )
-          : continuing
+          : continuing || goalTurnId || task.parentTaskId
             ? undefined
             : this.directWorkBrief(room, effectiveTask);
     const scratchDir =
@@ -265,7 +280,11 @@ export class TaskExecution {
                   '本轮由你独立完成用户指令，保持在工作区授权范围内。不得派发子任务、调用团队工作流或把工作转给他人。',
               }
             : agent,
-          prompt: baseline ? baseline + '\n' + prompt : prompt,
+          // Read-only adapters omit the normal team brief. Only include history for
+          // the user's turn and controller-owned steps, never for independent reviews.
+          prompt: [readOnly && history, baseline, prompt]
+            .filter(Boolean)
+            .join('\n'),
           mandate: task.mandate,
           routeMode: task.routeMode,
           workingDir,
@@ -274,7 +293,10 @@ export class TaskExecution {
           priorSummary,
           memoryContext,
           skillContext,
-          teamBrief,
+          teamBrief:
+            !readOnly && history
+              ? [history, teamBrief].filter(Boolean).join('\n\n')
+              : teamBrief,
           scratchDir,
         },
         (event) => {
@@ -285,7 +307,7 @@ export class TaskExecution {
             worktreeBranch: task.worktreeBranch,
           });
         },
-        (chunk, stream) => {
+        (chunk, stream = 'stdout') => {
           if (this.closing) return;
           this.watchdog.observeOutput(task.id, chunk, stream);
           spill?.write(chunk, stream);
@@ -366,7 +388,11 @@ export class TaskExecution {
     return { cleanedOutput, progress };
   }
 
-  private async inspect(room: RoomConfig, task: TaskRecord) {
+  private async inspect(
+    room: RoomConfig,
+    task: TaskRecord,
+    scopedGoal: boolean,
+  ) {
     let wtChanges: string | undefined;
     let changedFiles: WorktreeDiffFile[] | undefined;
     let inspectionError: string | undefined;
@@ -389,11 +415,12 @@ export class TaskExecution {
     if (task.reworkOf && !wtChanges && !inspectionError)
       inspectionError = '返工后没有可供复查的改动。';
 
-    // Reclaim zero-change ephemeral Git worktrees & branches created for read-only delegated runs
+    // Only ordinary member chats can reuse a clean checkout. Delegations and
+    // explicit goals never write a pointer to the member session.
     let retainedWorktreePath = task.worktreePath;
     let retainedWorktreeBranch = task.worktreeBranch;
     if (
-      task.routeMode === 'delegated' &&
+      (task.routeMode === 'delegated' || scopedGoal) &&
       task.worktreePath &&
       !inspectionError &&
       !wtChanges
@@ -420,6 +447,7 @@ export class TaskExecution {
     result: RunTaskResult,
     isolatedContext: boolean,
     baseline: string,
+    scopedGoal: boolean,
   ) {
     const step = task.collaboration?.step;
     const { cleanedOutput, progress } = await this.reflection(
@@ -439,7 +467,7 @@ export class TaskExecution {
       changedFiles,
       retainedWorktreePath,
       retainedWorktreeBranch,
-    } = await this.inspect(room, task);
+    } = await this.inspect(room, task, scopedGoal);
     if (this.closing) return task;
     const current = this.stateStore.getTask(task.id);
     if (
@@ -528,6 +556,7 @@ export class TaskExecution {
       !isolatedContext &&
       !step &&
       !task.reworkOf &&
+      !scopedGoal &&
       room.agents.find((member) => member.id === agent.id)?.provider ===
         agent.provider
     ) {
@@ -554,6 +583,7 @@ export class TaskExecution {
     baseline = '',
     upstreamIntegrationWarning?: string,
     continuing = false,
+    goalTurnId?: string,
   ): Promise<{ finalTask: TaskRecord; rawOutput: string }> {
     this.watchdog.register({
       taskId: task.id,
@@ -589,6 +619,7 @@ export class TaskExecution {
         baseline,
         upstreamIntegrationWarning,
         continuing,
+        goalTurnId,
       );
       if (this.closing) return { finalTask: task, rawOutput: '' };
       if (!result)
@@ -615,6 +646,7 @@ export class TaskExecution {
         result,
         isolatedContext,
         baseline,
+        Boolean(goalTurnId),
       );
       if (
         !this.closing &&

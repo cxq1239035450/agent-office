@@ -225,7 +225,11 @@ export class TaskDispatcher {
 
   private async prepare(plan: DispatchPlan, slot: Reservation) {
     const { room, agent, dto, internal } = plan;
-    const session = this.stateStore.getAgentSession(room.id, agent.id);
+    // A member may have worked on another goal more recently. A follow-up receives
+    // its own history instead of borrowing that session or its mutable checkout.
+    const session = plan.goalTurnId
+      ? undefined
+      : this.stateStore.getAgentSession(room.id, agent.id);
     slot.session =
       !plan.continuing &&
       session &&
@@ -377,6 +381,7 @@ export class TaskDispatcher {
       reworkOf: internal?.kind === 'rework' ? internal.source.id : undefined,
       routeMode,
       parentTaskId: resolvedParentTaskId,
+      goalId: dto.goalId,
       mandate: dto.mandate,
       handoff,
       peer,
@@ -610,6 +615,7 @@ export class TaskDispatcher {
       baseline,
       upstreamIntegrationWarning,
       plan.continuing,
+      plan.goalTurnId,
     );
   }
 

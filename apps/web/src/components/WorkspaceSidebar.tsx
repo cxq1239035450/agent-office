@@ -9,18 +9,13 @@ import {
 import type {
   AgentProfile,
   AgentWorkStatus,
+  GoalListItem,
   RoomConfig,
   TaskRecord,
 } from "@agent-office/shared";
-import {
-  Bell,
-  Circle,
-  CircleAlert,
-  CircleCheck,
-  CircleDashed,
-  SquarePen,
-} from "lucide-react";
-import { recentGoals } from "./memberWorkbenchModel";
+import { Bell, FolderPlus, SquarePen } from "lucide-react";
+import { useGoalIndex } from "../hooks/useGoalThread";
+import { GoalRows } from "./GoalRows";
 import { Icon, type IconName } from "./Icon";
 import {
   Tooltip,
@@ -68,7 +63,10 @@ export interface WorkspaceSidebarProps {
   onRoom: (id: string) => void;
   onAgent: (roomId: string, agentId: string) => void;
   onInspect: (tab: InspectorTab) => void;
-  onRecent: (task: TaskRecord) => void;
+  onRecent: (task: GoalListItem) => void;
+  goalId?: string | null;
+  readingConversation: boolean;
+  onNewGoal: () => void;
   onCreate: () => void;
   onOpenPalette: () => void;
   onTogglePreview: () => void;
@@ -110,6 +108,24 @@ const normalize = (v: string) =>
   v.trim().toLocaleLowerCase().replace(/\\/g, "/");
 
 const memberKey = (roomId: string, agentId: string) => `${roomId}:${agentId}`;
+
+const goalKey = (roomId: string, id: string) =>
+  JSON.stringify(["goal", roomId, id]);
+
+/** Attribute a completed assignment or review to its original conversation. */
+function owningGoal(task: TaskRecord, byId: ReadonlyMap<string, TaskRecord>) {
+  let current = task;
+  const visited = new Set<string>();
+  while (!visited.has(current.id)) {
+    visited.add(current.id);
+    const source = current.reviewOf ?? current.reworkOf ?? current.parentTaskId;
+    if (!source) return current.goalId ?? current.id;
+    const parent = byId.get(source);
+    if (!parent || parent.roomId !== task.roomId) return undefined;
+    current = parent;
+  }
+  return undefined;
+}
 
 const sortMembers = (room: RoomConfig) =>
   [...room.agents].sort(
@@ -393,6 +409,9 @@ export function WorkspaceSidebar({
   onAgent,
   onInspect,
   onRecent,
+  goalId,
+  readingConversation,
+  onNewGoal,
   onCreate,
   onOpenPalette,
   onTogglePreview,
@@ -427,49 +446,63 @@ export function WorkspaceSidebar({
   const { setFolder, togglePin, setSort, setOrder, markSeen, setSidebarWidth } =
     useUiPrefs.getState();
   const q = normalize(query);
-  const recent = useMemo(() => recentGoals(rooms, tasks), [rooms, tasks]);
+  const goals = useGoalIndex(rooms, tasks, query, preview);
+  const [teams, setTeams] = useState<Record<string, boolean>>({});
 
+  const activeKey =
+    readingConversation &&
+    !preview &&
+    selectedRoom &&
+    selectedAgentId &&
+    goalId !== null
+      ? goalId
+        ? goalKey(selectedRoom.id, goalId)
+        : memberKey(selectedRoom.id, selectedAgentId)
+      : undefined;
   const activity = useMemo(() => {
-    const lastResult = new Map<string, string>();
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const unread = new Set<string>();
+    const unreadGoals = new Set<string>();
     const roomActive = new Map<string, string>();
-    const sorted = [...tasks].sort((a, b) =>
-      b.createdAt.localeCompare(a.createdAt),
-    );
-    for (const task of sorted) {
-      const key = memberKey(task.roomId, task.agentId);
+    let lastViewed = "";
+    for (const task of tasks) {
       const touched = task.completedAt ?? task.createdAt;
       if ((roomActive.get(task.roomId) ?? "") < touched)
         roomActive.set(task.roomId, touched);
       if (
-        TERMINAL.has(task.status) &&
-        task.completedAt &&
-        (lastResult.get(key) ?? "") < task.completedAt
+        preview ||
+        !TERMINAL.has(task.status) ||
+        !task.completedAt ||
+        task.completedAt <= seenSince
       )
-        lastResult.set(key, task.completedAt);
+        continue;
+      const member = memberKey(task.roomId, task.agentId);
+      const root = owningGoal(task, byId);
+      const thread = root && goalKey(task.roomId, root);
+      if (activeKey && (member === activeKey || thread === activeKey)) {
+        if (lastViewed < task.completedAt) lastViewed = task.completedAt;
+        continue;
+      }
+      if (
+        task.completedAt <= (seen[member] ?? "") ||
+        (thread && task.completedAt <= (seen[thread] ?? ""))
+      )
+        continue;
+      unread.add(member);
+      if (root) unreadGoals.add(root);
     }
-    return { lastResult, roomActive };
-  }, [tasks]);
+    return { lastViewed, unread, unreadGoals, roomActive };
+  }, [tasks, preview, seen, seenSince, activeKey]);
 
-  const activeKey =
-    selectedRoom && selectedAgentId
-      ? memberKey(selectedRoom.id, selectedAgentId)
-      : null;
-  const activeResult = activeKey
-    ? activity.lastResult.get(activeKey)
-    : undefined;
-  // Viewing a member reads its results, including ones that finish while it stays open.
+  // A goal reads replies from all its participants without acknowledging their
+  // work on unrelated goals. The blank composer reads nothing.
   useEffect(() => {
-    if (!preview && activeKey) markSeen(activeKey);
-  }, [activeKey, activeResult, markSeen, preview]);
+    if (activeKey && activity.lastViewed)
+      markSeen(activeKey, activity.lastViewed);
+  }, [activeKey, activity.lastViewed, markSeen]);
 
-  const isUnread = (roomId: string, agentId: string) => {
-    if (preview) return false;
-    const key = memberKey(roomId, agentId);
-    const result = activity.lastResult.get(key);
-    return Boolean(
-      result && key !== activeKey && result > (seen[key] ?? seenSince),
-    );
-  };
+  const isUnread = (roomId: string, agentId: string) =>
+    activity.unread.has(memberKey(roomId, agentId));
 
   const floors = buildingFloors(rooms);
   const rank = new Map(order.map((id, i) => [id, i]));
@@ -496,11 +529,11 @@ export function WorkspaceSidebar({
     const members = sortMembers(room);
     if (!q) return [{ room, floor, members, forced: false }];
     if (normalize(`${room.name}\n${room.folderPath}`).includes(q))
-      return [{ room, floor, members, forced: false }];
+      return [{ room, floor, members, forced: true }];
     const matched = members.filter((a) =>
       normalize(`${a.name}\n${a.title}`).includes(q),
     );
-    return matched.length
+    return matched.length || goals.groups.has(room.id)
       ? [{ room, floor, members: matched, forced: true }]
       : [];
   });
@@ -590,6 +623,16 @@ export function WorkspaceSidebar({
             </button>
             <button
               type="button"
+              aria-label="新目标"
+              title="新目标"
+              disabled={preview || !selectedRoom}
+              aria-current={goalId === null ? "page" : undefined}
+              onClick={onNewGoal}
+            >
+              <SquarePen size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
               aria-label="命令面板"
               title="命令面板 (Ctrl K)"
               onClick={onOpenPalette}
@@ -657,11 +700,26 @@ export function WorkspaceSidebar({
             <button
               type="button"
               className="sb-nav-row sb-create"
+              disabled={preview || !selectedRoom}
+              title={
+                selectedRoom
+                  ? `在${selectedRoom.name}中开始新目标`
+                  : "请先选择工作区"
+              }
+              onClick={onNewGoal}
+              aria-current={goalId === null ? "page" : undefined}
+            >
+              <SquarePen size={17} aria-hidden="true" />
+              <span>新目标</span>
+            </button>
+            <button
+              type="button"
+              className="sb-nav-row"
               disabled={preview}
               title={preview ? "预览模式不可新建" : "新建工作区"}
               onClick={onCreate}
             >
-              <SquarePen size={17} aria-hidden="true" />
+              <FolderPlus size={17} aria-hidden="true" />
               <span>新建工作区</span>
             </button>
             <button
@@ -742,8 +800,13 @@ export function WorkspaceSidebar({
             <Icon name="search" size={14} />
             <input
               type="search"
-              aria-label="筛选成员或工作区"
-              placeholder="筛选成员或工作区"
+              aria-label="筛选目标、成员或工作区"
+              placeholder="筛选目标、成员或工作区"
+              maxLength={200}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !e.nativeEvent.isComposing)
+                  setQuery("");
+              }}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -789,8 +852,19 @@ export function WorkspaceSidebar({
               >
                 {tree.map(({ room, floor, members, forced }) => {
                   const selected = room.id === selectedRoom?.id;
-                  const open = forced || (folders[room.id] ?? selected);
-                  const groupId = `sb-members-${room.id}`;
+                  // A new profile can start in an empty preset room. Keep its most
+                  // recent real project reachable until the user explicitly folds it.
+                  const recentRoom =
+                    room.id === goals.latestRoomId &&
+                    (!selectedRoom || !goals.groups.has(selectedRoom.id));
+                  const open =
+                    forced || (folders[room.id] ?? (selected || recentRoom));
+                  const groupId = `sb-room-${room.id}`;
+                  const rows = goals.groups.get(room.id);
+                  const showMembers =
+                    !rows?.length ||
+                    !!q ||
+                    (teams[room.id] ?? (!selected || goalId === undefined));
                   const isPinned = pinned.includes(room.id);
                   const folderUnread = room.agents.some((a) =>
                     isUnread(room.id, a.id),
@@ -1004,37 +1078,84 @@ export function WorkspaceSidebar({
                         </DropdownMenu>
                       </div>
                       {open && (
-                        <ul id={groupId} className="sb-folder-members">
-                          {members.map((agent) => (
-                            <li key={agent.id}>
-                              <MemberRow
-                                room={room}
-                                agent={agent}
-                                active={
-                                  selected && agent.id === selectedAgentId
-                                }
-                                unread={isUnread(room.id, agent.id)}
-                                terminalActive={terminalActive}
-                                onSelect={() => onAgent(room.id, agent.id)}
-                                onConfigure={
-                                  onConfigureAgent &&
-                                  (() => onConfigureAgent(room.id, agent.id))
-                                }
-                              />
-                            </li>
-                          ))}
-                          {members.length === 0 && (
-                            <li className="sb-folder-empty">暂无成员</li>
+                        <div id={groupId}>
+                          {!!rows?.length && (
+                            <GoalRows
+                              room={room}
+                              rows={rows}
+                              unread={activity.unreadGoals}
+                              search={!!q}
+                              active={
+                                selected ? (goalId ?? undefined) : undefined
+                              }
+                              onOpen={(goal) => {
+                                setFolder(room.id, true);
+                                onRecent(goal);
+                              }}
+                            />
                           )}
-                        </ul>
+                          {!!rows?.length && !q && (
+                            <button
+                              type="button"
+                              data-nav="members"
+                              className="sb-team-toggle"
+                              aria-expanded={showMembers}
+                              aria-label={`${room.name} 的成员`}
+                              onClick={() =>
+                                setTeams((prev) => ({
+                                  ...prev,
+                                  [room.id]: !showMembers,
+                                }))
+                              }
+                            >
+                              <Icon
+                                name={
+                                  showMembers ? "chevron-down" : "chevron-right"
+                                }
+                                size={13}
+                              />
+                              成员 <span>{members.length}</span>
+                            </button>
+                          )}
+                          {showMembers && members.length > 0 && (
+                            <ul className="sb-folder-members">
+                              {members.map((agent) => (
+                                <li key={agent.id}>
+                                  <MemberRow
+                                    room={room}
+                                    agent={agent}
+                                    active={
+                                      selected &&
+                                      goalId === undefined &&
+                                      agent.id === selectedAgentId
+                                    }
+                                    unread={isUnread(room.id, agent.id)}
+                                    terminalActive={terminalActive}
+                                    onSelect={() => onAgent(room.id, agent.id)}
+                                    onConfigure={
+                                      onConfigureAgent &&
+                                      (() =>
+                                        onConfigureAgent(room.id, agent.id))
+                                    }
+                                  />
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {!room.agents.length && (
+                            <div className="sb-folder-empty">暂无成员</div>
+                          )}
+                        </div>
                       )}
                     </li>
                   );
                 })}
               </ul>
               {tree.length === 0 &&
+                !goals.loading &&
+                !goals.error &&
                 (rooms.length ? (
-                  <p className="sb-empty">没有匹配的工作区或成员</p>
+                  <p className="sb-empty">没有匹配的目标、成员或工作区</p>
                 ) : (
                   <div className="sb-empty">
                     <p>还没有工作区</p>
@@ -1052,37 +1173,24 @@ export function WorkspaceSidebar({
                   </div>
                 ))}
             </section>
-            {!q && recent.length > 0 && (
-              <section className="sb-recent" aria-label="目标列表">
-                <h2>目标</h2>
-                {recent.map(({ task, state, roomName }) => {
-                  const Status =
-                    state === "进行中"
-                      ? CircleDashed
-                      : state === "已完成"
-                        ? CircleCheck
-                        : state === "已取消"
-                          ? Circle
-                          : CircleAlert;
-                  const label = `${roomName} · ${task.agentName} · ${state} · ${task.prompt}`;
-                  return (
-                    <button
-                      type="button"
-                      key={task.id}
-                      className="sb-recent-row"
-                      data-state={state}
-                      title={label}
-                      aria-label={label}
-                      onClick={() => onRecent(task)}
-                    >
-                      <Status aria-hidden="true" size={16} />
-                      <span>{task.prompt}</span>
-                      <small>@{task.agentName}</small>
-                      <Icon name="chevron-right" size={14} />
-                    </button>
-                  );
-                })}
-              </section>
+            {goals.loading && q && (
+              <p className="sb-goal-status" role="status">
+                正在查找目标…
+              </p>
+            )}
+            {(goals.hasMore || goals.error) && (
+              <button
+                type="button"
+                className="sb-older-goals"
+                disabled={goals.loading}
+                onClick={goals.loadMore}
+              >
+                {goals.loading
+                  ? "正在加载…"
+                  : goals.error
+                    ? "读取目标失败，重试"
+                    : "加载更早的目标"}
+              </button>
             )}
           </div>
           <div className="sb-footer">

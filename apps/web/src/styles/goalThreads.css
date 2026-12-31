@@ -1,0 +1,126 @@
+.studio-header .header-context {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 14px;
+  height: 100%;
+  background: var(--bg-panel);
+  color: var(--text-main);
+  min-width: 0;
+  padding-inline: 16px 0;
+}
+
+.goal-title {
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.goal-back,
+.sb-team-toggle,
+.sb-older-goals,
+.goal-more {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 7px;
+  font-size: 12px;
+  gap: 6px;
+  min-height: 28px;
+  cursor: pointer;
+}
+
+.goal-back {
+  font-size: 13px;
+  height: 32px;
+}
+
+:is(.goal-back, .sb-team-toggle, .goal-more, .sb-older-goals):is(
+  :hover,
+  :focus-visible
+) {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.sb-goals {
+  min-width: 0;
+  margin: 1px 0 4px 8px;
+}
+
+.sb-goals .sb-recent-row {
+  gap: 7px;
+  padding: 0 8px;
+  color: var(--text-secondary);
+  height: 32px;
+  cursor: pointer;
+}
+.sb-goals .sb-recent-row[aria-current='page'] {
+  background: var(--bg-active);
+  color: var(--text-main);
+  font-weight: 550;
+}
+.sb-goals .sb-recent-row svg {
+  width: 14px;
+  height: 14px;
+}
+.sb-goals .sb-recent-row small {
+  font-size: 11px;
+  max-width: 30%;
+}
+.sb-goals .sb-recent-row .sb-turn-count {
+  font-variant-numeric: tabular-nums;
+}
+.sb-goals .goal-more,
+.sb-team-toggle {
+  min-height: 28px;
+  padding-inline: 9px;
+  width: 100%;
+  color: var(--text-muted);
+}
+.sb-team-toggle {
+  padding-inline-start: 17px;
+}
+.sb-team-toggle > span {
+  font-variant-numeric: tabular-nums;
+}
+.goal-more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.sb-goal-status,
+.sb-older-goals {
+  display: flex;
+  margin: 2px auto 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  justify-content: center;
+}
+
+@media (max-width: 900px) {
+  .goal-back span {
+    display: none;
+  }
+  .studio-header .header-context {
+    gap: 4px;
+    padding-inline-start: 4px;
+  }
+  .goal-title {
+    font-size: 13px;
+  }
+}
+@media (max-width: 520px) {
+  .studio-header .header-actions > button {
+    padding-inline: 6px;
+    min-width: 28px;
+  }
+  .studio-header .header-actions svg {
+    flex-shrink: 0;
+  }
+}

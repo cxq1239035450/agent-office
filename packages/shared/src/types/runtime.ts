@@ -136,6 +136,35 @@ export interface TaskPeerLink {
   fromAgentName: string;
 }
 
+/** Sidebar entry without CLI prompts, private logs, checkout paths or session identifiers. */
+export interface GoalListItem {
+  /** Original user turn. */
+  id: string;
+  roomId: string;
+  agentId: string;
+  agentName: string;
+  /** Single-line excerpt of the original instruction, never a generated review prompt. */
+  prompt: string;
+  /** Most recent user turn, excluding internal tasks. */
+  latestId: string;
+  latestAt: string;
+  status: TaskStatus;
+  turnCount: number;
+}
+
+/** Cursor points to the last user turn returned, so new dispatches never shift older pages. */
+export interface GoalListPage {
+  items: GoalListItem[];
+  before?: string;
+}
+
+/** The initial instruction is always present, even when browsing older replies. */
+export interface GoalHistoryPage {
+  tasks: TaskRecord[];
+  before?: string;
+}
+
+/** Persisted task or one of its related execution records. */
 export interface TaskRecord {
   /** Resolved routing snapshot, not inferred from mutable preferences or prompt text. */
   collaboration?: CollaborationTrace;
@@ -153,6 +182,8 @@ export interface TaskRecord {
   review?: TaskReview;
   routeMode: TaskRouteMode;
   parentTaskId?: string;
+  /** Original user goal for a follow-up. This is never a delegation or an approval link. */
+  goalId?: string;
   /** Immutable authorization / scope boundary bound to this task */
   mandate?: string;
   prompt: string;
@@ -258,6 +289,10 @@ export interface DispatchTaskRequest {
   hive?: boolean;
   routeMode?: TaskRouteMode;
   parentTaskId?: string;
+  /** Start a goal without borrowing or overwriting the member's general CLI session. */
+  newGoal?: boolean;
+  /** Continue a user goal in the same workspace. Mutually exclusive with newGoal. */
+  goalId?: string;
   mandate?: string;
   /** Run asynchronously and return taskId immediately (non-blocking) */
   async?: boolean;

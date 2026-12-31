@@ -164,6 +164,7 @@ interface FloatingCommandDockProps {
   isPassThrough: boolean;
   /** Selected message recipient: a member id or `all`; defaults to the open thread. */
   recipient?: string;
+  goalId?: string | null;
   engines?: EngineStates;
   onRecipientChange?: (to: string) => void;
   /** A dispatch request for the current target is in flight. */
@@ -208,6 +209,7 @@ export function FloatingCommandDock({
   dockAgent,
   isPassThrough,
   recipient,
+  goalId,
   engines,
   onRecipientChange,
   dispatching,
@@ -239,20 +241,26 @@ export function FloatingCommandDock({
   const dockAgentId = dockAgent?.id;
   const history = useMemo(
     () =>
-      preview || isBuildingBroadcast || !roomId || !dockAgentId
+      preview ||
+      isBuildingBroadcast ||
+      goalId === null ||
+      !roomId ||
+      !dockAgentId
         ? []
-        : promptHistory(tasks, roomId, dockAgentId),
-    [preview, isBuildingBroadcast, roomId, dockAgentId, tasks],
+        : promptHistory(tasks, roomId, goalId ? { goalId } : dockAgentId),
+    [preview, isBuildingBroadcast, roomId, dockAgentId, goalId, tasks],
   );
   /** Position in `history` while recalling with the arrow keys; -1 is the user's own draft. */
   const recall = useRef(-1);
   useEffect(() => {
     recall.current = -1;
-  }, [roomId, dockAgentId, isBuildingBroadcast]);
+  }, [roomId, dockAgentId, isBuildingBroadcast, goalId]);
   const everyone = recipient === EVERYONE;
   const recipientAgent = everyone
     ? selectedRoom?.agents.find((a) => a.id === selectedRoom.leadAgentId)
-    : (selectedRoom?.agents.find((a) => a.id === recipient) ?? dockAgent);
+    : recipient === undefined
+      ? dockAgent
+      : selectedRoom?.agents.find((a) => a.id === recipient);
   const dockRuntime = useAgentRuntime(
     preview || isBuildingBroadcast ? undefined : selectedRoom?.id,
     recipientAgent?.id,
@@ -459,12 +467,16 @@ export function FloatingCommandDock({
                 ? `向全部 ${visibleRoomsCount} 位楼层主管发送任务…`
                 : enqueue
                   ? `给 ${target} 的下一条指令，按 Enter 加入队列…`
-                  : (directRecipient
-                      ? `给 ${target} 发送指令…`
-                      : collaboration.mode === "auto"
-                        ? "描述任务目标，自动选择成员和协作方式…"
-                        : `描述任务目标，使用${MODE_LABELS[collaboration.mode]}…`) +
-                    (history.length ? "（按 ↑ 调出历史指令）" : "")
+                  : goalId === null
+                    ? `描述新目标，发给${target}…`
+                    : goalId
+                      ? `继续这个目标，发给${target}…`
+                      : (directRecipient
+                          ? `给 ${target} 发送指令…`
+                          : collaboration.mode === "auto"
+                            ? "描述任务目标，自动选择成员和协作方式…"
+                            : `描述任务目标，使用${MODE_LABELS[collaboration.mode]}…`) +
+                        (history.length ? "（按 ↑ 调出历史指令）" : "")
           }
           aria-label={
             isBuildingBroadcast

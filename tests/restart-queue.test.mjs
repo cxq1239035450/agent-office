@@ -108,7 +108,7 @@ async function fixture(t) {
     await f.runtime.onModuleDestroy();
     f.store.onModuleDestroy();
   };
-  f.insert = (id, status, extra = {}, legacy = false) => {
+  f.insert = (id, status, extra = {}, legacy = false, options = {}) => {
     const task = {
       id,
       prompt: 'do ' + id,
@@ -130,7 +130,7 @@ async function fixture(t) {
         : saveDispatch({
             room,
             agent,
-            dto: { isolateWorktree: false, autoWakeLead: false },
+            dto: { isolateWorktree: false, autoWakeLead: false, ...options },
             collaboration: task.collaboration,
           }),
     );
@@ -257,6 +257,13 @@ test('migration of a pre-release database is idempotent and never guesses missin
   await f.close();
   const db = new DatabaseSync(join(f.data, 'agent-office.sqlite'));
   try {
+    // Simulate the actual older table without the goal column or its indexes.
+    db.exec(`
+      DROP INDEX idx_tasks_goal_activity;
+      DROP INDEX idx_tasks_room_goal_created;
+      DROP INDEX idx_tasks_room_origin;
+      ALTER TABLE tasks DROP COLUMN goal_id;
+    `);
     // Files written before schema versioning carry version 0.
     db.exec(
       'ALTER TABLE tasks DROP COLUMN dispatch_json; ALTER TABLE tasks DROP COLUMN started_at; PRAGMA user_version = 0;',
@@ -267,6 +274,11 @@ test('migration of a pre-release database is idempotent and never guesses missin
   await f.open();
   assert.equal(f.store.getTask('old').status, 'interrupted');
   assert.match(f.store.getTask('old').error, /旧版/);
+  assert.equal(f.store.getTask('old').goalId, undefined);
+  assert.equal(
+    f.store.listGoals([{ ...f.room, name: 'Demo' }], '', 30).items[0].id,
+    'old',
+  );
   assert.ok(f.store.claimInterrupted('old', f.room.id));
   assert.equal(f.store.claimInterrupted('old', f.room.id), false);
   await f.close();
@@ -385,7 +397,7 @@ test('controller recovery uses one new trace and rejects a competing continuatio
     saveDispatch({
       room: f.room,
       agent: lead,
-      dto: { collaboration: options },
+      dto: { collaboration: options, newGoal: true },
       collaboration: trace,
     }),
   );
@@ -398,6 +410,8 @@ test('controller recovery uses one new trace and rejects a competing continuatio
     async (_room, _agent, dto, existing) => {
       assert.equal(existing, undefined);
       assert.equal(dto.collaboration.resumeFrom, task.id);
+      assert.equal(dto.newGoal, undefined);
+      assert.equal(dto.goalId, task.id);
       await held;
       return { task: { ...task, id: 'new-trace' } };
     },
@@ -411,4 +425,203 @@ test('controller recovery uses one new trace and rejects a competing continuatio
   }
   assert.equal((await pending).task.id, 'new-trace');
   assert.equal(f.store.getTask(task.id).status, 'cancelled');
+});
+
+test('a fresh goal cannot reuse or replace a general chat, including after restart', async (t) => {
+  const f = await fixture(t);
+  f.store.upsertAgentSession({
+    roomId: f.room.id,
+    agentId: f.agent.id,
+    sessionId: 'general-session',
+    lastSummary: 'ordinary task',
+    updatedAt: at,
+  });
+  f.insert('fresh', 'queued', {}, false, { newGoal: true });
+  await f.close();
+  await f.open();
+  await f.runtime.restoreQueuedTasks([f.room]);
+  await until(() => f.store.getTask('fresh').status === 'completed');
+  assert.equal(f.calls[0].sessionId, undefined);
+  assert.equal(f.calls[0].priorSummary, undefined);
+  assert.equal(f.store.getTask('fresh').goalId, undefined);
+  assert.equal(
+    f.store.getAgentSession(f.room.id, f.agent.id).sessionId,
+    'general-session',
+  );
+  for (const fields of [
+    { goalId: 'fresh' },
+    { sessionId: 'general-session' },
+    { parentTaskId: 'fresh' },
+  ]) {
+    await assert.rejects(
+      f.runtime.dispatchTask(f.room, f.agent, {
+        prompt: 'new',
+        newGoal: true,
+        ...fields,
+      }),
+      /新目标/,
+    );
+  }
+  const follow = await f.runtime.dispatchTask(f.room, f.agent, {
+    prompt: 'follow',
+    goalId: 'fresh',
+    isolateWorktree: false,
+  });
+  assert.equal(follow.task.goalId, 'fresh');
+  assert.match(f.calls[1].teamBrief, /do fresh/);
+  assert.doesNotMatch(f.calls[1].teamBrief, /ordinary task/);
+  assert.equal(f.calls[1].sessionId, undefined);
+  await f.runtime.dispatchTask(f.room, f.agent, {
+    prompt: 'ordinary',
+    isolateWorktree: false,
+  });
+  assert.equal(f.calls[2].sessionId, 'general-session');
+});
+
+test('goal follow-ups survive restart without borrowing a later instruction, session or checkout', async (t) => {
+  const f = await fixture(t);
+  f.insert('goal', 'completed', {
+    prompt: '原始目标',
+    summary: '已准备大纲',
+    mandate: 'unrelated-mandate',
+    logPath: 'private-log',
+  });
+  f.insert('previous', 'completed', {
+    goalId: 'goal',
+    summary: '上一轮已校验',
+  });
+  f.insert('unrelated', 'completed', {
+    summary: '不相关项目',
+    sessionId: 'unrelated-session',
+  });
+  f.store.upsertAgentSession({
+    roomId: f.room.id,
+    agentId: f.agent.id,
+    sessionId: 'unrelated-session',
+    lastSummary: '不相关项目',
+    updatedAt: at,
+  });
+  f.insert('next', 'queued', { goalId: 'goal' });
+  f.insert('later', 'queued', { goalId: 'goal' });
+  await f.close();
+  await f.open();
+  await f.runtime.restoreQueuedTasks([f.room]);
+  await until(() => f.store.getTask('later').status === 'completed');
+  const [first, second] = f.calls;
+  assert.equal(first.sessionId, undefined);
+  assert.equal(first.priorSummary, undefined);
+  assert.match(first.teamBrief, /原始目标/);
+  assert.match(first.teamBrief, /上一轮已校验/);
+  assert.doesNotMatch(
+    first.teamBrief,
+    /不相关项目|do later|unrelated-mandate|private-log/,
+  );
+  assert.match(second.teamBrief, /do next/);
+  assert.equal(
+    f.store.getAgentSession(f.room.id, f.agent.id).sessionId,
+    'unrelated-session',
+  );
+  assert.equal(f.store.getTask('next').goalId, 'goal');
+  assert.equal(f.store.getTask('next').parentTaskId, undefined);
+});
+
+test('only a root user turn in this workspace can anchor a follow-up', async (t) => {
+  const f = await fixture(t);
+  f.insert('root', 'completed');
+  f.insert('other', 'completed', { roomId: 'another-room' });
+  f.insert('child', 'completed', {
+    parentTaskId: 'root',
+    routeMode: 'delegated',
+  });
+  f.insert('review', 'completed', { reviewOf: 'child' });
+  f.insert('rework', 'completed', { reworkOf: 'child' });
+  f.insert('reply', 'completed', { goalId: 'root' });
+  for (const goalId of [
+    '',
+    'missing',
+    'child',
+    'review',
+    'rework',
+    'other',
+    'reply',
+  ]) {
+    await assert.rejects(
+      f.runtime.dispatchTask(f.room, f.agent, { prompt: 'follow', goalId }),
+      /目标/,
+    );
+    assert.throws(() => f.runtime.goalHistory(f.room.id, goalId), /目标/);
+  }
+  for (const fields of [
+    { parentTaskId: 'root' },
+    { sessionId: 'manual' },
+    { routeMode: 'delegated' },
+    { routeMode: 'router' },
+  ]) {
+    await assert.rejects(
+      f.runtime.dispatchTask(f.room, f.agent, {
+        prompt: 'follow',
+        goalId: 'root',
+        ...fields,
+      }),
+      /追问/,
+    );
+  }
+  assert.deepEqual(f.calls, []);
+});
+
+test('goal history follows related records in one room, with stable tied timestamps and literal search', async (t) => {
+  const f = await fixture(t);
+  f.room.name = '产品研发';
+  const root = f.insert('a', 'completed', { prompt: '规范 100%_Ready' });
+  f.insert('b', 'completed', { prompt: '另一个目标' });
+  f.insert('turn', 'completed', {
+    goalId: 'a',
+    prompt: '检查移动端',
+    agentName: '前端专员',
+  });
+  f.insert('worker', 'completed', {
+    parentTaskId: 'turn',
+    routeMode: 'delegated',
+    prompt: '隐藏的内部指令',
+  });
+  f.insert('review', 'completed', { reviewOf: 'worker', prompt: '仅内部复查' });
+  f.insert('repair', 'completed', { reworkOf: 'worker' });
+  f.insert('outside', 'completed', { roomId: 'outside', parentTaskId: 'a' });
+  f.insert('outside-root', 'completed', { roomId: 'outside' });
+  const search = (q = '', limit = 10, before) =>
+    f.runtime.listGoals([f.room], q, limit, before);
+  const page = search('', 1);
+  assert.equal(page.items[0].id, 'a');
+  assert.equal(page.items[0].turnCount, 2);
+  assert.equal(page.items[0].latestId, 'turn');
+  assert.equal(page.before, 'turn');
+  assert.equal(search('', 1, page.before).items[0].id, 'b');
+  assert.equal(search('', 1, page.before).before, undefined);
+  for (const q of ['100%_reADy', '移动端', '前端专员'])
+    assert.deepEqual(
+      search(q).items.map((x) => x.id),
+      ['a'],
+    );
+  assert.deepEqual(
+    search('产品研发').items.map((x) => x.id),
+    ['a', 'b'],
+  );
+  for (const q of ['仅内部', '100%x', '隐藏的内部指令'])
+    assert.deepEqual(search(q).items, []);
+  const { tasks, before } = f.store.goalHistory(root, 2);
+  assert.deepEqual(
+    tasks.map((x) => x.id),
+    ['a', 'review', 'repair'],
+  );
+  assert.equal(before, 'review');
+  const older = f.store.goalHistory(root, 2, before);
+  assert.deepEqual(
+    older.tasks.map((x) => x.id),
+    ['a', 'turn', 'worker'],
+  );
+  assert.equal(older.before, undefined);
+  assert.deepEqual(
+    f.runtime.goalHistory(f.room.id, 'a').tasks.map((x) => x.id),
+    ['a', 'turn', 'worker', 'review', 'repair'],
+  );
 });

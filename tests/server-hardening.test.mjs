@@ -561,10 +561,33 @@ test('request DTOs reject missing names and unknown providers; whitelist strips 
   const { injected: _injected, ...expected } = mcpBody;
   assert.deepEqual(
     { ...out },
-    { ...expected, collaboration: undefined },
+    {
+      ...expected,
+      collaboration: undefined,
+      goalId: undefined,
+      newGoal: undefined,
+    },
     'every orchestrator-MCP field survives the whitelist',
   );
   const router = { type: 'body', metatype: dto.DispatchTaskDto };
+  const reply = await pipe.transform(
+    { prompt: 'continue', goalId: 'goal-one' },
+    router,
+  );
+  assert.equal(reply.goalId, 'goal-one');
+  assert.equal(
+    (await pipe.transform({ prompt: 'start', newGoal: true }, router)).newGoal,
+    true,
+  );
+  await assert.rejects(
+    pipe.transform({ prompt: 'bad', newGoal: 'true' }, router),
+  );
+  await assert.rejects(
+    pipe.transform({ prompt: 'bad', goalId: ['a'] }, router),
+  );
+  await assert.rejects(
+    pipe.transform({ prompt: 'bad', goalId: 'a'.repeat(129) }, router),
+  );
   const hive = await pipe.transform(
     { prompt: 'go', routeMode: 'router', hive: true },
     router,

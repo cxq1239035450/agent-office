@@ -1,6 +1,6 @@
 # Agent Office 使用手册
 
-[中文首页](../README.md) · [English](../README.en.md) · [开发与测试](development.md) · [预发行安装包](https://github.com/cxq1239035450/agent-office/releases/tag/v0.1.0)
+[中文首页](../README.md) · [English](../README.en.md) · [开发与测试](development.md) · [版本与下载](https://github.com/cxq1239035450/agent-office/releases)
 
 每位成员可使用 Codex CLI（`codex`）、Claude Code（`claude`）、Antigravity CLI（`agy`）或 Factory CLI（`droid`，引擎 ID 为 `factory`）。Web 和 Electron 共用 NestJS 调度服务。
 
@@ -133,8 +133,14 @@ Factory 的项目 MCP 配置同步到 .factory/mcp.json，保留用户已有配�
 ### 办公区与任务执行
 
 - **工作台与 2D 办公室**
-  - 默认打开「工作台」。左侧可以搜索成员和工作区，中间显示当前成员的近期任务与回复，右侧可以查看任务、反馈、工作流和文件日志。点击常用指令会填入草稿，确认后再发送。
+  - 默认打开「工作台」。左侧可以搜索目标、成员和工作区，中间显示当前成员的近期任务与回复，右侧可以查看任务、反馈、工作流和文件日志。点击常用指令会填入草稿，确认后再发送。
   - 顶部可切换「工作台」「2D 办公室」「大楼总览」。工作台和办公室共用对话对象和草稿，进入或离开大楼群发前会提示处理未发送的内容。
+  - **新目标与追问**
+    - 先选工作区，点「新目标」。首次发送后，侧栏会用这条指令命名目标。可以发给主管、点名专员，或选择全员协作。
+    - 点击左侧目标或回复下的「追问」打开目标对话。每次追问都可以切换收件人。输入 `@成员名 指令` 只改变这一条的收件人。按 ↑ 可依次调出这个目标下发给不同成员的指令。
+    - 每个工作区默认显示最近 5 个目标。「更多目标」展开已读取的记录，「加载更早的目标」从本地数据库继续读取。搜索会查找原始指令、追问、成员名和工作区名。在目标内使用标题栏的搜索可查找已加载的回复内容。
+    - 点击「全部对话」回到成员视图。各个目标、空白目标和成员对话的草稿分别保存在当前窗口内，关闭或重启应用后会清空。目标和已发送的对话保存在本地数据库。
+    - 新目标和追问都使用独立的 CLI 上下文。追问附带原始目标和此前最多 3 轮指令及结果摘要。工作区配置与成员记忆仍然生效。此前未合并的代码可能仍在独立工作树中，需要先核对差异。
   - **工作台对话**
     - 标题栏显示成员的实时状态和排队任务数。每条对话显示用时，执行中的对话列出最近几步操作，已完成的对话显示复查或合并状态。
     - 每条对话下方可以复制回复、展开或收起完整回复、把指令重新填回输入框、查看隔离分支改动、停止任务或取消排队。最新一条已完成的对话默认显示完整回复。
@@ -314,7 +320,7 @@ sequenceDiagram
 
 ## 从源码启动
 
-普通用户可直接[下载安装包](../README.md#下载安装)，无需执行本节命令。
+请先查看[安装与启动方式](../README.md#下载安装)。如果对应系统还没有发布安装包，可以从源码启动。
 
 ### 1. 环境准备
 
@@ -439,6 +445,7 @@ SQLite 保存工作区登记、任务记录、排队设置、会话 ID、审批�
 - **成员与能力**：`POST /api/rooms/:roomId/agents`、`PATCH|DELETE .../agents/:agentId`、`POST /api/rooms/:roomId/skills`、`PATCH|DELETE .../skills/:skillId`、`POST /api/rooms/:roomId/mcp`、`PATCH|DELETE .../mcp/:serverName`
 - **独立复查与返工**：`POST /api/rooms/:roomId/tasks/:taskId/review`、`POST .../tasks/:taskId/rework`
 - **文件与安全预览**：`GET /api/rooms/:roomId/files`、`GET /api/rooms/:roomId/file-content`（48KB 定长读取，自动屏蔽 `.env` 明文）
+- **目标对话**　`GET /api/goals?q=关键词&limit=30` 返回各工作区的目标。用 `GET /api/rooms/:roomId/goals/:goalId` 读取原始任务及每页最多 80 条相关记录。两者均可将响应中的 `before` 传入下一页请求。派发时传 `newGoal: true` 开始独立目标，或传 `goalId` 追问同一工作区的原始目标。两者互斥，不可指定上级任务或 CLI 会话。
 - **任务调度**：`POST /api/rooms/:roomId/agents/:agentId/dispatch`、`POST .../run`、`POST .../pass-through`（专员直通续聊）、`POST .../stop`、`POST .../reset-session`、`GET /api/rooms/:roomId/tasks`、`POST /api/rooms/:roomId/tasks/wait`（`wait_for_tasks` 的 Fork-Join 屏障，支持 `returnWhen: "all" | "any"`）、`GET .../tasks/:taskId`、`GET .../detail`、`GET .../log`
 - 通过 `POST /api/rooms/:roomId/tasks/:taskId/resume` 继续中断任务，或通过 `POST /api/rooms/:roomId/tasks/:taskId/dismiss` 结束中断任务。
 - **分支合并**：`GET .../tasks/:taskId/diff`、`POST .../merge`、`POST .../rollback`（合并回滚前校验目标文件合并后 SHA-256，防止覆盖后续人工新改动）、`DELETE .../tasks/:taskId/worktree`

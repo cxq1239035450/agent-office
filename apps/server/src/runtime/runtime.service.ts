@@ -7,6 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { requireGoal } from './goal-thread';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -91,6 +92,7 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
   private readonly closings: ClosingSummary;
   private readonly peers: PeerCollaboration;
   private readonly health = new EngineHealth();
+  private readonly reassigning = new Set<string>();
   /** Single delegated replies (no parent task) held until their independent review settles. */
   private readonly pendingSingleReplies = new Map<string, RoomConfig>();
   private readonly unsubscribeStateChange?: () => void;
@@ -573,6 +575,22 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
     return this.waits.waitForTasks(room, params);
   }
 
+  /** Search the registered workspaces only. */
+  listGoals(
+    rooms: RoomConfig[],
+    query: string,
+    limit: number,
+    before?: string,
+  ) {
+    return this.stateStore.listGoals(rooms, query, limit, before);
+  }
+
+  /** Return a page of this goal's user turns, replies and execution evidence. */
+  goalHistory(roomId: string, goalId: string, before?: string) {
+    const root = requireGoal(this.stateStore, roomId, goalId);
+    return this.stateStore.goalHistory(root, 80, before);
+  }
+
   listRoomTasks(roomId: string, limit = 50, agentId?: string): TaskRecord[] {
     const safeLimit = Number.isFinite(limit)
       ? Math.min(200, Math.max(1, Math.floor(limit)))
@@ -796,38 +814,53 @@ export class RuntimeService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(
         `${target.name}（${engineName(target.provider)}）暂时不能接手：${resting}。`,
       );
-    const delegated = task.routeMode === 'delegated';
-    const started = await this.dispatchTask(
-      room,
-      target,
-      {
-        prompt: task.prompt,
-        routeMode: delegated ? 'delegated' : 'pass_through',
-        mandate: task.mandate,
-        async: true,
-        ...(delegated
-          ? {
-              parentTaskId: task.parentTaskId,
-              isolateWorktree: true,
-              // The lead may already have reported the failure; it hears about the new result.
-              autoWakeLead: !task.peer,
-              dependsOn: task.dependsOn,
-              expectedFiles: task.handoff?.expectedFiles,
-              verifyCommand: task.handoff?.verifyCommand,
-              handoffNotes: task.handoff?.handoffNotes,
-            }
-          : {}),
-      },
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      task.peer,
-    );
-    this.stateStore.updateTask(task.id, {
-      engineFailure: { ...task.engineFailure!, reassignedTo: started.task.id },
-    });
-    return started;
+    // Reserve the failed task before dispatch yields, including across different clients.
+    if (this.reassigning.has(task.id))
+      throw new BadRequestException('该任务正在改派，请勿重复提交。');
+    this.reassigning.add(task.id);
+    try {
+      const delegated = task.routeMode === 'delegated';
+      const started = await this.dispatchTask(
+        room,
+        target,
+        {
+          prompt: task.prompt,
+          routeMode: delegated ? 'delegated' : 'pass_through',
+          goalId:
+            delegated || task.parentTaskId
+              ? undefined
+              : (task.goalId ?? task.id),
+          mandate: task.mandate,
+          async: true,
+          ...(delegated
+            ? {
+                parentTaskId: task.parentTaskId,
+                isolateWorktree: true,
+                // The lead may already have reported the failure; it hears about the new result.
+                autoWakeLead: !task.peer,
+                dependsOn: task.dependsOn,
+                expectedFiles: task.handoff?.expectedFiles,
+                verifyCommand: task.handoff?.verifyCommand,
+                handoffNotes: task.handoff?.handoffNotes,
+              }
+            : {}),
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        task.peer,
+      );
+      this.stateStore.updateTask(task.id, {
+        engineFailure: {
+          ...task.engineFailure!,
+          reassignedTo: started.task.id,
+        },
+      });
+      return started;
+    } finally {
+      this.reassigning.delete(task.id);
+    }
   }
 
   // -------------------- Colleague questions, handoffs and closing summaries --------------------

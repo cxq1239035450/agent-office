@@ -20,6 +20,10 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   DispatchTaskRequest,
+  GoalHistoryPage,
+  GoalListItem,
+  GoalListPage,
+  RoomConfig,
   ApprovalRequest,
   ApprovalStatus,
   TaskDetailResponse,
@@ -142,6 +146,20 @@ const SCHEMA_MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
   },
   (db) => addMissingColumns(db, 'tasks', ['peer_json']),
   (db) => addMissingColumns(db, 'tasks', ['engine_failure_json']),
+  (db) => {
+    // Existing root tasks already represent one user goal each. Never infer a link from
+    // a reused CLI session, a similar prompt or a shared branch.
+    addMissingColumns(db, 'tasks', ['goal_id']);
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_tasks_goal_activity ON tasks(created_at)
+        WHERE parent_task_id IS NULL AND review_of IS NULL AND rework_of IS NULL
+          AND route_mode <> 'delegated';
+      CREATE INDEX IF NOT EXISTS idx_tasks_room_goal_created
+        ON tasks(room_id, goal_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_tasks_room_origin
+        ON tasks(room_id, COALESCE(review_of, rework_of, parent_task_id, goal_id));
+    `);
+  },
 ];
 
 /** Schema version this build writes to `PRAGMA user_version`. */
@@ -523,8 +541,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
           heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json,
-          depends_on, report, handoff_json, changed_files_json, collaboration_json, integrated_from_json, dispatch_json, started_at, peer_json, engine_failure_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          depends_on, report, handoff_json, changed_files_json, collaboration_json, integrated_from_json, dispatch_json, started_at, peer_json, engine_failure_json, goal_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       task.id,
       task.roomId,
@@ -560,6 +578,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       task.status === 'queued' ? null : task.createdAt,
       task.peer ? JSON.stringify(task.peer) : null,
       task.engineFailure ? JSON.stringify(task.engineFailure) : null,
+      task.goalId ?? null,
     );
     this.changed();
     return task;
@@ -670,6 +689,164 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     const row = this.stmt('SELECT * FROM tasks WHERE id = ?').get(taskId) as
       Record<string, unknown> | undefined;
     return row ? this.mapTaskRow(row) : undefined;
+  }
+
+  /** The sidebar searches user instructions only. No logs or generated prompts enter the index. */
+  listGoals(
+    rooms: readonly RoomConfig[],
+    query: string,
+    limit: number,
+    before?: string,
+  ): GoalListPage {
+    if (!rooms.length) return { items: [] };
+    const term = query.trim().toLowerCase();
+    const scope = rooms.map((room) => ({
+      id: room.id,
+      match: Boolean(term && room.name.toLowerCase().includes(term)),
+    }));
+    // Walk the partial index newest first. Stop when we have one page of
+    // distinct goals, counting replies only for the visible rows. Search all
+    // turns for matches before choosing the latest instruction of each goal.
+    const rows = this.stmt(
+      `
+      WITH visible AS (
+        SELECT json_extract(value, '$.id') AS room_id,
+               json_extract(value, '$.match') AS matches
+        FROM json_each(?)
+      )
+      SELECT root.id, root.room_id, root.agent_id, root.agent_name, substr(root.prompt, 1, 240) AS title,
+             last.id AS last_id, last.created_at, last.status,
+             1 + (SELECT count(*) FROM tasks reply
+                  WHERE reply.room_id = root.room_id AND reply.goal_id = root.id) AS total
+      FROM tasks last INDEXED BY idx_tasks_goal_activity
+      JOIN tasks root ON root.id = COALESCE(last.goal_id, last.id) AND root.room_id = last.room_id
+      WHERE last.parent_task_id IS NULL AND last.review_of IS NULL AND last.rework_of IS NULL
+        AND last.route_mode <> 'delegated'
+        AND last.room_id IN (SELECT room_id FROM visible)
+        AND (? IS NULL OR (last.created_at, last.rowid) < (SELECT created_at, rowid FROM tasks WHERE id = ?))
+        AND (? = '' OR (last.room_id, COALESCE(last.goal_id, last.id)) IN (
+          SELECT t.room_id, COALESCE(t.goal_id, t.id)
+          FROM visible v JOIN tasks t ON t.room_id = v.room_id
+          WHERE t.parent_task_id IS NULL AND t.review_of IS NULL AND t.rework_of IS NULL
+            AND t.route_mode <> 'delegated'
+            AND (v.matches OR instr(lower(t.prompt), ?) OR instr(lower(t.agent_name), ?))
+        ))
+        AND (last.created_at, last.rowid) >= (root.created_at, root.rowid)
+        AND NOT EXISTS (
+          SELECT 1 FROM tasks newer
+          WHERE newer.room_id = root.room_id AND newer.goal_id = root.id
+            AND (newer.created_at, newer.rowid) > (last.created_at, last.rowid)
+        )
+      ORDER BY last.created_at DESC, last.rowid DESC LIMIT ?
+    `,
+    ).all(
+      JSON.stringify(scope),
+      before ?? null,
+      before ?? null,
+      term,
+      term,
+      term,
+      limit + 1,
+    );
+    const items: GoalListItem[] = rows.slice(0, limit).map((row) => ({
+      id: String(row.id),
+      roomId: String(row.room_id),
+      agentId: String(row.agent_id),
+      agentName: String(row.agent_name),
+      prompt: String(row.title).replace(/\s+/g, ' ').trim(),
+      latestId: String(row.last_id),
+      latestAt: String(row.created_at),
+      status: String(row.status) as TaskStatus,
+      turnCount: Number(row.total),
+    }));
+    return {
+      items,
+      before: rows.length > limit ? items.at(-1)?.latestId : undefined,
+    };
+  }
+
+  /** The lead's general chat can only pick up direct assignments made in general chat. */
+  recentMemberTurns(roomId: string, limit: number): TaskRecord[] {
+    return this.stmt(
+      `
+      SELECT * FROM tasks
+      WHERE room_id = ? AND parent_task_id IS NULL AND review_of IS NULL AND rework_of IS NULL
+        AND goal_id IS NULL AND route_mode <> 'delegated'
+        AND COALESCE(json_extract(dispatch_json, '$.newGoal'), 0) = 0
+      ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `,
+    )
+      .all(roomId, limit)
+      .map((row) => this.mapTaskRow(row));
+  }
+
+  /** Find the scoped user instruction behind an assignment, callback or review.
+   * Keep this inherited context separate from the links used for routing and approvals. */
+  enclosingGoalTurn(roomId: string, sourceId: string): string | undefined {
+    const row = this.stmt(
+      `
+      WITH RECURSIVE sources(id) AS (
+        SELECT id FROM tasks WHERE room_id = ? AND id = ?
+        UNION
+        SELECT COALESCE(t.review_of,t.rework_of,t.parent_task_id)
+        FROM sources s JOIN tasks t ON s.id = t.id AND t.room_id = ?
+      )
+      SELECT t.id FROM sources s JOIN tasks t ON t.id = s.id
+      WHERE t.room_id = ? AND (t.goal_id IS NOT NULL OR json_extract(t.dispatch_json, '$.newGoal') = 1)
+      LIMIT 1
+    `,
+    ).get(roomId, sourceId, roomId, roomId);
+    return row ? String(row.id) : undefined;
+  }
+
+  /** Traverse real links only, always constrained by room. UNION also terminates malformed cycles. */
+  goalHistory(
+    root: TaskRecord,
+    limit: number,
+    before?: string,
+  ): GoalHistoryPage {
+    const rows = this.stmt(
+      `
+      WITH RECURSIVE members(id) AS (
+        SELECT id FROM tasks WHERE room_id = ? AND id = ?
+        UNION
+        -- Drive the lookup from each parent. Unary + removes the TEXT affinity
+        -- so SQLite can use both columns of the expression index, without coercing the id.
+        SELECT t.id FROM members m CROSS JOIN tasks t
+          ON t.room_id = ? AND COALESCE(t.review_of,t.rework_of,t.parent_task_id,t.goal_id) = +m.id
+      )
+      SELECT t.* FROM members m JOIN tasks t ON t.id = m.id
+      WHERE t.id <> ? AND (? IS NULL OR (t.created_at,t.rowid) <
+        (SELECT created_at,rowid FROM tasks WHERE id = ? AND id IN (SELECT id FROM members)))
+      ORDER BY t.created_at DESC,t.rowid DESC LIMIT ?
+    `,
+    ).all(
+      root.roomId,
+      root.id,
+      root.roomId,
+      root.id,
+      before ?? null,
+      before ?? null,
+      limit + 1,
+    );
+    const tasks = rows.slice(0, limit).map((row) => this.mapTaskRow(row));
+    const cursor = rows.length > limit ? tasks.at(-1)?.id : undefined;
+    return { tasks: [root, ...tasks.reverse()], before: cursor };
+  }
+
+  /** A queued reply must never see instructions submitted later, even within the same millisecond. */
+  previousGoalTurns(task: TaskRecord): TaskRecord[] {
+    if (!task.goalId) return [];
+    return this.stmt(
+      `
+      SELECT * FROM tasks WHERE room_id = ? AND goal_id = ?
+        AND rowid < (SELECT rowid FROM tasks WHERE id = ?)
+      ORDER BY rowid DESC LIMIT 3
+    `,
+    )
+      .all(task.roomId, task.goalId, task.id)
+      .map((row) => this.mapTaskRow(row))
+      .reverse();
   }
 
   listRoomTasks(roomId: string, limit = 50, agentId?: string): TaskRecord[] {
@@ -1612,6 +1789,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       review: row.review_json ? JSON.parse(String(row.review_json)) : undefined,
       routeMode: row.route_mode as TaskRecord['routeMode'],
       parentTaskId: row.parent_task_id ? String(row.parent_task_id) : undefined,
+      goalId: row.goal_id ? String(row.goal_id) : undefined,
       mandate: row.mandate ? String(row.mandate) : undefined,
       prompt: String(row.prompt),
       status: row.status as TaskStatus,
@@ -1672,5 +1850,5 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
 /** Only inputs not already on TaskRecord. The signature binds them to the original execution profile. */
 export type SavedDispatch = Pick<
   DispatchTaskRequest,
-  'isolateWorktree' | 'autoWakeLead' | 'collaboration'
+  'isolateWorktree' | 'autoWakeLead' | 'collaboration' | 'newGoal'
 > & { signature: string };

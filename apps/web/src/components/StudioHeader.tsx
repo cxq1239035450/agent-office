@@ -10,7 +10,7 @@ import type { HealthResponse } from "../api/client";
 import { ENGINE_IDS, ENGINE_LABELS } from "../engines";
 import { approvalPolicyLabel } from "./ApprovalPolicyMenu";
 import { Icon } from "./Icon";
-import { PanelsTopLeft } from "lucide-react";
+import { ArrowLeft, PanelsTopLeft } from "lucide-react";
 import { Button } from "./ui/button";
 import { EngineDiagnostics, describeProbe } from "./EngineDiagnostics";
 import "../styles/lanMobile.css";
@@ -22,6 +22,8 @@ interface Props {
   connection: string;
   folderPath?: string;
   workspaceLabel?: string;
+  goalTitle?: string;
+  onExitGoal: () => void;
   approvalPolicy?: ApprovalPolicy;
   leftCollapsed: boolean;
   onToggleLeft: () => void;
@@ -45,6 +47,8 @@ export function StudioHeader({
   connection,
   folderPath,
   workspaceLabel,
+  goalTitle,
+  onExitGoal,
   approvalPolicy,
   leftCollapsed,
   onToggleLeft,
@@ -101,6 +105,25 @@ export function StudioHeader({
           >
             <Icon name="panel-left" size={16} />
           </Button>
+        </div>
+        <div className="header-context">
+          {goalTitle && (
+            <>
+              <button
+                type="button"
+                className="goal-back"
+                onClick={onExitGoal}
+                aria-label="返回全部对话"
+                title="返回全部对话，开始其他目标"
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+                <span>全部对话</span>
+              </button>
+              <strong className="goal-title" title={goalTitle}>
+                {goalTitle}
+              </strong>
+            </>
+          )}
         </div>
         <div className="header-actions" role="group" aria-label="工作台操作">
           <Button

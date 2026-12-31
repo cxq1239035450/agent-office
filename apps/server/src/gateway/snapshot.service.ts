@@ -76,6 +76,14 @@ export class SnapshotService implements OnModuleInit, OnModuleDestroy {
     // A quiet reviewer's latest task can point outside the 50 most recent turns.
     // Include the reviewed version and its original assignment for the usual one repair.
     for (const task of tasks.slice()) {
+      // A follow-up should remain discoverable even if its original goal predates the window.
+      if (task.goalId && !byId.has(task.goalId)) {
+        const goal = this.store.getTask(task.goalId);
+        if (goal?.roomId === task.roomId && !goal.goalId) {
+          byId.set(goal.id, goal);
+          tasks.push(goal);
+        }
+      }
       let source = task;
       for (let depth = 0; depth < 2; depth++) {
         const id = source.reviewOf ?? source.reworkOf;

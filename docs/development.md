@@ -31,6 +31,8 @@ On a fresh Linux runner, install the browser dependencies with `pnpm exec playwr
 
 Browser tests launch the production NestJS server on an ephemeral loopback port. Each test owns its SQLite database and project. Only the CLI adapter and browser notification delivery are simulated. Tests use the real WebSocket connection, approval actions, restart lifecycle and Git operations. No application endpoint enables the test adapter. Chromium traces and screenshots are retained under `test-results/` on failure.
 
+Run `pnpm exec playwright test tests/e2e/goals.spec.mjs` after `pnpm build:e2e` to check goal navigation, cross-member follow-ups, draft isolation, narrow screens and history after restart. The preview test in `office.spec.mjs` opens a sample goal for the workbench screenshot.
+
 Desktop tests open a real Electron window. They intercept the final OS notification and badge delivery to check the payload and simulate a click without displaying a real notification. Set `AGENT_OFFICE_TEST_EXECUTABLE` to an unpacked packaged executable and run `node --test tests/desktop/*.test.mjs` to test a specific build. The terminal suite can also point at the bundled server by setting `AGENT_OFFICE_TEST_BUNDLE=1` before running
 
 ```sh
@@ -51,11 +53,14 @@ The [runtime service](../apps/server/src/runtime/runtime.service.ts) exposes the
 | Module                                                                      | Responsibility                                                                            |
 | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [DispatchPlanner](../apps/server/src/runtime/dispatch-plan.ts)              | Validate the assignment, resolve its parent and derive collaboration settings             |
+| [Goal history](../apps/server/src/runtime/goal-thread.ts)                   | Validate the original user instruction and bound the context passed to a follow-up        |
 | [DispatchDependencies](../apps/server/src/runtime/dispatch-dependencies.ts) | Wait for accepted upstream work without holding a worker slot                             |
 | [DispatchWorkspace](../apps/server/src/runtime/dispatch-workspace.ts)       | Prepare or verify the checkout and project dependencies                                   |
 | [TaskExecution](../apps/server/src/runtime/task-execution.ts)               | Stream output, checkpoint the session, inspect changes, close logs and persist the result |
 | [DispatchRestart](../apps/server/src/runtime/dispatch-restart.ts)           | Check the saved assignment and claim an interrupted row before any async continuation     |
 | [Engine registry](../apps/server/src/runtime/engine-registry.ts)            | Construct CLI adapters and run bounded, sanitized probes                                  |
+
+A request with `newGoal: true` starts an independent conversation. A follow-up provides the original user task's `goalId` in that workspace. The planner derives the owning turn for callbacks and delegated work. These runs leave the general member session untouched. Worktrees with unmerged changes remain attached to their own tasks. The sidebar searches user instructions and loads older goals independently of the WebSocket snapshot.
 
 After restart only a never-started row with verified settings can be returned to the queue automatically. A previously running row retains its task ID, log, session ID when known and workspace reference. Resuming ordinary work checks the original assignment and branch. Continuing a managed collaboration starts a new trace. The pipeline can reuse verified prior stages. Approval requests from a previous process cannot authorize a new action.
 

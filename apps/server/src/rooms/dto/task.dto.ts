@@ -57,6 +57,15 @@ export class DispatchTaskDto implements DispatchTaskRequest {
   parentTaskId?: string;
 
   @IsOptional()
+  @IsBoolean()
+  newGoal?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  goalId?: string;
+
+  @IsOptional()
   @IsString()
   mandate?: string;
 

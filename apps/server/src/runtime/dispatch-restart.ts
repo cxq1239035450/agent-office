@@ -70,6 +70,7 @@ export function saveDispatch({
   return {
     signature: signature(room, agent, collaboration),
     isolateWorktree: dto.isolateWorktree,
+    newGoal: dto.newGoal,
     autoWakeLead: dto.autoWakeLead,
     collaboration: dto.collaboration,
   };
@@ -170,6 +171,8 @@ export class DispatchRestart {
       mandate: task.mandate,
       routeMode: task.routeMode,
       parentTaskId: task.parentTaskId,
+      goalId: task.goalId,
+      newGoal: saved?.newGoal,
       ...task.handoff,
       dependsOn: task.dependsOn,
       collaboration,
@@ -212,6 +215,9 @@ export class DispatchRestart {
         const pipeline = archived.collaboration?.pipeline;
         const result = await this.requeue(room, agent, {
           ...dto,
+          // A replacement controller starts a new execution, not a second goal.
+          goalId: task.goalId ?? (dto.newGoal ? task.id : undefined),
+          newGoal: undefined,
           sessionId: undefined,
           collaboration: pipeline
             ? { ...pipeline, resumeFrom: task.id }

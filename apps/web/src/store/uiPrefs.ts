@@ -28,7 +28,7 @@ interface UiPrefsState {
   sort: SidebarSort;
   /** Room ids in the user's drag order, used when `sort` is `custom`. */
   order: string[];
-  /** `roomId:agentId` → ISO time the member's results were last viewed. */
+  /** Per-member and per-goal read markers. Values are result completion timestamps. */
   seen: Record<string, string>;
   /** Results completed before the first launch never count as unread. */
   seenSince: string;

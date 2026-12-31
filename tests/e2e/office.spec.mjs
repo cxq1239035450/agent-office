@@ -37,6 +37,13 @@ test('read-only preview switches views and leaves the database untouched', async
   await capture(page, 'building');
   await button(page, '2D 办公室').click();
   await button(page, '返回工作台').click();
+  await button(page, /优化首页工作台布局/)
+    .first()
+    .click();
+  const thread = page.getByLabel('目标对话', { exact: true });
+  await expect(thread).toContainText('蜂巢协作');
+  await expect(thread).toContainText('校验接口契约与构建资源同步');
+  await expect(button(page, '新目标').first()).toBeDisabled();
   await capture(page, 'workbench');
   await button(page, '退出预览').first().click();
   await expect(button(page, '新建工作区').first()).toBeEnabled();

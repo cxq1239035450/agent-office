@@ -75,9 +75,14 @@ interface Props {
   preview: boolean;
   /** Only successful submissions from this member's own composer follow a new turn. */
   submittedTaskId?: string;
-  /** An explicit sidebar selection should reveal a turn once, even from a filtered transcript. */
-  recentTurn?: { taskId: string };
-  onRecentShown?: () => void;
+  /** A goal includes every recipient and its own paged history, separate from member chat. */
+  thread?: {
+    newGoal: boolean;
+    loading: boolean;
+    error: boolean;
+    hasMore: boolean;
+    loadMore: () => void;
+  };
   terminalActive: boolean;
   onTerminalChange: (active: boolean) => void;
   loading: boolean;
@@ -102,6 +107,7 @@ interface Props {
   onOffice: () => void;
   onFeedback: () => void;
   onOpenTask: (id: string) => void;
+  onContinueGoal?: (task: TaskRecord) => void;
 }
 
 const portrait = (a: AgentProfile) =>
@@ -119,6 +125,7 @@ function ConversationStart({
   preview,
   prompts,
   history,
+  thread,
   onLoadHistory,
   onSelect,
   onAddSpecialist,
@@ -161,7 +168,9 @@ function ConversationStart({
               variant="ghost"
               className="h-auto px-0"
               title={member.name}
-              aria-label={`切换到${member.name}`}
+              aria-label={
+                thread?.newGoal ? `发给${member.name}` : `切换到${member.name}`
+              }
               onClick={() => onSelect(member.id)}
             >
               <Character id={portrait(member)} size={62} />
@@ -171,14 +180,16 @@ function ConversationStart({
       </div>
       <div className="w-full">
         <h2 className="text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
-          与{agent.name}对话
+          {thread?.newGoal ? "这次要完成什么？" : `与${agent.name}对话`}
         </h2>
         <p className="mt-2 text-sm text-muted-foreground [overflow-wrap:anywhere]">
-          {agent.id === room.leadAgentId
-            ? others.length
-              ? `主管可以协调 ${room.agents.length - 1} 位专员共同完成任务`
-              : "直接发送任务给主管，或一键组建多专员协作小队"
-            : "指令将直接发送给这位成员"}
+          {thread?.newGoal
+            ? `在「${room.name}」开始独立对话。交给主管，或用 @ 指定成员。`
+            : agent.id === room.leadAgentId
+              ? others.length
+                ? `主管可以协调 ${room.agents.length - 1} 位专员共同完成任务`
+                : "直接发送任务给主管，或一键组建多专员协作小队"
+              : "指令将直接发送给这位成员"}
         </p>
       </div>
       {isSoloLead && onRefreshRoom && (
@@ -234,7 +245,7 @@ function ConversationStart({
           <LayoutGrid aria-hidden="true" />
           进入 2D 办公室
         </Button>
-        {!preview && history !== "empty" && (
+        {!preview && !thread && history !== "empty" && (
           <Button
             type="button"
             variant="ghost"
@@ -252,7 +263,7 @@ function ConversationStart({
           </Button>
         )}
       </div>
-      {!preview && history === "empty" && (
+      {!preview && !thread && history === "empty" && (
         <p className="text-xs text-muted-foreground" role="status">
           这位成员还没有历史对话
         </p>
@@ -319,6 +330,7 @@ export function MemberWorkbench(props: Props) {
     room,
     agent,
     tasks,
+    thread,
     preview,
     loading,
     approvals = NO_APPROVALS,
@@ -344,9 +356,17 @@ export function MemberWorkbench(props: Props) {
   };
 
   const [older, setOlder] = useState<TaskRecord[] | null>(null);
-  const [historyState, setHistoryState] = useState<
+  const [memberHistory, setHistoryState] = useState<
     "idle" | "loading" | "error"
   >("idle");
+  const historyState = thread
+    ? thread.loading
+      ? "loading"
+      : thread.error
+        ? "error"
+        : "idle"
+    : memberHistory;
+  const scoped = Boolean(thread);
   const historyRequest = useRef<Promise<TaskRecord[]> | null>(null);
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -355,11 +375,12 @@ export function MemberWorkbench(props: Props) {
   const searchInput = useRef<HTMLInputElement>(null);
 
   const [byId, all, childrenByParent, agentsById] = useMemo(() => {
-    const source = preview
-      ? sampleTasks(room)
-      : older
-        ? mergeTasks(tasks, older)
-        : tasks;
+    const source =
+      preview && !scoped
+        ? sampleTasks(room)
+        : older
+          ? mergeTasks(tasks, older)
+          : tasks;
     const byId = new Map(source.map((task) => [task.id, task]));
     const agentsById = new Map(room.agents.map((a) => [a.id, a]));
     const childrenByParent = groupDelegations(source, room.id);
@@ -368,16 +389,18 @@ export function MemberWorkbench(props: Props) {
       .filter(
         (task) =>
           task.roomId === room.id &&
-          (task.agentId === agent?.id ||
-            (agent?.id === room.leadAgentId &&
-              task.routeMode === "pass_through" &&
-              !task.parentTaskId &&
-              !task.reviewOf &&
-              !task.reworkOf)),
+          (scoped
+            ? task.routeMode !== "delegated" && !task.reviewOf && !task.reworkOf
+            : task.agentId === agent?.id ||
+              (agent?.id === room.leadAgentId &&
+                task.routeMode === "pass_through" &&
+                !task.parentTaskId &&
+                !task.reviewOf &&
+                !task.reworkOf)),
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return [byId, all, childrenByParent, agentsById] as const;
-  }, [room, agent, tasks, older, preview]);
+  }, [room, agent, tasks, older, preview, scoped]);
 
   const isSpecialist = Boolean(agent && agent.id !== room.leadAgentId);
   const leadAgent = agentsById.get(room.leadAgentId);
@@ -394,20 +417,6 @@ export function MemberWorkbench(props: Props) {
     return undefined;
   }, [isSpecialist, all, byId]);
 
-  const { recentTurn, onRecentShown } = props;
-  const [appliedTurn, setAppliedTurn] = useState<Props["recentTurn"]>();
-  // Reset a filtered transcript before committing it. The layout effect only needs to scroll.
-  if (recentTurn && recentTurn !== appliedTurn) {
-    const index = all.findIndex((task) => task.id === recentTurn.taskId);
-    if (index >= 0) {
-      setAppliedTurn(recentTurn);
-      setSearchOpen(false);
-      setQuery("");
-      setFilter("all");
-      setVisible(Math.max(visible, all.length - index));
-    }
-  }
-
   const filtering = searchOpen && (query.trim() !== "" || filter !== "all");
   const turns = useMemo(
     () =>
@@ -421,11 +430,15 @@ export function MemberWorkbench(props: Props) {
       preview || !agent
         ? new Map<string, ApprovalRequest[]>()
         : assignApprovals(
-            approvals.filter((approval) => approval.roomId === room.id),
+            approvals.filter(
+              (approval) =>
+                approval.roomId === room.id &&
+                (!scoped || (!!approval.taskId && byId.has(approval.taskId))),
+            ),
             turns,
-            agent.id === room.leadAgentId ? "" : agent.id,
+            scoped || agent.id === room.leadAgentId ? "" : agent.id,
           ),
-    [approvals, turns, agent, room.id, room.leadAgentId, preview],
+    [approvals, turns, agent, room.id, room.leadAgentId, preview, scoped, byId],
   );
   const looseApprovals = turnApprovals.get("");
   const queued = all.filter((task) => task.status === "queued").length;
@@ -435,6 +448,10 @@ export function MemberWorkbench(props: Props) {
 
   function loadHistory() {
     if (!agent || preview || historyState === "loading") return;
+    if (thread) {
+      if (thread.hasMore || thread.error) thread.loadMore();
+      return;
+    }
     setHistoryState("loading");
     const pending = api.listTasks(room.id, HISTORY_LIMIT, {
       agentId: agent.id,
@@ -480,7 +497,7 @@ export function MemberWorkbench(props: Props) {
     }
     setSearchOpen(true);
     // The snapshot only holds recent turns; a search should also reach the stored history.
-    if (!preview && !older) loadHistory();
+    if (!preview && !older && !thread) loadHistory();
   }
   useEffect(() => {
     if (searchOpen) searchInput.current?.focus();
@@ -542,40 +559,6 @@ export function MemberWorkbench(props: Props) {
     anchor.current = null;
   }, [turns.length, historyState]);
 
-  useLayoutEffect(() => {
-    const scroller = feed.current;
-    if (!recentTurn || !scroller || showTerminal) return;
-    if (appliedTurn !== recentTurn) {
-      if (!props.loading) onRecentShown?.();
-      return;
-    }
-    anchor.current = null;
-    follow.current = false;
-    const row = Array.from(
-      scroller.querySelectorAll<HTMLElement>("[data-task-id]"),
-    ).find((el) => el.dataset.taskId === recentTurn.taskId);
-    if (row) {
-      scroller.scrollTop +=
-        row.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top -
-        12;
-      follow.current =
-        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
-      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        row
-          .querySelector(".bench-prompt")
-          ?.animate(
-            [
-              { boxShadow: "0 0 0 3px var(--accent-soft)" },
-              { boxShadow: "0 0 0 0 transparent" },
-            ],
-            { duration: 1200, easing: "ease-out" },
-          );
-      }
-    }
-    onRecentShown?.();
-  }, [recentTurn, appliedTurn, onRecentShown, showTerminal, props.loading]);
-
   const newest = all[all.length - 1];
   const newestKey = newest ? `${newest.id}:${newest.status}` : "";
   const lastNewestKey = useRef(newestKey);
@@ -586,12 +569,16 @@ export function MemberWorkbench(props: Props) {
   }, [newestKey]);
 
   const canLoadEarlier =
-    !preview && !filtering && (all.length > visible || !older);
+    !preview &&
+    !filtering &&
+    (all.length > visible ||
+      (thread ? thread.hasMore || thread.error : !older));
   const handlers = {
     onOpenTask,
     engines: props.engines,
     onTasksChanged: props.onTasksChanged,
     onReuse: insertPrompt,
+    onContinueGoal: props.onContinueGoal,
     onSelectAgent: props.onSelect,
     onInspectDiff,
     onMergeWorktree,
@@ -797,6 +784,17 @@ export function MemberWorkbench(props: Props) {
               </button>
             ))}
           </div>
+          {filtering && thread && (thread.hasMore || thread.error) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={thread.loading}
+              onClick={thread.loadMore}
+            >
+              {thread.error ? "重试" : "搜索更早的对话"}
+            </Button>
+          )}
           <span className="bench-search-count" role="status">
             {historyState === "loading"
               ? "正在读取历史…"
@@ -863,7 +861,9 @@ export function MemberWorkbench(props: Props) {
           <div
             ref={transcript}
             className="bench-transcript mx-auto w-full max-w-3xl px-4 py-2 sm:px-7"
-            aria-label={filtering ? "搜索结果" : "最近对话"}
+            aria-label={
+              filtering ? "搜索结果" : scoped ? "目标对话" : "最近对话"
+            }
           >
             {isSpecialist && delegatedContext && leadAgent && (
               <div className="bench-delegated-pill-row">
@@ -919,7 +919,7 @@ export function MemberWorkbench(props: Props) {
                 byId={byId}
                 agentsById={agentsById}
                 delegatedChildren={
-                  agent?.id === room.leadAgentId
+                  scoped || agent?.id === room.leadAgentId
                     ? childrenByParent.get(task.id)
                     : undefined
                 }
@@ -953,6 +953,15 @@ export function MemberWorkbench(props: Props) {
           <p className="m-auto text-sm text-muted-foreground" role="status">
             {historyState === "loading" ? "正在读取历史…" : "没有匹配的对话"}
           </p>
+        ) : thread?.error ? (
+          <Button
+            type="button"
+            className="m-auto"
+            variant="outline"
+            onClick={thread.loadMore}
+          >
+            读取目标失败，重试
+          </Button>
         ) : loading && !preview ? (
           <p className="m-auto text-muted-foreground" role="status">
             正在加载对话…

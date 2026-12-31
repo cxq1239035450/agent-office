@@ -177,11 +177,11 @@ export function filterTurns(
   });
 }
 
-/** Instructions the user typed for one member, newest first and without repeats. */
+/** Recall only human turns for a member or an explicit goal, across its recipients. */
 export function promptHistory(
   tasks: readonly TaskRecord[],
   roomId: string,
-  agentId: string,
+  target: string | { goalId: string },
   limit = 30,
 ): string[] {
   const seen = new Set<string>();
@@ -189,7 +189,11 @@ export function promptHistory(
   const own = tasks
     .filter(
       (task) =>
-        task.roomId === roomId && task.agentId === agentId && !turnOrigin(task),
+        task.roomId === roomId &&
+        !turnOrigin(task) &&
+        (typeof target === 'string'
+          ? task.agentId === target
+          : !task.parentTaskId && (task.goalId ?? task.id) === target.goalId),
     )
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   for (const task of own) {

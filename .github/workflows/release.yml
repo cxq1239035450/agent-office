@@ -114,14 +114,20 @@ jobs:
           ls -lh
           test "$(find . -type f | wc -l)" -eq "${#expected[@]}"
           homepage="$(node -p 'require("../apps/desktop/package.json").homepage')"
+          # The quick starts must also work before a tag has published assets.
+          for doc in README.md README.en.md; do
+            if ! grep -Fq -- "]($homepage/releases)" "../$doc"; then
+              echo "::error file=$doc::Missing link to the releases page"
+              exit 1
+            fi
+          done
+          notes="docs/releases/$tag.md"
           for asset in "${expected[@]}"; do
             test -s "$asset" || { echo "::error::Missing binary $asset"; exit 1; }
-            for doc in README.md README.en.md "docs/releases/$tag.md"; do
-              if ! grep -Fq -- "]($homepage/releases/download/$tag/$asset)" "../$doc"; then
-                echo "::error file=$doc::Missing download link for $asset"
-                exit 1
-              fi
-            done
+            if ! grep -Fq -- "]($homepage/releases/download/$tag/$asset)" "../$notes"; then
+              echo "::error file=$notes::Missing download link for $asset"
+              exit 1
+            fi
           done
           sha256sum "${expected[@]}" > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt

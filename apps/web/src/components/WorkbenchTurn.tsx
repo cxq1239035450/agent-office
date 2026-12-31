@@ -14,6 +14,7 @@ import {
   Copy,
   GitBranch,
   Link2,
+  MessageCircleReply,
   Pencil,
   RotateCcw,
   Square,
@@ -71,6 +72,7 @@ export interface TurnHandlers {
   onOpenTask: (id: string) => void;
   /** Puts an earlier instruction back into the composer. */
   onReuse: (prompt: string) => void;
+  onContinueGoal?: (task: TaskRecord) => void;
   onSelectAgent?: (agentId: string) => void;
   onInspectDiff?: (taskId: string) => void;
   onMergeWorktree?: (taskId: string) => Promise<void> | void;
@@ -220,6 +222,7 @@ export function WorkbenchTurn({
   approvalNotes,
   onOpenTask,
   onReuse,
+  onContinueGoal,
   onSelectAgent,
   onInspectDiff,
   onMergeWorktree,
@@ -234,6 +237,7 @@ export function WorkbenchTurn({
   const runtime = useAgentRuntime(live ? task.roomId : undefined, task.agentId);
   const step =
     runtime?.taskId === task.id ? liveStep(task, runtime) : undefined;
+  const threadRoot = task.goalId ? byId.get(task.goalId) : task;
   const result = taskResult(task, byId);
   const origin = turnOrigin(task);
   const goal = taskGoal(task, byId);
@@ -241,8 +245,7 @@ export function WorkbenchTurn({
   const duration = turnDuration(task, now);
   const handoff = active ? undefined : reviewHandoff(task);
   const upstreamDeps = resolveUpstreamDeps(task, byId);
-  const peerChildren =
-    delegatedChildren?.filter((child) => child.peer) ?? [];
+  const peerChildren = delegatedChildren?.filter((child) => child.peer) ?? [];
   const parentTask = task.parentTaskId
     ? byId.get(task.parentTaskId)
     : undefined;
@@ -288,15 +291,17 @@ export function WorkbenchTurn({
               {agent.name}
             </strong>
             <EngineTag task={task} />
-            {threadAgentId && task.agentId !== threadAgentId && onSelectAgent && (
-              <button
-                type="button"
-                className="flow-recipient"
-                onClick={() => onSelectAgent(task.agentId)}
-              >
-                发给 {agent.name}
-              </button>
-            )}
+            {threadAgentId &&
+              task.agentId !== threadAgentId &&
+              onSelectAgent && (
+                <button
+                  type="button"
+                  className="flow-recipient"
+                  onClick={() => onSelectAgent(task.agentId)}
+                >
+                  发给 {agent.name}
+                </button>
+              )}
             <TurnTime value={task.completedAt ?? task.createdAt} />
             <span
               className={
@@ -465,6 +470,21 @@ export function WorkbenchTurn({
                     task={task}
                     onChanged={onTasksChanged}
                   />
+                )}
+              {!origin &&
+                !task.parentTaskId &&
+                onContinueGoal &&
+                threadRoot && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    title="打开这个目标，带上之前的结果继续提问"
+                    onClick={() => onContinueGoal(threadRoot)}
+                  >
+                    <MessageCircleReply aria-hidden="true" />
+                    追问
+                  </Button>
                 )}
               {!origin && (
                 <Button

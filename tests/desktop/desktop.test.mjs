@@ -67,6 +67,21 @@ test(
     assert.match(page.url(), /^http:\/\/127\.0\.0\.1:\d+/);
     assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
 
+    // Use the embedded UI without contacting any model or submitting a task.
+    const button = (name) =>
+      page.getByRole('button', { name, exact: true }).first();
+    const composer = page.getByRole('textbox', { name: '给主管的任务' });
+    await composer.fill('普通成员草稿');
+    await button('新目标').click();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue('');
+    await composer.fill('桌面版的独立目标');
+    await button('返回全部对话').click();
+    await expect(composer).toHaveValue('普通成员草稿');
+    await button('新目标').click();
+    await expect(composer).toHaveValue('桌面版的独立目标');
+    await button('返回全部对话').click();
+
     // Stub the OS delivery boundary only. Exercise Electron's actual preload,
     // structured clone, IPC origin checks, notification construction and click.
     await application.evaluate(({ app, BrowserWindow, Notification }) => {

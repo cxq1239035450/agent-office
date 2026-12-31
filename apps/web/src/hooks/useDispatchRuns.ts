@@ -28,7 +28,7 @@ export function everyoneOptions(room: RoomConfig): CollaborationOptions {
 
 /**
  * Who a message goes to. `everyone` is sent to the lead with all specialists as the team, and
- * needs at least two of them; otherwise the choice falls back to the open thread's member.
+ * needs at least two of them. A stale selection must never silently redirect a private message.
  */
 export function resolveRecipient(
   room: RoomConfig,
@@ -36,13 +36,15 @@ export function resolveRecipient(
   recipient: string | undefined,
 ) {
   const lead = room.agents.find((a) => a.id === room.leadAgentId);
-  const everyone =
-    recipient === EVERYONE &&
-    Boolean(lead) &&
-    collaborationWorkers(room).length >= 2;
+  const everyone = recipient === EVERYONE;
+  if (everyone && (!lead || collaborationWorkers(room).length < 2))
+    throw new Error('全员协作至少需要两位专员，请重新选择收件人。');
   const receiver = everyone
-    ? lead!
-    : (room.agents.find((a) => a.id === recipient) ?? threadAgent);
+    ? lead
+    : recipient === undefined
+      ? threadAgent
+      : room.agents.find((a) => a.id === recipient);
+  if (!receiver) throw new Error('原收件人已离开工作区，请重新选择收件人。');
   return { receiver, everyone, direct: receiver.id !== lead?.id };
 }
 
@@ -57,6 +59,8 @@ interface Options {
    * specialist at once. Absent means the member whose thread is open.
    */
   recipient?: string;
+  /** null starts a fresh goal, undefined keeps the ordinary member conversation. */
+  goalId?: string | null;
   /** The workbench shows the new turn itself; other views need the receipt opened. */
   revealReceipt: boolean;
   room: RoomConfig | null;
@@ -75,6 +79,7 @@ export function useDispatchRuns({
   canSubmit,
   broadcast,
   recipient,
+  goalId,
   revealReceipt,
   room,
   agent,
@@ -142,6 +147,7 @@ export function useDispatchRuns({
           );
           const { task, queue } = await api.dispatchTask(room.id, receiver.id, {
             prompt: text,
+            ...(goalId === null ? { newGoal: true } : { goalId }),
             routeMode: direct ? 'pass_through' : 'router',
             ...(!direct
               ? {
@@ -166,6 +172,8 @@ export function useDispatchRuns({
             .filter(Boolean)
             .join('\n');
           setOutputs((v) => ({ ...v, [key]: receipt }));
+          onDispatched();
+          return goalId === null ? task : undefined;
         }
         onDispatched();
       } catch (e) {

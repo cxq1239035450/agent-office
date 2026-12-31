@@ -553,6 +553,114 @@ test('a lead that ended early is woken only after handed-over work settled too',
   assert.equal(f.leadCalls().length, 2);
 });
 
+test('independent goals and member chats never consume each other’s direct-work summaries', async (t) => {
+  const f = fixture(t);
+  f.impl.hold = () => false;
+  const general = await f.direct('web', '普通聊天里的登录页');
+  await f.settle(general);
+  const fresh = await f.start('lead', {
+    newGoal: true,
+    prompt: '只讨论邀请邮件',
+  });
+  await f.settle(fresh);
+  assert.equal(f.callOf(fresh).teamBrief, undefined);
+  const privateTask = await f.start('api', {
+    newGoal: true,
+    prompt: '独立的接口核对',
+  });
+  await f.settle(privateTask);
+  const reply = await f.start('lead', {
+    goalId: fresh.id,
+    prompt: '把这件事交给同事',
+  });
+  await f.settle(reply);
+  assert.match(f.callOf(reply).teamBrief, /只讨论邀请邮件/);
+  assert.doesNotMatch(f.callOf(reply).teamBrief, /登录页|独立的接口核对/);
+  const nextGeneral = await f.start('lead', { prompt: '普通任务有哪些进展' });
+  await f.settle(nextGeneral);
+  assert.match(f.callOf(nextGeneral).teamBrief, /普通聊天里的登录页/);
+  assert.doesNotMatch(
+    f.callOf(nextGeneral).teamBrief,
+    /邀请邮件|独立的接口核对/,
+  );
+});
+
+test('a lead summary cannot fall back to the general CLI session for a scoped assignment', async (t) => {
+  const f = fixture(t);
+  f.impl.hold = () => false;
+  f.impl.reply = (req) => ({
+    success: true,
+    output: '完成',
+    sessionId: req.taskId,
+  });
+  const chat = await f.start('lead', { prompt: '团队日常' });
+  await f.settle(chat);
+  const standalone = await f.start('web', {
+    prompt: '核对公开材料',
+    newGoal: true,
+  });
+  await f.settle(standalone);
+  const summary = await f.runtime.summarizeTask(f.room, standalone.id);
+  await f.settle(summary.task);
+  assert.equal(f.callOf(summary.task).sessionId, undefined);
+  assert.equal(f.callOf(summary.task).priorSummary, undefined);
+  assert.equal(f.store.getAgentSession('room', 'lead').sessionId, chat.id);
+  const related = f.runtime.goalHistory('room', standalone.id).tasks;
+  assert.deepEqual(
+    related.map((t) => t.id),
+    [standalone.id, summary.task.id],
+  );
+});
+
+test('an explicit goal reaches assigned work but stays out of a private consultation and general sessions', async (t) => {
+  const f = fixture(t);
+  f.impl.reply = (req) => ({
+    success: true,
+    output: '已完成',
+    sessionId: req.taskId,
+  });
+  const general = await f.direct('web', '其他项目会话');
+  await f.finish(general);
+  const first = await f.start('lead', {
+    newGoal: true,
+    prompt: '核对会员邀请入口',
+  });
+  await f.finish(first);
+  const next = await f.start('lead', {
+    goalId: first.id,
+    prompt: '请前端补充说明',
+  });
+  const worker = await f.start('web', {
+    prompt: '检查按钮',
+    routeMode: 'delegated',
+    parentTaskId: next.id,
+    autoWakeLead: false,
+  });
+  const call = f.callOf(worker);
+  assert.match(call.teamBrief, /核对会员邀请入口/);
+  assert.doesNotMatch(call.teamBrief, /其他项目会话/);
+  assert.equal(call.priorSummary, undefined);
+  assert.equal(call.sessionId, undefined);
+  const question = await f.peer('consult', worker, 'api', '接口返回什么枚举？');
+  const consult = await until(() => f.callOf(question.task));
+  assert.equal(consult.readOnlyReview, true);
+  assert.doesNotMatch(consult.prompt, /核对会员邀请入口/);
+  assert.equal(consult.teamBrief, undefined);
+  await f.finish(question.task);
+  await f.finish(worker);
+  await f.finish(next);
+  assert.equal(f.store.getAgentSession('room', 'web').sessionId, general.id);
+  assert.equal(f.store.getAgentSession('room', 'lead'), undefined);
+  assert.equal(f.store.enclosingGoalTurn('room', question.task.id), next.id);
+  assert.equal(f.store.enclosingGoalTurn('other', question.task.id), undefined);
+  const related = f.runtime
+    .goalHistory('room', first.id)
+    .tasks.map((t) => t.id);
+  for (const task of [first, next, worker, question.task])
+    assert.ok(related.includes(task.id));
+  assert.ok(!related.includes(general.id));
+});
+
 test('the lead next turn is told once what specialists did for the user directly', async (t) => {
   const f = fixture(t);
   f.impl.hold = () => false;

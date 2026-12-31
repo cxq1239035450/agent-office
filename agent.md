@@ -78,6 +78,7 @@ agent-office/
 │   │       │   ├── runtime.service.ts    # 运行时公共入口，连接审批、回执、协作与调度
 │   │       │   ├── task-dispatcher.ts    # 按成员与工作区占用、移交及释放执行槽位
 │   │       │   ├── dispatch-plan.ts      # 检查指令、成员和协作计划
+│   │       │   ├── goal-thread.ts        # 验证目标所属工作区，为追问组装有限的历史摘要
 │   │       │   ├── dispatch-dependencies.ts # 等待上游验收，等待阶段不占执行槽位
 │   │       │   ├── dispatch-workspace.ts # 准备隔离工作树与项目环境
 │   │       │   ├── task-execution.ts     # CLI 执行、会话记录、检查与收尾
@@ -111,7 +112,7 @@ agent-office/
 │   │       ├── game/                     # 楼层计算模型 (buildingModel.ts)、精灵映射与预览样板数据
 │   │       ├── store/draftStore.ts       # 指令栏未发送草稿（独立于 App 状态，输入时只重渲染指令栏）
 │   │       ├── hooks/                    # useOfficeConnection（WS 与快照）、usePanelCollapse（侧栏折叠）、useWorktreeActions（文件预览/Diff/合并/回滚）、
-│   │       │                             # useEventCallback（稳定回调，避免 memo 场景组件随 App 重渲染）
+│   │       │                             # useGoalThread（目标检索、分页和实时对话）、useEventCallback（稳定回调，避免 memo 场景组件随 App 重渲染）
 │   │       ├── components/               # 2.5D 大楼 (Building.tsx / BuildingStage.tsx)、9 工位场景 (StudioScene.tsx)、等轴测图元、
 │   │       │                             # 顶栏 (StudioHeader.tsx)、右侧抽屉 (InspectorDrawer.tsx)、指令栏 (FloatingCommandDock.tsx)、
 │   │       │                             # 审批卡片、任务时间线、Diff/文件预览弹窗、能力库等
@@ -218,6 +219,7 @@ agent-office/
    - 颜色、圆角、阴影优先复用 `styles/office.css` 与 `styles/studioHome.css` 中的 CSS 自定义属性（`--accent`、`--bg-panel`、`--border-subtle`、`--text-main` 等）。
 2. **核心交互不变量**：
    - 使用 Tailwind CSS 4 与现有样式变量，主题映射在 `styles/theme.css`。通用控件复用 `components/ui` 的 shadcn/ui 与 Radix 组件，图标使用 Lucide。保留原有表单与 SVG 默认样式。
+   - **目标对话**按工作区分组，使用 `goalId` 关联用户追问，`parentTaskId` 保留给协作流程。`newGoal` 和追问不复用成员的普通 CLI 会话。新目标、各目标和普通成员对话分别保存内存草稿。只读预览仅使用演示数据。
    - **工作台和 2D 办公室**共用选中成员与草稿。点击侧栏成员进入工作台，点击工位名牌切换沟通对象。点击人物仅播放抽鞭反馈，双击不切换对象或打开详情。
    - **常驻终端**由服务端按工作区与成员持有，`/ws/terminal` 只绑定一个成员。界面卸载只分离连接，恢复时不自动启动新进程。终端独立于 `RuntimeService` 的派单、复查和会话记录。桌面终端凭证仅通过受信任的主窗口 IPC 获取，不可写入自动派单环境或项目配置。打包时同时保留 NestJS 的 WebSocket 模块、独立终端宿主和 node-pty 原生文件。
    - **大楼总览视图**：底部输入框固定面向全楼所有工作区主管群发（调用 `POST /api/rooms/broadcast`）。

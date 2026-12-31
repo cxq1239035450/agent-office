@@ -10,6 +10,7 @@ import type {
 import type { StateStoreService } from '../store/state-store.service';
 import type { CollaborationCoordinator } from './collaboration-coordinator';
 import type { ReviewDispatch } from './quality-review';
+import { requireGoal } from './goal-thread';
 import { engineLimit } from './engine-health';
 import { roomWorkerLimit } from './task-scheduler';
 import { MAX_PROMPT_LENGTH } from './fan-in-barrier';
@@ -22,6 +23,8 @@ export interface DispatchPlan {
   dto: DispatchTaskRequest & { routeMode: TaskRecord['routeMode'] };
   taskId: string;
   parentTaskId?: string;
+  /** Inherited by child work, never accepted from a client. */
+  goalTurnId?: string;
   internal?: ReviewDispatch;
   existing?: TaskRecord;
   collaboration?: CollaborationTrace;
@@ -75,6 +78,24 @@ export class DispatchPlanner {
       throw new BadRequestException(
         '主管只能派单给专员，不能将子任务排在自己的队列中。',
       );
+    }
+    const goalId = existing?.goalId ?? dto.goalId;
+    if (goalId !== undefined || dto.newGoal) {
+      if (
+        (goalId !== undefined && (typeof goalId !== 'string' || dto.newGoal)) ||
+        routeMode === 'delegated' ||
+        (routeMode === 'router') !== (agent.id === room.leadAgentId) ||
+        dto.parentTaskId ||
+        (!existing && dto.sessionId) ||
+        stepTrace ||
+        internal ||
+        peer
+      ) {
+        throw new BadRequestException(
+          '新目标和追问只能选择一种，且仅适用于当前工作区内不指定上级任务或会话的主管任务或直接派发。',
+        );
+      }
+      if (goalId !== undefined) requireGoal(this.stateStore, room.id, goalId);
     }
     const collaboration =
       existing?.collaboration ??
@@ -135,12 +156,32 @@ export class DispatchPlanner {
       }
     }
     const handoff = existing?.handoff ?? normalizeHandoffMetadata(dto);
+    const sourceId = internal?.source.id ?? resolvedParentTaskId;
+    const goalTurnId =
+      dto.newGoal || goalId
+        ? taskId
+        : sourceId
+          ? this.stateStore.enclosingGoalTurn(room.id, sourceId)
+          : undefined;
+    // A lead callback can resume its own turn, never the general session
+    // passed as a fallback by a summary or a fan-in notification.
+    let sessionId = dto.sessionId;
+    if (sessionId && goalTurnId && !existing) {
+      const owner = this.stateStore.getTask(goalTurnId);
+      if (
+        owner?.agentId !== agent.id ||
+        owner.provider !== agent.provider ||
+        owner.sessionId !== sessionId
+      )
+        sessionId = undefined;
+    }
     return {
       room,
       agent,
       taskId,
-      dto: { ...dto, prompt: cleanPrompt, routeMode },
+      dto: { ...dto, prompt: cleanPrompt, routeMode, goalId, sessionId },
       parentTaskId: resolvedParentTaskId,
+      goalTurnId,
       internal,
       existing,
       collaboration,

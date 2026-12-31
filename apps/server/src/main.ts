@@ -24,7 +24,11 @@ const SHUTDOWN_FORCE_EXIT_MS = 8000;
 async function bootstrap() {
   const cliWarmup = warmCliBinaryCache();
   const sessionToken = getServerSessionToken();
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    // Browser preconnects have no HTTP request. Release those sockets when
+    // the desktop host shuts down, after Nest has run the shutdown hooks.
+    forceCloseConnections: true,
+  });
   // Restrict browser CORS strictly to localhost / loopback origins to block cross-site local port abuse
   app.enableCors({
     origin: (origin, callback) => {

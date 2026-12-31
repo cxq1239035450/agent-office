@@ -6,10 +6,15 @@ export function draftKey(
   agentId: string | undefined,
   broadcast: boolean,
   preview = false,
+  goalId?: string | null,
 ) {
   if (preview) return 'preview';
   if (broadcast) return 'building:broadcast';
-  return roomId && agentId ? JSON.stringify([roomId, agentId]) : '';
+  if (!roomId || !agentId) return '';
+  // null identifies the unsent "new goal" draft. undefined is general member chat.
+  return JSON.stringify(
+    goalId === undefined ? [roomId, agentId] : [roomId, agentId, goalId],
+  );
 }
 
 const drafts = new Map<string, { text: string }>();

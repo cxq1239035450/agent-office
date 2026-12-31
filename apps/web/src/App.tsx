@@ -6,9 +6,14 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useState,
 } from "react";
-import type { LanAccessStatus, TaskRecord } from "@agent-office/shared";
+import type {
+  GoalListItem,
+  LanAccessStatus,
+  TaskRecord,
+} from "@agent-office/shared";
 import { api } from "./api/client";
 import { useOfficeAlerts } from "./hooks/useOfficeAlerts";
 import { ApprovalCards } from "./components/ApprovalCards";
@@ -40,11 +45,12 @@ import { useEngineStates } from "./hooks/useEngineStates";
 import { useOfficeModals } from "./hooks/useOfficeModals";
 import { usePanelCollapse } from "./hooks/usePanelCollapse";
 import { useRoomActions } from "./hooks/useRoomActions";
+import { useGoalThread } from "./hooks/useGoalThread";
 import { useRoomTasks } from "./hooks/useRoomTasks";
 import { useWorktreeActions } from "./hooks/useWorktreeActions";
 import { buildPaletteCommands } from "./officeCommands";
 import { resolveQuickPrompts } from "./quickPrompts";
-import { draftKey, selectDraft } from "./store/draftStore";
+import { draftKey, getDraftPrompt, selectDraft } from "./store/draftStore";
 import { useCollaborationOptions } from "./store/uiPrefs";
 import { useOfficeStore } from "./store/officeStore";
 import { useUiPrefs } from "./store/uiPrefs";
@@ -63,6 +69,10 @@ const MobileController = lazy(() =>
   })),
 );
 
+type GoalSelection = Pick<GoalListItem, "roomId" | "agentId" | "prompt"> & {
+  // A new goal has no permanent ID until the server accepts the first instruction.
+  id: string | null;
+};
 const NO_TASKS: TaskRecord[] = [];
 const PREVIEW_DEMO_TICK_MS = 4_000;
 
@@ -137,11 +147,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   const [previewRoom, setPreviewRoom] = useState(DEFAULT_PREVIEW_ROOM);
   const [previewAgent, setPreviewAgent] = useState<string | null>(null);
   const [mobileBroadcast, setMobileBroadcast] = useState(false);
-  const [recentTurn, setRecentTurn] = useState<{
-    key: string;
-    taskId: string;
-  }>();
-  const consumeRecentTurn = useCallback(() => setRecentTurn(undefined), []);
+  const [focusedGoal, setFocusedGoal] = useState<GoalSelection>();
   const modals = useOfficeModals();
   const { setInbox, setMember, setDetailTaskId, setShowLan } = modals;
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -228,16 +234,44 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   const isPassThrough =
     !isBuildingBroadcast &&
     Boolean(dockAgent && lead && dockAgent.id !== lead.id);
-  const [recipientChoice, setRecipientChoice] = useState<{
-    key: string;
-    value: string;
-  }>();
+  const [recipients, setRecipients] = useState<Record<string, string>>({});
+  const goal =
+    !isBuildingBroadcast &&
+    focusedGoal?.roomId === roomId &&
+    focusedGoal.agentId === dockAgent?.id
+      ? focusedGoal
+      : undefined;
   const runKey = draftKey(
     selectedRoom?.id,
     dockAgent?.id,
     isBuildingBroadcast,
     preview,
+    goal?.id,
   );
+  const recipient = recipients[runKey];
+  const {
+    pendingApprovals,
+    allPendingApprovals,
+    sidebarTasks,
+    visibleTasks,
+    activeRoomTasks,
+    activeWorkerTasks,
+    sampleApproval,
+  } = useRoomTasks({
+    tasks,
+    approvals,
+    roomId,
+    leadAgentId: selectedRoom?.leadAgentId,
+    preview,
+  });
+  const thread = useGoalThread(goal, visibleTasks, preview, taskRevision);
+  // Clearing a search must not hide an open goal older than the live snapshot.
+  const navigationTasks = useMemo(() => {
+    if (!goal?.id || preview) return sidebarTasks;
+    const all = new Map(sidebarTasks.map((t) => [t.id, t]));
+    for (const t of thread.tasks) if (!all.has(t.id)) all.set(t.id, t);
+    return [...all.values()];
+  }, [sidebarTasks, goal?.id, thread.tasks, preview]);
   const canShowDock = isBuildingBroadcast
     ? visibleRooms.length > 0
     : Boolean(selectedRoom);
@@ -246,14 +280,13 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     selectDraft(runKey);
   }, [runKey]);
 
-
   const dispatch = useDispatchRuns({
     runKey,
     preview,
     canSubmit: canShowDock,
     broadcast: isBuildingBroadcast,
-    recipient:
-      recipientChoice?.key === runKey ? recipientChoice.value : undefined,
+    recipient,
+    goalId: goal?.id,
     revealReceipt: isBuildingBroadcast || view !== "workbench",
     room: selectedRoom,
     agent: dockAgent,
@@ -265,7 +298,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
 
   const worktree = useWorktreeActions({
     room: selectedRoom,
-    tasks,
+    tasks: goal ? [...tasks, ...thread.tasks] : tasks,
     onTasksChanged: refreshTasks,
     onError: setError,
     onReport: reportToDock,
@@ -291,6 +324,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   };
 
   const chooseRoom = useEventCallback((id: string, enterStudio: boolean) => {
+    setFocusedGoal(undefined);
     const changesTarget = id !== roomId || (isBuildingBroadcast && enterStudio);
     if (changesTarget) {
       setShowOutput(false);
@@ -305,6 +339,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
   });
 
   const chooseAgent = useEventCallback((id: string, member: string) => {
+    setFocusedGoal(undefined);
     const changesTarget =
       isBuildingBroadcast || id !== roomId || member !== dockAgent?.id;
     if (changesTarget) {
@@ -332,26 +367,12 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     .filter(Boolean)
     .join(" ");
 
-  const {
-    pendingApprovals,
-    allPendingApprovals,
-    sidebarTasks,
-    visibleTasks,
-    activeRoomTasks,
-    activeWorkerTasks,
-    sampleApproval,
-  } = useRoomTasks({
-    tasks,
-    approvals,
-    roomId,
-    leadAgentId: selectedRoom?.leadAgentId,
-    preview,
-  });
   const startCreate = useEventCallback(() => {
     setError("");
     setShowCreate(true);
   });
   const togglePreview = () => {
+    setFocusedGoal(undefined);
     setShowOutput(false);
     setPreview((value) => !value);
     if (view === "building") setView("workbench");
@@ -401,19 +422,69 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
     setView("workbench");
     setDetailTaskId(task.id);
   });
-  const openRecentTurn = useEventCallback((task: TaskRecord) => {
-    if (!chooseAgent(task.roomId, task.agentId)) return;
+  const openGoal = useEventCallback((target: GoalSelection) => {
+    const owner = visibleRooms.find((r) => r.id === target.roomId);
+    if (!owner) return;
+    const member = owner.agents.some((a) => a.id === target.agentId)
+      ? target.agentId
+      : owner.leadAgentId;
+    if (!chooseAgent(owner.id, member)) return;
     closeNavigation();
     setView("workbench");
-    const key = JSON.stringify([task.roomId, task.agentId]);
+    setShowOutput(false);
+    const key = JSON.stringify([owner.id, member]);
     setTerminalTabs((previous) => {
       if (!previous.has(key)) return previous;
       const next = new Set(previous);
       next.delete(key);
       return next;
     });
-    setRecentTurn({ key, taskId: task.id });
+    setFocusedGoal({ ...target, agentId: member });
   });
+  const startGoal = () => {
+    if (!selectedRoom || preview) return;
+    openGoal({
+      id: null,
+      roomId: selectedRoom.id,
+      agentId: selectedRoom.leadAgentId,
+      prompt: "新目标",
+    });
+    requestAnimationFrame(() =>
+      document.getElementById("office-instruction")?.focus(),
+    );
+  };
+  const continueTurn = useEventCallback((task: TaskRecord) => {
+    openGoal({
+      id: task.id,
+      roomId: task.roomId,
+      agentId: task.agentId,
+      prompt: task.prompt.replace(/\s+/g, " ").trim().slice(0, 240),
+    });
+    requestAnimationFrame(() =>
+      document.getElementById("office-instruction")?.focus(),
+    );
+  });
+  const onGoalCreated = useEventCallback((key: string, task: TaskRecord) => {
+    // Never take over a different conversation (or a newer draft) on a late response.
+    if (runKey !== key || goal?.id !== null || getDraftPrompt()) return;
+    setRecipients((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+    continueTurn(task);
+  });
+
+  const submit = useEventCallback(
+    async (...args: Parameters<typeof dispatch.submit>) => {
+      const created = await dispatch.submit(...args);
+      if (created) onGoalCreated(runKey, created);
+    },
+  );
+  const exitGoal = () => {
+    setFocusedGoal(undefined);
+    setShowOutput(false);
+  };
   const handleSidebarAgent = useEventCallback((rId: string, id: string) => {
     if (chooseAgent(rId, id)) {
       setView("workbench");
@@ -543,7 +614,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
               onSelectAgent={(rId, aId) => {
                 chooseAgent(rId, aId);
               }}
-              onSubmitPrompt={dispatch.submit}
+              onSubmitPrompt={submit}
               onStopAgent={actions.stopAgent}
               onResetSession={actions.resetSession}
               onOpenTaskDetail={openTaskDetail}
@@ -568,6 +639,8 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
       <ErrorBoundary label="顶部栏" area="header">
         <StudioHeader
           connection={connection}
+          goalTitle={goal?.prompt}
+          onExitGoal={exitGoal}
           folderPath={
             view !== "building" ? selectedRoom?.folderPath : undefined
           }
@@ -615,7 +688,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
       <ErrorBoundary label="侧栏" area="sidebar" resetKey={roomId}>
         <WorkspaceSidebar
           rooms={visibleRooms}
-          tasks={sidebarTasks}
+          tasks={navigationTasks}
           selectedRoom={selectedRoom}
           preview={preview}
           collapsed={leftCollapsed}
@@ -623,7 +696,10 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
           selectedAgentId={view !== "building" ? dockAgent?.id : undefined}
           terminalActive={terminalActive}
           onAgent={handleSidebarAgent}
-          onRecent={openRecentTurn}
+          onRecent={openGoal}
+          onNewGoal={startGoal}
+          goalId={goal?.id}
+          readingConversation={view === "workbench" && !terminalActive}
           onOpenPalette={openPalette}
           onTogglePreview={togglePreview}
           onRenameRoom={preview ? undefined : actions.renameRoom}
@@ -738,15 +814,13 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
                 />
               ) : selectedRoom && view === "workbench" ? (
                 <MemberWorkbench
-                  key={`${memberKey}:${preview}`}
+                  key={`${memberKey}:${runKey}`}
                   room={selectedRoom}
                   agent={dockAgent}
                   health={health}
                   engines={engines}
-                  recentTurn={
-                    recentTurn?.key === memberKey ? recentTurn : undefined
-                  }
-                  onRecentShown={consumeRecentTurn}
+                  thread={goal ? thread : undefined}
+                  onContinueGoal={goal || preview ? undefined : continueTurn}
                   submittedTaskId={dispatch.submittedTaskId}
                   terminalActive={terminalActive}
                   onTerminalChange={(active) => {
@@ -757,9 +831,9 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
                       return next;
                     });
                   }}
-                  tasks={visibleTasks}
+                  tasks={thread.tasks}
                   preview={preview}
-                  loading={tasksLoading}
+                  loading={tasksLoading || thread.loading}
                   prompts={availableQuickPrompts}
                   approvals={pendingApprovals}
                   approvalNotes={approvalNotes}
@@ -769,7 +843,19 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
                   onMergeWorktree={worktree.mergeWorktree}
                   onRollbackMerge={worktree.rollbackMerge}
                   onStopTask={actions.stopAgent}
-                  onSelect={handleSceneAgent}
+                  onSelect={
+                    goal?.id === null
+                      ? (id) => {
+                          setRecipients((previous) => ({
+                            ...previous,
+                            [runKey]: id,
+                          }));
+                          document
+                            .getElementById("office-instruction")
+                            ?.focus();
+                        }
+                      : handleSceneAgent
+                  }
                   onOpenTask={openTaskDetail}
                   onSettings={handleSceneConfigure}
                   onAddSpecialist={() => setMember({ agentId: null })}
@@ -812,16 +898,15 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
               selectedRoom={selectedRoom}
               dockAgent={dockAgent}
               isPassThrough={isPassThrough}
-              recipient={
-                recipientChoice?.key === runKey ? recipientChoice.value : undefined
-              }
+              recipient={recipient}
+              goalId={goal?.id}
               onRecipientChange={(to) =>
-                setRecipientChoice({ key: runKey, value: to })
+                setRecipients((previous) => ({ ...previous, [runKey]: to }))
               }
               engines={engines}
               dispatching={dispatch.dispatching}
               activeWorkerTasks={activeWorkerTasks}
-              tasks={visibleTasks}
+              tasks={thread.tasks}
               connection={connection}
               health={health}
               healthFailed={healthFailed}
@@ -831,7 +916,7 @@ function OfficeWorkbenchShell({ lan }: { lan: LanClientState }) {
                 setShowOutput((prev) => (next !== undefined ? next : !prev))
               }
               availableQuickPrompts={availableQuickPrompts}
-              onSubmitPrompt={dispatch.submit}
+              onSubmitPrompt={submit}
               onSaveQuickPrompt={actions.saveQuickPrompt}
               onResetDockSession={actions.resetSession}
               onOpenAgentConfig={(targetAgentId) =>

@@ -9,6 +9,8 @@ import type {
   ClosingSummaryPolicy,
   DispatchTaskRequest,
   DispatchTaskResponse,
+  GoalHistoryPage,
+  GoalListPage,
   EngineStates,
   FileContentPreview,
   LanAccessStatus,
@@ -519,6 +521,21 @@ export const api = {
     request<{ rolledBack: boolean; restoredFiles: string[]; message: string }>(
       `/api/rooms/${roomId}/tasks/${taskId}/rollback`,
       { method: 'POST' },
+    ),
+  listGoals: (query: string, before?: string, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ q: query, limit: '30' });
+    if (before) params.set('before', before);
+    return request<GoalListPage>(`/api/goals?${params}`, { signal });
+  },
+  getGoalHistory: (
+    roomId: string,
+    goalId: string,
+    before?: string,
+    signal?: AbortSignal,
+  ) =>
+    request<GoalHistoryPage>(
+      `/api/rooms/${encodeURIComponent(roomId)}/goals/${encodeURIComponent(goalId)}${before ? '?before=' + encodeURIComponent(before) : ''}`,
+      { signal },
     ),
   listTasks: (
     roomId: string,
