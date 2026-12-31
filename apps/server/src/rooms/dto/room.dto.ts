@@ -11,10 +11,16 @@ import {
 import type {
   ApprovalPolicy,
   CliProvider,
+  ClosingSummaryPolicy,
   QuickPromptPreset,
   RoomConfig,
 } from '@agent-office/shared';
-import { APPROVAL_POLICIES, CLI_PROVIDERS, ROOM_THEMES } from './constants';
+import {
+  APPROVAL_POLICIES,
+  CLI_PROVIDERS,
+  CLOSING_SUMMARY_POLICIES,
+  ROOM_THEMES,
+} from './constants';
 
 export class QuickPromptPresetDto implements QuickPromptPreset {
   @IsString()
@@ -84,6 +90,11 @@ export class UpdateRoomDto {
   @IsOptional()
   @IsIn(APPROVAL_POLICIES)
   approvalPolicy?: ApprovalPolicy;
+
+  /** `always`: the lead also summarises work one specialist finished alone. */
+  @IsOptional()
+  @IsIn(CLOSING_SUMMARY_POLICIES)
+  closingSummary?: ClosingSummaryPolicy;
 
   @IsOptional()
   @IsString()

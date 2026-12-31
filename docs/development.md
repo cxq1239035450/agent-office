@@ -27,7 +27,7 @@ Open the URL printed by Vite. The API listens on loopback. Use `pnpm desktop:dev
 | `pnpm test:desktop`                     | Build and open the real Electron host with an isolated profile                                                                                         |
 | `pnpm docs:screenshots`                 | Regenerate the three images from the read-only preview                                                                                                 |
 
-On a fresh Linux runner, install the browser dependencies with `pnpm exec playwright install --with-deps chromium`. Run desktop tests under `xvfb-run -a` if no display is available. For the optional Mastra integration test, set `MASTRA_TEST_PACKAGE_DIR` to a local project with the SDK installed.
+On a fresh Linux runner, install the browser dependencies with `pnpm exec playwright install --with-deps chromium`. Run desktop tests under `xvfb-run -a` if no display is available.
 
 Browser tests launch the production NestJS server on an ephemeral loopback port. Each test owns its SQLite database and project. Only the CLI adapter and browser notification delivery are simulated. Tests use the real WebSocket connection, approval actions, restart lifecycle and Git operations. No application endpoint enables the test adapter. Chromium traces and screenshots are retained under `test-results/` on failure.
 

@@ -188,6 +188,15 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
+.sb-recent-row small {
+  flex: none;
+  max-width: 72px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sb-recent-row svg {
   flex-shrink: 0;
   color: var(--text-secondary);

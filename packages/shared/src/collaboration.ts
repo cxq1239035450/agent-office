@@ -9,6 +9,7 @@ import {
   type ExecutionMode,
 } from './types/collaboration.js';
 import type { AgentProfile, RoomConfig } from './types/workspace.js';
+import { engineBlock, engineName, type EngineStates } from './engines.js';
 import type { TaskRecord } from './types/runtime.js';
 
 const fields = new Set([
@@ -193,17 +194,25 @@ export type RoutingTask = Pick<
   'roomId' | 'agentId' | 'status' | 'reviewOf' | 'reworkOf' | 'review'
 >;
 
-/** Keep the preview and server ranking deterministic. Busy members lose ties, not their expertise. */
+/**
+ * Keep the preview and server ranking deterministic. Busy members lose ties, not their expertise.
+ * With engine states, `blocked` says why a member's engine cannot run now, and a loaded engine
+ * loses ties to an idle one.
+ */
 export function rankSpecialists(
   room: RoomConfig,
   goal: string,
   history: readonly RoutingTask[] = [],
+  engines?: EngineStates,
+  now = Date.now(),
 ) {
   const records = history
     .filter((t) => t.roomId === room.id && !t.reviewOf && !t.reworkOf)
     .slice(0, 50);
   return collaborationWorkers(room)
     .map((agent) => {
+      const engine = engines?.[agent.provider];
+      const engineLoad = engine ? engine.running + engine.queued : 0;
       const tasks = records.filter((t) => t.agentId === agent.id);
       const load = tasks.filter((t) =>
         ['running', 'waiting_approval', 'queued'].includes(t.status),
@@ -223,7 +232,12 @@ export function rankSpecialists(
       return {
         agent,
         fit,
-        score: fit - Math.min(load, 3) * 3 + (passed + 1) / (done.length + 2),
+        blocked: engineBlock(engine, now),
+        score:
+          fit -
+          Math.min(load, 3) * 3 -
+          Math.min(engineLoad, 4) * 0.5 +
+          (passed + 1) / (done.length + 2),
       };
     })
     .sort((a, b) => b.score - a.score);
@@ -312,12 +326,66 @@ function autoMode(goal: string, fits: number) {
   return { mode: 'solo' as const, reason: '单项任务可由一位成员处理' };
 }
 
-/** A manual, invalid roster is never silently expanded or changed by the server. */
+/** One member per engine first, so a comparison shows what each engine makes of the same task. */
+function oneFromEachEngine(agents: AgentProfile[]) {
+  const seen = new Set<string>();
+  const first: AgentProfile[] = [];
+  const rest: AgentProfile[] = [];
+  for (const agent of agents) {
+    if (seen.has(agent.provider)) rest.push(agent);
+    else {
+      seen.add(agent.provider);
+      first.push(agent);
+    }
+  }
+  return { first, rest };
+}
+
+/**
+ * A manual, invalid roster is never silently expanded or changed by the server. Automatic
+ * routing passes over members whose engine cannot run right now and names them in `skipped`.
+ */
 export function planCollaboration(
   room: RoomConfig,
   goal: string,
   options: CollaborationOptions,
   history: readonly RoutingTask[] = [],
+  engines?: EngineStates,
+  now = Date.now(),
+): CollaborationPlan {
+  const plan = route(room, goal, options, history, engines, now);
+  if (!engines || options.mode !== 'auto') return plan;
+  const blocked = new Map(
+    rankSpecialists(room, goal, history, engines, now)
+      .filter((r) => r.blocked)
+      .map((r) => [r.agent.id, r] as const),
+  );
+  if (!blocked.size) return plan;
+  // Whoever the same request would have reached with every engine running was passed over.
+  const skipped = route(room, goal, options, history)
+    .memberIds.filter((id) => blocked.has(id) && !plan.memberIds.includes(id))
+    .map((id) => {
+      const { agent, blocked: why } = blocked.get(id)!;
+      return {
+        agentId: id,
+        reason: `${agent.name}（${engineName(agent.provider)}：${why}）`,
+      };
+    });
+  if (!skipped.length) return plan;
+  return {
+    ...plan,
+    skipped,
+    reason: `${plan.reason}；已跳过 ${skipped.map((s) => s.reason).join('、')}`,
+  };
+}
+
+function route(
+  room: RoomConfig,
+  goal: string,
+  options: CollaborationOptions,
+  history: readonly RoutingTask[],
+  engines?: EngineStates,
+  now = Date.now(),
 ): CollaborationPlan {
   if (!isCollaborationOptions(options))
     throw new Error('协作设置格式不正确，请重新选择。');
@@ -326,8 +394,16 @@ export function planCollaboration(
   );
   if (!lead) throw new Error('当前工作区没有可用的主管。');
   const requestedMode = options.mode;
-  const workers = collaborationWorkers(room);
-  const ranked = rankSpecialists(room, goal, history);
+  const rank = (text: string) => {
+    const all = rankSpecialists(room, text, history, engines, now);
+    // Only automatic routing avoids an engine; a roster the user chose stays as chosen.
+    return requestedMode === 'auto' ? all.filter((r) => !r.blocked) : all;
+  };
+  const ranked = rank(goal);
+  const workers =
+    requestedMode === 'auto'
+      ? ranked.map((r) => r.agent)
+      : collaborationWorkers(room);
   const fits = ranked.filter((a) => a.fit >= 10);
   if (requestedMode === 'auto' && options.memberIds)
     throw new Error('自动模式根据当前成员动态选择，请勿指定成员。');
@@ -405,11 +481,16 @@ export function planCollaboration(
       ? fits.map((r) => r.agent)
       : available;
   let memberIds = options.memberIds ?? pool.slice(0, count).map((a) => a.id);
+  if (mode === 'arena' && !options.memberIds) {
+    const { first, rest } = oneFromEachEngine(ranked.map((r) => r.agent));
+    const wanted = Math.min(count, preferred ?? Math.max(2, first.length));
+    memberIds = [...first, ...rest].slice(0, wanted).map((a) => a.id);
+  }
   if (requestedMode === 'auto' && mode === 'pipeline') {
     const parts = goal.split(/然后|接着|最后|再|之后|[→>；;\n]/);
     const order = new Set<string>();
     for (const part of parts.slice(0, COLLABORATION_LIMIT)) {
-      const next = rankSpecialists(room, part, history).find(
+      const next = rank(part).find(
         (r) => r.fit >= 10 && !order.has(r.agent.id),
       );
       if (next) order.add(next.agent.id);
@@ -441,4 +522,68 @@ export function compareCollaborationSteps(a: TaskRecord, b: TaskRecord) {
     (x.round ?? 0) - (y.round ?? 0) ||
     x.index - y.index
   );
+}
+
+const REASSIGN_MAX = 3;
+
+type ReassignableTask = Pick<
+  TaskRecord,
+  | 'roomId'
+  | 'agentId'
+  | 'provider'
+  | 'status'
+  | 'prompt'
+  | 'engineFailure'
+  | 'changedFiles'
+  | 'reviewOf'
+  | 'reworkOf'
+  | 'collaboration'
+  | 'peer'
+>;
+
+/** Why a task cannot be given to a member on another engine, or undefined when it can. */
+export function reassignBlock(
+  room: RoomConfig,
+  task: ReassignableTask,
+): string | undefined {
+  if (task.roomId !== room.id) return '任务不属于当前工作区。';
+  if (task.status !== 'failed' || !task.engineFailure)
+    return '只有因引擎原因失败的任务可以改派。';
+  if (task.engineFailure.reassignedTo) return '这项任务已经改派过。';
+  if (task.changedFiles?.length)
+    return '这项任务已有文件改动，请先处理改动再重新派发。';
+  if (task.agentId === room.leadAgentId)
+    return '主管的任务不能改派，请更换主管的引擎后重试。';
+  if (
+    task.reviewOf ||
+    task.reworkOf ||
+    task.collaboration?.step ||
+    task.peer?.kind === 'consult'
+  )
+    return '复查、返工、咨询和协作步骤由系统管理，不能改派。';
+  return undefined;
+}
+
+/**
+ * Members who could take over a task that failed because of its engine: specialists on another
+ * engine that can run now, best match first. Empty when the task is not eligible, for example
+ * because it already changed files or belongs to a step the system manages.
+ */
+export function reassignCandidates(
+  room: RoomConfig,
+  task: ReassignableTask,
+  engines?: EngineStates,
+  history: readonly RoutingTask[] = [],
+  now = Date.now(),
+): AgentProfile[] {
+  if (reassignBlock(room, task)) return [];
+  return rankSpecialists(room, task.prompt, history, engines, now)
+    .filter(
+      (r) =>
+        !r.blocked &&
+        r.agent.id !== task.agentId &&
+        r.agent.provider !== task.provider,
+    )
+    .slice(0, REASSIGN_MAX)
+    .map((r) => r.agent);
 }

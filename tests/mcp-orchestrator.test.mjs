@@ -614,3 +614,323 @@ test('lead MCP wait_for_tasks caps single wait calls at <=120s and strips bold M
   );
   assert.equal(status.deliveryExcerpt, '完成。全部接口就绪');
 });
+
+test('specialists ask and hand over through the colleague tools; the lead does not see them', async (t) => {
+  const { Client } = await import(new URL('client/index.js', sdkRoot).href);
+  const { StdioClientTransport } = await import(
+    new URL('client/stdio.js', sdkRoot).href
+  );
+  let answerReady = true;
+  const backend = await startMockBackend((req, res, body) => {
+    if (req.url === '/api/rooms/r1/peer') {
+      if (body.toAgentId === 'lead')
+        return sendJson(res, 400, { message: '同事协同只在专员之间进行。' });
+      return sendJson(
+        res,
+        201,
+        body.kind === 'consult'
+          ? {
+              status: 'started',
+              task: { id: 'q1', agentName: '后端工程师', status: 'running' },
+              message: 'asked',
+            }
+          : body.toAgentId === 'doc'
+            ? { status: 'awaiting_user', approvalId: 'ap1', message: 'wait' }
+            : {
+                status: 'started',
+                task: { id: 'h1', agentName: '后端工程师', status: 'queued' },
+                queue: { message: 'busy' },
+                message: 'handed',
+              },
+      );
+    }
+    if (req.url === '/api/rooms/r1/tasks/wait')
+      return sendJson(
+        res,
+        201,
+        answerReady
+          ? {
+              allCompleted: true,
+              timedOut: false,
+              tasks: [
+                {
+                  id: 'q1',
+                  agentName: '后端工程师',
+                  status: 'completed',
+                  report: '返回 token 和 expiresAt',
+                },
+              ],
+            }
+          : { allCompleted: false, timedOut: false, tasks: [] },
+      );
+    return sendJson(res, 201, { cancelled: true });
+  });
+  t.after(() => backend.close());
+  const connect = async (role, extra = {}) => {
+    const client = new Client({ name: 'peer-test', version: '0.0.0' });
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [entry],
+        stderr: 'pipe',
+        env: {
+          ...baseEnv(),
+          AGENT_OFFICE_SERVER_URL: backend.url,
+          AGENT_OFFICE_ROOM_ID: 'r1',
+          AGENT_OFFICE_AGENT_ID: role === 'lead' ? 'lead' : 'web',
+          AGENT_OFFICE_ROLE: role,
+          ...extra,
+        },
+      }),
+    );
+    t.after(() => client.close().catch(() => {}));
+    return client;
+  };
+  const names = async (client) =>
+    (await client.listTools()).tools.map((tool) => tool.name);
+
+  const lead = await connect('lead', { AGENT_OFFICE_TASK_ID: 'parent' });
+  const leadTools = await names(lead);
+  assert.ok(!leadTools.includes('ask_colleague'));
+  assert.ok(!leadTools.includes('handoff_to_colleague'));
+
+  // Outside a dispatched task there is nothing to ask from.
+  const loose = await connect('worker');
+  assert.ok((await names(loose)).includes('ask_colleague'));
+  const refused = await loose.callTool({
+    name: 'ask_colleague',
+    arguments: { agentId: 'api', question: '字段？' },
+  });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /inside a task/);
+  assert.equal(backend.requests.length, 0);
+
+  const web = await connect('worker', { AGENT_OFFICE_TASK_ID: 'own' });
+  const tools = await names(web);
+  assert.ok(tools.includes('ask_colleague'));
+  assert.ok(tools.includes('handoff_to_colleague'));
+  assert.ok(!tools.includes('delegate_task'));
+  const read = (result) => JSON.parse(result.content[0].text);
+
+  const answered = await web.callTool({
+    name: 'ask_colleague',
+    arguments: { agentId: 'api', question: '登录接口返回什么字段？' },
+  });
+  assert.ok(!answered.isError, answered.content[0].text);
+  assert.deepEqual(read(answered), {
+    status: 'answered',
+    colleague: '后端工程师',
+    answer: '返回 token 和 expiresAt',
+  });
+  assert.deepEqual(
+    backend.requests.map((r) => r.url),
+    ['/api/rooms/r1/peer', '/api/rooms/r1/tasks/wait'],
+  );
+  assert.deepEqual(backend.requests[0].body, {
+    kind: 'consult',
+    fromTaskId: 'own',
+    fromAgentId: 'web',
+    toAgentId: 'api',
+    prompt: '登录接口返回什么字段？',
+  });
+  assert.deepEqual(backend.requests[1].body.taskIds, ['q1']);
+  assert.equal(backend.requests[1].body.waiterTaskId, 'own');
+  assert.ok(backend.requests[1].body.timeoutMs <= 120_000);
+
+  // No answer in time: the question is withdrawn so the colleague is freed.
+  answerReady = false;
+  backend.requests.length = 0;
+  const late = await web.callTool({
+    name: 'ask_colleague',
+    arguments: { agentId: 'api', question: '还在吗？' },
+  });
+  assert.equal(read(late).status, 'timeout');
+  assert.equal(read(late).colleague, '后端工程师');
+  assert.deepEqual(
+    backend.requests.map((r) => r.url),
+    [
+      '/api/rooms/r1/peer',
+      '/api/rooms/r1/tasks/wait',
+      '/api/rooms/r1/peer/q1/cancel',
+    ],
+  );
+  assert.deepEqual(backend.requests[2].body, { fromTaskId: 'own' });
+
+  // A refusal from the server reaches the specialist as an error, with nothing awaited.
+  backend.requests.length = 0;
+  const denied = await web.callTool({
+    name: 'ask_colleague',
+    arguments: { agentId: 'lead', question: '怎么办？' },
+  });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /只在专员之间/);
+  assert.equal(backend.requests.length, 1);
+
+  backend.requests.length = 0;
+  const handed = await web.callTool({
+    name: 'handoff_to_colleague',
+    arguments: {
+      agentId: 'api',
+      instruction: '补登录接口',
+      expectedFiles: ['src/login.ts'],
+      verifyCommand: 'pnpm test',
+      handoffNotes: '字段见设计稿',
+    },
+  });
+  assert.deepEqual(read(handed), {
+    status: 'started',
+    taskId: 'h1',
+    colleague: '后端工程师',
+    queueNotice: 'busy',
+    message: 'handed',
+  });
+  assert.deepEqual(backend.requests[0].body, {
+    kind: 'handoff',
+    fromTaskId: 'own',
+    fromAgentId: 'web',
+    toAgentId: 'api',
+    prompt: '补登录接口',
+    expectedFiles: ['src/login.ts'],
+    verifyCommand: 'pnpm test',
+    handoffNotes: '字段见设计稿',
+  });
+  // A handoff is never awaited.
+  assert.equal(backend.requests.length, 1);
+  const waitingForUser = await web.callTool({
+    name: 'handoff_to_colleague',
+    arguments: { agentId: 'doc', instruction: '写登录说明' },
+  });
+  assert.deepEqual(read(waitingForUser), {
+    status: 'awaiting_user',
+    approvalId: 'ap1',
+    message: 'wait',
+  });
+});
+
+test('the lead sees engine states in the roster and is told when a failure belongs to the engine', async (t) => {
+  const { Client } = await import(new URL('client/index.js', sdkRoot).href);
+  const { StdioClientTransport } = await import(
+    new URL('client/stdio.js', sdkRoot).href
+  );
+  const engines = {
+    codex: {
+      available: true,
+      running: 3,
+      queued: 2,
+      limit: 3,
+      coolingUntil: '2026-01-01T00:01:00.000Z',
+      lastFailure: { kind: 'rate_limit', at: '2026-01-01T00:00:00.000Z' },
+    },
+    factory: { available: true, running: 0, queued: 0, limit: 3 },
+  };
+  const failed = (id, more) => ({
+    id,
+    effectiveTaskId: id,
+    agentId: 'web',
+    agentName: '前端甲',
+    status: 'failed',
+    error: 'HTTP 429 Too Many Requests',
+    ...more,
+  });
+  let olderServer = false;
+  const backend = await startMockBackend((req, res) => {
+    if (req.url === '/api/rooms/r1')
+      return sendJson(res, 200, {
+        id: 'r1',
+        agents: [
+          { id: 'web', provider: 'codex' },
+          { id: 'ui', provider: 'factory' },
+        ],
+      });
+    if (req.url === '/api/rooms/r1/engines')
+      return olderServer
+        ? sendJson(res, 404, { message: 'Cannot GET /api/rooms/r1/engines' })
+        : sendJson(res, 200, engines);
+    if (req.url === '/api/rooms/r1/tasks?limit=15')
+      return sendJson(res, 200, [
+        {
+          ...failed('t1', { engineFailure: { kind: 'rate_limit' } }),
+          roomId: 'r1',
+          provider: 'codex',
+          routeMode: 'delegated',
+          prompt: '做登录页',
+          heartbeatAt: '2026-01-01T00:00:00Z',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ]);
+    if (req.url === '/api/rooms/r1/tasks/wait')
+      return sendJson(res, 200, {
+        allCompleted: true,
+        timedOut: false,
+        total: 4,
+        completedCount: 4,
+        pendingCount: 0,
+        pendingTaskIds: [],
+        tasks: [
+          failed('t1', { engineFailure: { kind: 'rate_limit' } }),
+          failed('t2', {
+            engineFailure: { kind: 'rate_limit', reassignedTo: 't9' },
+          }),
+          failed('t3', {
+            engineFailure: { kind: 'network' },
+            changedFiles: [{ path: 'src/a.ts', status: 'modified' }],
+          }),
+          failed('t4', { error: '测试没有通过' }),
+        ],
+      });
+    return sendJson(res, 200, {});
+  });
+  t.after(() => backend.close());
+
+  const client = new Client({ name: 'mcp-engine-test', version: '0.0.0' });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [entry],
+      stderr: 'pipe',
+      env: {
+        ...baseEnv(),
+        AGENT_OFFICE_SERVER_URL: backend.url,
+        AGENT_OFFICE_ROOM_ID: 'r1',
+        AGENT_OFFICE_AGENT_ID: 'lead',
+        AGENT_OFFICE_ROLE: 'lead',
+        AGENT_OFFICE_TASK_ID: 'lead-1',
+      },
+    }),
+  );
+  t.after(() => client.close().catch(() => {}));
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+
+  const tool = (await client.listTools()).tools.find(
+    (item) => item.name === 'list_room_agents',
+  );
+  assert.match(tool.description, /prefer one whose engine is available and idle/);
+  const roster = await call('list_room_agents');
+  assert.deepEqual(roster.engines, engines);
+  assert.equal(roster.agents.length, 2);
+  assert.deepEqual(roster.recentTasks[0].engineFailure, { kind: 'rate_limit' });
+
+  // A server without the endpoint still answers with the roster.
+  olderServer = true;
+  const plain = await call('list_room_agents');
+  assert.equal(plain.engines, undefined);
+  assert.equal(plain.agents.length, 2);
+
+  const waited = await call('wait_for_tasks', {
+    taskIds: ['t1', 't2', 't3', 't4'],
+  });
+  const [limited, moved, changed, work] = waited.tasks;
+  assert.match(
+    limited.reassignHint,
+    /Engine failure \(rate_limit\), no files changed\..*another available engine/,
+  );
+  assert.deepEqual(limited.engineFailure, { kind: 'rate_limit' });
+  // Already given to someone else, has changes to deal with first, or failed on the work itself.
+  assert.equal(moved.reassignHint, undefined);
+  assert.equal(changed.reassignHint, undefined);
+  assert.equal(work.reassignHint, undefined);
+});

@@ -50,6 +50,7 @@ import type {
 import {
   APPROVAL_POLICIES,
   CLI_PROVIDERS,
+  CLOSING_SUMMARY_POLICIES,
   isCliProvider,
   isSafeSkillId,
   MCP_SERVER_NAME_PATTERN,
@@ -267,6 +268,17 @@ export class RoomsService implements OnModuleInit {
           await rm(grant, { force: true });
         }
         room.approvalPolicy = dto.approvalPolicy;
+      }
+      if (dto.closingSummary !== undefined) {
+        if (
+          !(CLOSING_SUMMARY_POLICIES as readonly string[]).includes(
+            dto.closingSummary,
+          )
+        )
+          throw new BadRequestException('无效的收尾汇总设置');
+        // The default is left out so room.json only records a deliberate choice.
+        if (dto.closingSummary === 'always') room.closingSummary = 'always';
+        else delete room.closingSummary;
       }
       if (typeof dto.name === 'string')
         room.name = dto.name.trim() || room.name;
@@ -977,6 +989,7 @@ export class RoomsService implements OnModuleInit {
         }
       }
     }
+    if (room.closingSummary !== 'always') delete room.closingSummary;
     const previous = this.rooms.get(room.id);
     if (!previous)
       this.stateStore.upsertRegisteredRoom(room.id, room.folderPath);

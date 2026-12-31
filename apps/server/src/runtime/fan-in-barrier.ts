@@ -79,6 +79,32 @@ export interface LeadRollupEntry {
 }
 
 /**
+ * The assignments reported back under one parent: its delegated children plus the work those
+ * assignees handed to colleagues. Questions between colleagues only serve the asker and are left out.
+ */
+export function listTeamAssignments(
+  store: Pick<StateStoreService, 'listChildTasks'>,
+  roomId: string,
+  parentTaskId: string,
+): TaskRecord[] {
+  const own = (id: string) =>
+    store
+      .listChildTasks(roomId, id)
+      .filter(
+        (t) =>
+          t.routeMode === 'delegated' &&
+          !t.reviewOf &&
+          !t.reworkOf &&
+          t.peer?.kind !== 'consult',
+      );
+  const direct = own(parentTaskId);
+  return [
+    ...direct,
+    ...direct.flatMap((t) => own(t.id).filter((h) => h.peer?.kind === 'handoff')),
+  ];
+}
+
+/**
  * Builds the consolidated executive rollup handed back to the Lead when N/N delegated workers
  * settle. Includes per-worker status/review/branch/changed-files/delivery or failure diagnostics,
  * partial-failure guidance, and a ready-to-merge checklist.
@@ -86,8 +112,10 @@ export interface LeadRollupEntry {
 export function buildLeadWakeupPrompt(input: {
   entries: LeadRollupEntry[];
   parentTask?: TaskRecord;
+  /** The task the user gave a specialist directly, when the lead never saw the request. */
+  direct?: TaskRecord;
 }): string {
-  const { entries, parentTask } = input;
+  const { entries, parentTask, direct } = input;
   const total = entries.length;
   let completedCount = 0;
   let failedCount = 0;
@@ -177,6 +205,11 @@ export function buildLeadWakeupPrompt(input: {
         ? `- 任务 ID: ${latest.id}（原派单 ${original.id} 的第 ${latest.review?.round ?? 2} 轮返工版本）`
         : `- 任务 ID: ${latest.id}`,
       `- 终态: ${latest.status}${original.dependsOn?.length ? ` | 依赖上游: ${original.dependsOn.join(', ')}` : ''}`,
+      ...(original.peer?.kind === 'handoff'
+        ? [`- 来源: 由 ${original.peer.fromAgentName} 在执行中转交（任务 ${original.peer.fromTaskId}）`]
+        : original.id === direct?.id
+          ? ['- 来源: 用户直接指派']
+          : []),
     ];
 
     if (latest.review) {
@@ -256,6 +289,12 @@ export function buildLeadWakeupPrompt(input: {
     ...(parentTask
       ? [`原主管任务目标: ${clip(stripHandoffNoise(parentTask.prompt), GOAL_SUMMARY_MAX)}`]
       : []),
+    ...(direct
+      ? [
+          `来源: 用户把任务直接交给了 ${direct.agentName}${total > 1 ? '，过程中又转交给了同事' : ''}，没有经过你。请向用户汇总下面的全部结果。只做汇总，不派发新任务，不修改文件。`,
+          `用户的原始指令: ${clip(stripHandoffNoise(direct.prompt), GOAL_SUMMARY_MAX)}`,
+        ]
+      : []),
     '',
     overviewLines.join('\n'),
     '',
@@ -321,14 +360,12 @@ export class FanInBarrierCoordinator {
     return this.pending.has(parentTaskId);
   }
 
-  /** Only delegated worker assignments belong to a parent Lead barrier (never router wakeups or review/rework children). */
+  /** Only worker assignments belong to a parent Lead barrier (never router wakeups or review/rework children). */
   private listDelegatedChildren(
     roomId: string,
     parentTaskId: string,
   ): TaskRecord[] {
-    return this.stateStore
-      .listChildTasks(roomId, parentTaskId)
-      .filter((t) => t.routeMode === 'delegated' && !t.reviewOf && !t.reworkOf);
+    return listTeamAssignments(this.stateStore, roomId, parentTaskId);
   }
 
   /**

@@ -6,8 +6,10 @@ import type {
   ApprovalPolicy,
   ApprovalRequest,
   CliProvider,
+  ClosingSummaryPolicy,
   DispatchTaskRequest,
   DispatchTaskResponse,
+  EngineStates,
   FileContentPreview,
   LanAccessStatus,
   LanPairRequest,
@@ -17,6 +19,7 @@ import type {
   McpServerConfig,
   ProviderModelOption,
   QuickPromptPreset,
+  ReviewComment,
   RoomConfig,
   RunTaskResult,
   SkillAssignment,
@@ -201,9 +204,31 @@ export const api = {
       `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/review`,
       { method: 'POST' },
     ),
-  reworkTask: (roomId: string, taskId: string) =>
+  /** Sends a task back to its author. With notes, they become the repair's issue list. */
+  reworkTask: (roomId: string, taskId: string, comments?: ReviewComment[]) =>
     request<TaskRecord>(
       `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/rework`,
+      {
+        method: 'POST',
+        ...(comments?.length ? { body: JSON.stringify({ comments }) } : {}),
+      },
+    ),
+  getEngines: (roomId: string, signal?: AbortSignal) =>
+    request<EngineStates>(`/api/rooms/${encodeURIComponent(roomId)}/engines`, {
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+        : AbortSignal.timeout(8000),
+    }),
+  /** Gives a task that failed because of its engine to a member on another engine. */
+  reassignTask: (roomId: string, taskId: string, agentId: string) =>
+    request<DispatchTaskResponse>(
+      `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/reassign`,
+      { method: 'POST', body: JSON.stringify({ agentId }) },
+    ),
+  /** Asks the lead to summarize settled work that was sent to members directly. */
+  summarizeTask: (roomId: string, taskId: string) =>
+    request<DispatchTaskResponse>(
+      `/api/rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/summarize`,
       { method: 'POST' },
     ),
   getWorkflowAvailability: async (
@@ -330,6 +355,7 @@ export const api = {
       previewUrl?: string;
       quickPrompts?: QuickPromptPreset[];
       theme?: RoomConfig['theme'];
+      closingSummary?: ClosingSummaryPolicy;
     },
   ) =>
     request<RoomConfig>(`/api/rooms/${roomId}`, {

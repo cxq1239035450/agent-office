@@ -713,3 +713,62 @@ test('3-person team QA self-edit falls back to a distinct-model non-author worke
     /当前没有其他复查角色，且其余专员与执行人模型相同或未指定模型/,
   );
 });
+
+test('notes the user leaves on a diff become one repair that names the file and line', async (t) => {
+  const f = setup(t, [pass, pass]);
+  const first = await f.wait(await f.run());
+  assert.equal(first.review.status, 'passed');
+  assert.equal(f.calls.length, 2);
+
+  await assert.rejects(
+    f.runtime.reworkTask(f.room, first.id, [{ path: 'page.tsx', text: '  ' }]),
+    /至少写一条批注/,
+  );
+  // Without notes only a reviewer's findings can be sent back.
+  assert.throws(() => f.runtime.reworkTask(f.room, first.id, []), /仅明确要求返工/);
+
+  const marked = await f.runtime.reworkTask(f.room, first.id, [
+    { path: 'page.tsx', line: 1, text: '标题要带产品名' },
+    { path: 'page.tsx', text: '补一个空状态' },
+  ]);
+  assert.equal(marked.review.status, 'reworking');
+  assert.deepEqual(marked.review.issues, [
+    '用户批注（page.tsx 第 1 行）：标题要带产品名',
+    '用户批注（page.tsx）：补一个空状态',
+  ]);
+  await assert.rejects(
+    f.runtime.reworkTask(f.room, first.id, [{ path: 'page.tsx', text: '再改' }]),
+    /不可复查或返工/,
+  );
+
+  const final = await f.wait(first);
+  assert.deepEqual(
+    f.calls.map((q) => q.agent.id),
+    ['site', 'inspect', 'site', 'inspect'],
+  );
+  assert.match(f.calls[2].prompt, /用户批注（page\.tsx 第 1 行）：标题要带产品名/);
+  assert.match(f.calls[2].prompt, /用户批注（page\.tsx）：补一个空状态/);
+  assert.equal(final.review.status, 'passed');
+  assert.equal(f.store.getTask(first.id).review.status, 'superseded');
+  const repair = f.store.getTask(f.store.getTask(first.id).review.reworkTaskId);
+  assert.equal(repair.reworkOf, first.id);
+  assert.equal(repair.review.status, 'passed');
+});
+
+test('notes are added to the findings a reviewer already asked to fix', async (t) => {
+  const f = setup(t, [fail, fail, pass]);
+  const first = await f.wait(await f.run());
+  assert.equal(first.review.status, 'changes_requested');
+  // The first rejection is repaired automatically, so the findings sit on that repair.
+  const latest = f.store.getTask(first.id).review.reworkTaskId;
+  const marked = await f.runtime.reworkTask(f.room, latest, [
+    { path: 'page.tsx', line: 3, text: '同时修正页脚' },
+  ]);
+  assert.deepEqual(marked.review.issues, [
+    '用户批注（page.tsx 第 3 行）：同时修正页脚',
+    'page.tsx: missing product name',
+  ]);
+  assert.equal((await f.wait(first)).review.status, 'passed');
+  assert.match(f.calls.at(-2).prompt, /同时修正页脚/);
+  assert.match(f.calls.at(-2).prompt, /missing product name/);
+});

@@ -1,6 +1,7 @@
 import {
   Inject,
   Injectable,
+  Logger,
   OnModuleDestroy,
   OnModuleInit,
   Optional,
@@ -95,6 +96,56 @@ function parseIdList(value: unknown): string[] | undefined {
     return undefined;
   }
 }
+
+function addMissingColumns(
+  db: DatabaseSync,
+  table: 'tasks' | 'approvals',
+  columns: readonly string[],
+): void {
+  const present = new Set(
+    db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all()
+      .map((row) => row.name),
+  );
+  for (const column of columns) {
+    if (!present.has(column))
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+  }
+}
+
+/**
+ * Append-only schema steps. A step's position plus one is the `PRAGMA user_version` stored once
+ * it has run, so each step runs exactly once per database file. Never edit or reorder a released
+ * step; append a new one.
+ */
+const SCHEMA_MIGRATIONS: ReadonlyArray<(db: DatabaseSync) => void> = [
+  // Files written before versioning carry version 0 and any subset of these columns.
+  (db) => {
+    addMissingColumns(db, 'tasks', [
+      'merged_at',
+      'model',
+      'reasoning_effort',
+      'review_of',
+      'rework_of',
+      'review_json',
+      'depends_on',
+      'report',
+      'handoff_json',
+      'changed_files_json',
+      'collaboration_json',
+      'integrated_from_json',
+      'dispatch_json',
+      'started_at',
+    ]);
+    addMissingColumns(db, 'approvals', ['expires_at']);
+  },
+  (db) => addMissingColumns(db, 'tasks', ['peer_json']),
+  (db) => addMissingColumns(db, 'tasks', ['engine_failure_json']),
+];
+
+/** Schema version this build writes to `PRAGMA user_version`. */
+export const SCHEMA_VERSION = SCHEMA_MIGRATIONS.length;
 
 /** Incremental spill-log writer for one running task. */
 export interface TaskSpillWriter {
@@ -346,39 +397,34 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         ON approvals(room_id, status, created_at DESC);
     `);
 
-    const columns = new Set(
-      this.db
-        .prepare('PRAGMA table_info(tasks)')
-        .all()
-        .map((row) => row.name),
+    this.migrate();
+  }
+
+  /** Runs each pending schema step in its own transaction together with its version stamp. */
+  private migrate(): void {
+    const current = Number(
+      this.db.prepare('PRAGMA user_version').get()?.user_version ?? 0,
     );
-    for (const column of [
-      'merged_at',
-      'model',
-      'reasoning_effort',
-      'review_of',
-      'rework_of',
-      'review_json',
-      'depends_on',
-      'report',
-      'handoff_json',
-      'changed_files_json',
-      'collaboration_json',
-      'integrated_from_json',
-      'dispatch_json',
-      'started_at',
-    ]) {
-      if (!columns.has(column))
-        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
+    if (current > SCHEMA_VERSION) {
+      // Written by a newer build. Its steps only add tables and columns, so keep its stamp
+      // instead of rewinding it and replaying them on the next upgrade.
+      Logger.warn(
+        `数据库版本 ${current} 高于当前程序支持的 ${SCHEMA_VERSION}，按兼容方式打开。`,
+        StateStoreService.name,
+      );
+      return;
     }
-    const approvalColumns = new Set(
-      this.db
-        .prepare('PRAGMA table_info(approvals)')
-        .all()
-        .map((row) => row.name),
-    );
-    if (!approvalColumns.has('expires_at'))
-      this.db.exec('ALTER TABLE approvals ADD COLUMN expires_at TEXT');
+    for (let version = current; version < SCHEMA_VERSION; version++) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        SCHEMA_MIGRATIONS[version](this.db);
+        this.db.exec(`PRAGMA user_version = ${version + 1}`);
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+    }
   }
 
   /** Keep untouched FIFO entries. Controller-owned work may never replay independently. */
@@ -477,8 +523,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           parent_task_id, mandate, prompt, status, summary, log_path,
           worktree_path, worktree_branch, session_id, error,
           heartbeat_at, created_at, completed_at, model, reasoning_effort, review_of, rework_of, review_json,
-          depends_on, report, handoff_json, changed_files_json, collaboration_json, integrated_from_json, dispatch_json, started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          depends_on, report, handoff_json, changed_files_json, collaboration_json, integrated_from_json, dispatch_json, started_at, peer_json, engine_failure_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       task.id,
       task.roomId,
@@ -512,6 +558,8 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       task.integratedFrom?.length ? JSON.stringify(task.integratedFrom) : null,
       dispatch ? JSON.stringify(dispatch) : null,
       task.status === 'queued' ? null : task.createdAt,
+      task.peer ? JSON.stringify(task.peer) : null,
+      task.engineFailure ? JSON.stringify(task.engineFailure) : null,
     );
     this.changed();
     return task;
@@ -539,6 +587,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
         | 'changedFiles'
         | 'collaboration'
         | 'integratedFrom'
+        | 'engineFailure'
       >
     >,
   ): TaskRecord | undefined {
@@ -580,6 +629,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
           changed_files_json = ?,
           collaboration_json = ?,
           integrated_from_json = ?,
+          engine_failure_json = ?,
           started_at = COALESCE(started_at, ?)
          WHERE id = ?`,
     ).run(
@@ -600,6 +650,7 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       next.changedFiles?.length ? JSON.stringify(next.changedFiles) : null,
       next.collaboration ? JSON.stringify(next.collaboration) : null,
       next.integratedFrom?.length ? JSON.stringify(next.integratedFrom) : null,
+      next.engineFailure ? JSON.stringify(next.engineFailure) : null,
       next.status === 'running' ? next.heartbeatAt : null,
       taskId,
     );
@@ -792,25 +843,35 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
     return rows.map((r) => this.mapApprovalRow(r));
   }
 
+  /** An aborted wait resolves with the record as it stands, so a shutdown leaves no timer behind. */
   waitForApproval(
     approvalId: string,
     timeoutMs = 180_000,
+    signal?: AbortSignal,
   ): Promise<ApprovalRequest | undefined> {
     const current = this.getApproval(approvalId);
-    if (!current || current.status !== 'pending') {
+    if (!current || current.status !== 'pending' || signal?.aborted) {
       return Promise.resolve(current);
     }
     return new Promise((resolvePromise) => {
       const eventName = `resolved:${approvalId}`;
       const onResolved = (updated: ApprovalRequest) => {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         resolvePromise(updated);
+      };
+      const onAbort = () => {
+        clearTimeout(timer);
+        this.approvalEvents.off(eventName, onResolved);
+        resolvePromise(current);
       };
       const timer = setTimeout(() => {
         this.approvalEvents.off(eventName, onResolved);
+        signal?.removeEventListener('abort', onAbort);
         resolvePromise(this.getApproval(approvalId));
       }, timeoutMs);
       this.approvalEvents.once(eventName, onResolved);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
@@ -1574,6 +1635,10 @@ export class StateStoreService implements OnModuleInit, OnModuleDestroy {
       ),
       changedFiles: parseJsonSafe<WorktreeDiffFile[]>(row.changed_files_json),
       integratedFrom: parseIdList(row.integrated_from_json),
+      peer: parseJsonSafe<NonNullable<TaskRecord['peer']>>(row.peer_json),
+      engineFailure: parseJsonSafe<NonNullable<TaskRecord['engineFailure']>>(
+        row.engine_failure_json,
+      ),
     };
   }
 

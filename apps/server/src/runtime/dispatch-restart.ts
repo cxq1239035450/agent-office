@@ -101,6 +101,15 @@ export class DispatchRestart {
     await Promise.all(
       queued.map(async (task) => {
         try {
+          if (task.peer?.kind === 'consult') {
+            // The asker's run ended with the previous process, so nobody is waiting for the answer.
+            this.store.updateTask(task.id, {
+              status: 'cancelled',
+              summary: '服务重启，咨询未开始。',
+              completedAt: new Date().toISOString(),
+            });
+            return;
+          }
           const room = byId.get(task.roomId);
           if (!room) throw new Error('原工作区当前不可用，请重新打开后继续。');
           const { agent, dto } = this.restore(room, task);
@@ -146,6 +155,10 @@ export class DispatchRestart {
       task.mergedAt
     )
       throw new BadRequestException('请从原任务处理复查、返工或协作步骤。');
+    if (task.peer?.kind === 'consult')
+      throw new BadRequestException(
+        '咨询随提问方的任务结束，请结束此项后由提问方重新发起。',
+      );
     const collaboration = saved?.collaboration ?? task.collaboration?.pipeline;
     if (
       (isManagedGoal(task) && !collaboration) ||

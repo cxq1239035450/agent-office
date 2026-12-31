@@ -4,11 +4,13 @@ import type {
   CollaborationTrace,
   DispatchTaskRequest,
   RoomConfig,
+  TaskPeerLink,
   TaskRecord,
 } from '@agent-office/shared';
 import type { StateStoreService } from '../store/state-store.service';
 import type { CollaborationCoordinator } from './collaboration-coordinator';
 import type { ReviewDispatch } from './quality-review';
+import { engineLimit } from './engine-health';
 import { roomWorkerLimit } from './task-scheduler';
 import { MAX_PROMPT_LENGTH } from './fan-in-barrier';
 import { normalizeHandoffMetadata } from './team-brief';
@@ -24,6 +26,8 @@ export interface DispatchPlan {
   existing?: TaskRecord;
   collaboration?: CollaborationTrace;
   handoff?: TaskRecord['handoff'];
+  /** A colleague started this task; the peer controller has already checked the request. */
+  peer?: TaskPeerLink;
   continuing: boolean;
   now: string;
 }
@@ -45,7 +49,9 @@ export class DispatchPlanner {
     /** Private controller metadata, never copied from the HTTP request. */
     stepTrace?: CollaborationTrace,
     continuing = false,
+    peerLink?: TaskPeerLink,
   ): DispatchPlan {
+    const peer = existing?.peer ?? peerLink;
     // A profile may change while this task is awaiting its execution slot.
     const agent = { ...profile };
     const cleanPrompt = dto.prompt?.trim();
@@ -103,7 +109,7 @@ export class DispatchPlanner {
         mandate: [
           dto.mandate,
           '[蜂巢模式]',
-          `先用 list_room_agents 核对成员和在途任务。当前有 ${workers.length} 名专员，工作室并发上限 ${roomWorkerLimit()}。不重复派发在途工作。`,
+          `先用 list_room_agents 核对成员和在途任务。当前有 ${workers.length} 名专员，工作室并发上限 ${roomWorkerLimit()}，每个引擎并发上限 ${engineLimit()}。职责相当时把任务分散到不同引擎。不重复派发在途工作。`,
           '可独立执行的部分优先用 delegate_batch 一次派给 2–8 名不同专员，分别写清职责、互不重叠的 expectedFiles、验收方法和交接信息。工具不可用时用 delegate_task(wait=false, isolateWorktree=true) 分别派发。简单问题直接答复，不为凑人数拆单。',
           '有依赖的部分用 delegate_task(dependsOn) 串联。批次部分受理时保留已返回的任务 ID，核实缺项后再处理。立即用 wait_for_tasks 等待已受理的全部 ID。汇总最新返工版本、验证证据及待处理问题，保留人工审批和合并边界。',
         ]
@@ -118,6 +124,7 @@ export class DispatchPlanner {
       resolvedParentTaskId &&
       !step &&
       !internal &&
+      !peer &&
       routeMode === 'delegated'
     ) {
       const parent = this.stateStore.getTask(resolvedParentTaskId);
@@ -138,6 +145,7 @@ export class DispatchPlanner {
       existing,
       collaboration,
       handoff,
+      peer,
       now,
       continuing,
     };

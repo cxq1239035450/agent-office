@@ -3,6 +3,8 @@ import type {
   AgentProfile,
   ApprovalRequest,
   TaskRecord,
+  EngineStates,
+  RoomConfig,
 } from "@agent-office/shared";
 import {
   Check,
@@ -44,6 +46,12 @@ import { reviewHandoff, taskGoal } from "./taskPresentation";
 import { resolveUpstreamDeps } from "./taskLineageModel";
 import { mergeBlockReason } from "./TaskReviewPanel";
 import { Button } from "./ui/button";
+import {
+  EngineTag,
+  PeerRows,
+  ReassignButtons,
+  SummarizeButton,
+} from "./TaskFlow";
 
 const Reply = memo(FormattedMarkdown);
 const COPIED_MS = 1600;
@@ -58,6 +66,8 @@ function TurnTime({ value }: { value: string }) {
 }
 
 export interface TurnHandlers {
+  engines?: EngineStates;
+  onTasksChanged?: () => void;
   onOpenTask: (id: string) => void;
   /** Puts an earlier instruction back into the composer. */
   onReuse: (prompt: string) => void;
@@ -77,6 +87,9 @@ interface Props extends TurnHandlers {
   task: TaskRecord;
   agent: AgentProfile;
   roomName: string;
+  room?: RoomConfig;
+  /** Member whose thread is open; differs from the speaker on direct lead-thread goals. */
+  threadAgentId?: string;
   byId: Map<string, TaskRecord>;
   agentsById?: ReadonlyMap<string, AgentProfile>;
   delegatedChildren?: TaskRecord[];
@@ -194,9 +207,13 @@ export function WorkbenchTurn({
   task,
   agent,
   roomName,
+  room,
+  threadAgentId,
   byId,
   agentsById,
   delegatedChildren,
+  engines,
+  onTasksChanged,
   preview,
   latest,
   approvals,
@@ -224,6 +241,8 @@ export function WorkbenchTurn({
   const duration = turnDuration(task, now);
   const handoff = active ? undefined : reviewHandoff(task);
   const upstreamDeps = resolveUpstreamDeps(task, byId);
+  const peerChildren =
+    delegatedChildren?.filter((child) => child.peer) ?? [];
   const parentTask = task.parentTaskId
     ? byId.get(task.parentTaskId)
     : undefined;
@@ -268,6 +287,16 @@ export function WorkbenchTurn({
             <strong className="font-semibold text-foreground">
               {agent.name}
             </strong>
+            <EngineTag task={task} />
+            {threadAgentId && task.agentId !== threadAgentId && onSelectAgent && (
+              <button
+                type="button"
+                className="flow-recipient"
+                onClick={() => onSelectAgent(task.agentId)}
+              >
+                发给 {agent.name}
+              </button>
+            )}
             <TurnTime value={task.completedAt ?? task.createdAt} />
             <span
               className={
@@ -340,6 +369,15 @@ export function WorkbenchTurn({
               ))}
             </div>
           )}
+          {room && (
+            <ReassignButtons
+              room={room}
+              task={task}
+              engines={engines}
+              tasks={[...byId.values()]}
+              onChanged={onTasksChanged}
+            />
+          )}
           <CollaborationStatus
             task={task}
             agentsById={agentsById}
@@ -358,6 +396,7 @@ export function WorkbenchTurn({
           ) : (
             result && <Reply content={result} />
           )}
+          <PeerRows tasks={peerChildren} onOpenTask={onOpenTask} />
           <DeliverySummaryButton
             task={task}
             byId={byId}
@@ -370,6 +409,8 @@ export function WorkbenchTurn({
               parentTask={task}
               childrenTasks={delegatedChildren}
               agentsById={agentsById}
+              room={room}
+              onTasksChanged={onTasksChanged}
               byId={byId}
               preview={preview}
               onOpenTask={onOpenTask}
@@ -414,6 +455,17 @@ export function WorkbenchTurn({
                   {expanded ? "收起全文" : "展开全文"}
                 </Button>
               )}
+              {room &&
+                task.routeMode === "pass_through" &&
+                !task.parentTaskId &&
+                !isActiveTask(task) &&
+                task.status !== "cancelled" && (
+                  <SummarizeButton
+                    room={room}
+                    task={task}
+                    onChanged={onTasksChanged}
+                  />
+                )}
               {!origin && (
                 <Button
                   type="button"

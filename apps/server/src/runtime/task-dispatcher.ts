@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
-import type {
-  AgentProfile,
-  CollaborationTrace,
-  DispatchQueueNotice,
-  DispatchTaskRequest,
-  DispatchTaskResponse,
-  RoomConfig,
-  TaskRecord,
+import {
+  engineName,
+  type AgentProfile,
+  type CliProvider,
+  type CollaborationTrace,
+  type DispatchQueueNotice,
+  type DispatchTaskRequest,
+  type DispatchTaskResponse,
+  type RoomConfig,
+  type TaskPeerLink,
+  type TaskRecord,
 } from '@agent-office/shared';
 import type { OfficeGateway } from '../gateway/office.gateway';
 import type {
@@ -25,8 +28,19 @@ import {
   isManagedGoal,
   type CollaborationCoordinator,
 } from './collaboration-coordinator';
-import { RoomSlots, roomWorkerLimit, TaskScheduler } from './task-scheduler';
+import {
+  ROOM_CONSULT_LIMIT,
+  RoomSlots,
+  roomWorkerLimit,
+  TaskScheduler,
+} from './task-scheduler';
 import { isTerminalTaskStatus } from './task-status';
+import { EngineHealth, engineLimit } from './engine-health';
+
+const engineFullNote = (engine: CliProvider, limit: number) =>
+  `${engineName(engine)} 同时执行的任务已达上限（${limit} 个），本任务排队等待空位。需要立即开始时请派给其他引擎的成员。`;
+const engineRestNote = (engine: CliProvider, restMs: number) =>
+  `${engineName(engine)} 刚被限流，约 ${Math.ceil(restMs / 1000)} 秒后开始。需要立即开始时请派给其他引擎的成员。`;
 
 type Slot = ReturnType<TaskScheduler['reserve']>;
 interface Reservation {
@@ -35,6 +49,15 @@ interface Reservation {
   releaseRoom?: () => void;
   limited: boolean;
   limit: number;
+  /** Key of the counting pool this run waits in. */
+  pool: string;
+  consult: boolean;
+  /** Engine whose pool this run counts against; absent for the lead and for questions. */
+  engine?: CliProvider;
+  engineLimit: number;
+  /** The engine was resting after a rate limit when the run was accepted. */
+  resting: boolean;
+  releaseEngine?: () => void;
   deferred: boolean;
   session?: AgentSessionRecord;
   prepared?: PreparedWorkspace;
@@ -45,6 +68,8 @@ export class TaskDispatcher {
   private readonly scheduler = new TaskScheduler();
   private readonly sharedCheckout = new TaskScheduler();
   private readonly roomSlots = new RoomSlots();
+  /** One pool per engine across all rooms: the account behind an engine is shared. */
+  private readonly engineSlots = new RoomSlots();
   private readonly planner: DispatchPlanner;
   private readonly dependencies: DispatchDependencies;
   private readonly workspace: DispatchWorkspace;
@@ -58,6 +83,7 @@ export class TaskDispatcher {
     quality: QualityReview,
     worktrees: WorktreeService,
     latest: (room: RoomConfig) => RoomConfig,
+    private readonly health: EngineHealth = new EngineHealth(),
   ) {
     this.planner = new DispatchPlanner(stateStore, collaborations);
     this.workspace = new DispatchWorkspace(
@@ -113,6 +139,8 @@ export class TaskDispatcher {
     /** Private controller metadata, never copied from the HTTP request. */
     stepTrace?: CollaborationTrace,
     continuing = false,
+    /** Set by the peer controller after its own checks, never copied from the HTTP request. */
+    peer?: TaskPeerLink,
   ): Promise<DispatchTaskResponse> {
     if (this.closing) throw new BadRequestException('服务正在关闭。');
     const plan = this.planner.prepare(
@@ -124,32 +152,75 @@ export class TaskDispatcher {
       existing,
       stepTrace,
       continuing,
+      peer,
     );
     if (plan.dto.dependsOn?.length) return this.dependencies.defer(plan);
     return this.enqueue(plan);
   }
 
-  private reserve({ room, agent, dto, internal }: DispatchPlan): Reservation {
-    const slot = this.scheduler.reserve(room.id + ':' + agent.id);
+  private reserve({
+    room,
+    agent,
+    dto,
+    internal,
+    peer,
+  }: DispatchPlan): Reservation {
+    // A question must reach a colleague who is busy with their own task, so it has its own queue
+    // and a small pool of its own instead of competing for the room's worker slots.
+    const consult = peer?.kind === 'consult';
+    const slot = this.scheduler.reserve(
+      room.id + ':' + agent.id + (consult ? ':consult' : ''),
+    );
     const limited = dto.routeMode === 'delegated' && !internal;
-    const limit = roomWorkerLimit();
+    const limit = consult ? ROOM_CONSULT_LIMIT : roomWorkerLimit();
+    const pool = consult ? room.id + ':consult' : room.id;
+    // Every specialist run counts against its engine, whoever started it. The lead is left out
+    // because it waits for specialists while it runs, and so is a question for the same reason.
+    const engine =
+      agent.roleType === 'worker' && agent.id !== room.leadAgentId && !consult
+        ? agent.provider
+        : undefined;
+    const perEngine = engineLimit();
+    const resting = engine ? this.health.coolingFor(engine) > 0 : false;
+    const releaseEngine =
+      engine && !slot.previous && !resting
+        ? this.engineSlots.tryAcquire(engine, perEngine)
+        : undefined;
+    const engineReady = !engine || Boolean(releaseEngine);
+    // The engine comes first: a run that waits for it must not keep a room slot from members
+    // on other engines.
     const releaseRoom =
-      limited && !slot.previous
-        ? this.roomSlots.tryAcquire(room.id, limit)
+      limited && !slot.previous && engineReady
+        ? this.roomSlots.tryAcquire(pool, limit)
         : undefined;
     return {
       agent: slot,
       limited,
       limit,
+      pool,
+      consult,
+      engine,
+      engineLimit: perEngine,
+      resting,
+      releaseEngine,
       releaseRoom,
-      deferred: Boolean(slot.previous || (limited && !releaseRoom)),
+      deferred: Boolean(
+        slot.previous || !engineReady || (limited && !releaseRoom),
+      ),
     };
   }
 
   private release(slot: Reservation) {
     slot.checkout?.release();
     slot.releaseRoom?.();
+    slot.releaseEngine?.();
     slot.agent.release();
+  }
+
+  /** Replaces the waiting note of a task that is still queued. */
+  private waitingNote(taskId: string, summary: string) {
+    if (this.stateStore.getTask(taskId)?.status === 'queued')
+      this.stateStore.updateTask(taskId, { summary });
   }
 
   private async prepare(plan: DispatchPlan, slot: Reservation) {
@@ -200,12 +271,37 @@ export class TaskDispatcher {
     const waitsForRoom = slot.limited && !slot.releaseRoom;
     const workerLimit = slot.limit;
     const checkoutSlot = slot.checkout;
+    if (slot.consult)
+      return isQueuedBehindActive || waitsForRoom
+        ? {
+            reason: isQueuedBehindActive ? 'agent_busy' : 'room_limit',
+            ahead: isQueuedBehindActive ? 1 : this.roomSlots.waiting(slot.pool),
+            message: isQueuedBehindActive
+              ? `${agent.name}正在回答另一个咨询，本次咨询排队等待。`
+              : `工作室同时进行的咨询已达上限（${workerLimit} 个），本次咨询排队等待。`,
+          }
+        : undefined;
+    if (!isQueuedBehindActive && slot.engine && !slot.releaseEngine)
+      return slot.resting
+        ? {
+            reason: 'engine_cooldown',
+            ahead: this.engineSlots.waiting(slot.engine),
+            message: engineRestNote(
+              slot.engine,
+              this.health.coolingFor(slot.engine),
+            ),
+          }
+        : {
+            reason: 'engine_limit',
+            ahead: this.engineSlots.waiting(slot.engine),
+            message: engineFullNote(slot.engine, slot.engineLimit),
+          };
     return isQueuedBehindActive
       ? this.agentQueueNotice(room, agent, taskId)
       : waitsForRoom
         ? {
             reason: 'room_limit',
-            ahead: this.roomSlots.waiting(room.id),
+            ahead: this.roomSlots.waiting(slot.pool),
             message: `工作室同时执行的专员任务已达上限（${workerLimit} 个），本任务排队等待空位。`,
           }
         : checkoutSlot?.previous
@@ -249,6 +345,7 @@ export class TaskDispatcher {
       collaboration,
       internal,
       handoff,
+      peer,
       parentTaskId: resolvedParentTaskId,
       now,
     } = plan;
@@ -282,6 +379,7 @@ export class TaskDispatcher {
       parentTaskId: resolvedParentTaskId,
       mandate: dto.mandate,
       handoff,
+      peer,
       prompt: cleanPrompt,
       status: deferred || checkoutSlot?.previous ? 'queued' : 'running',
       summary: queue?.message,
@@ -327,18 +425,21 @@ export class TaskDispatcher {
     }
 
     if (routeMode === 'delegated' && !internal && !existing) {
-      const lead = room.agents.find((a) => a.id === room.leadAgentId);
-      if (lead) {
+      // The arrow starts at whoever handed the work over: the lead, or the asking colleague.
+      const sender = room.agents.find(
+        (a) => a.id === (peer ? peer.fromAgentId : room.leadAgentId),
+      );
+      if (sender) {
         this.gateway.broadcast({
           id: randomUUID(),
           timestamp: now,
           roomId: room.id,
-          agentId: lead.id,
-          provider: lead.provider,
+          agentId: sender.id,
+          provider: sender.provider,
           taskId: resolvedParentTaskId,
           status: 'delegating',
           targetAgentId: agent.id,
-          bubbleText: `派发任务 → ${agent.name}`,
+          bubbleText: `${peer ? (peer.kind === 'consult' ? '咨询' : '转交') : '派发任务'} → ${agent.name}`,
           worktreeBranch: immediatePrepared?.worktreeBranch,
         });
       }
@@ -352,16 +453,39 @@ export class TaskDispatcher {
     slot: Reservation,
     initialTask: TaskRecord,
   ) {
-    const { taskId, room } = plan;
+    const { taskId } = plan;
     try {
       if (slot.agent.previous) await slot.agent.previous;
       if (this.closing) return { finalTask: initialTask, rawOutput: '' };
+      if (slot.engine && !slot.releaseEngine) {
+        const rest = this.health.coolingFor(slot.engine);
+        if (rest > 0) {
+          this.waitingNote(taskId, engineRestNote(slot.engine, rest));
+          await this.health.rested(slot.engine);
+          if (this.closing) return { finalTask: initialTask, rawOutput: '' };
+        }
+        if (this.engineSlots.active(slot.engine) >= slot.engineLimit)
+          this.waitingNote(
+            taskId,
+            engineFullNote(slot.engine, slot.engineLimit),
+          );
+        slot.releaseEngine = await this.engineSlots.acquire(
+          slot.engine,
+          slot.engineLimit,
+        );
+        if (this.closing) return { finalTask: initialTask, rawOutput: '' };
+      }
       if (slot.limited && !slot.releaseRoom) {
-        if (slot.agent.previous && this.roomSlots.active(room.id) >= slot.limit)
+        if (
+          slot.agent.previous &&
+          this.roomSlots.active(slot.pool) >= slot.limit
+        )
           this.stateStore.updateTask(taskId, {
-            summary: `工作室同时执行的专员任务已达上限（${slot.limit} 个），排队等待空位。`,
+            summary: slot.consult
+              ? `工作室同时进行的咨询已达上限（${slot.limit} 个），排队等待。`
+              : `工作室同时执行的专员任务已达上限（${slot.limit} 个），排队等待空位。`,
           });
-        slot.releaseRoom = await this.roomSlots.acquire(room.id, slot.limit);
+        slot.releaseRoom = await this.roomSlots.acquire(slot.pool, slot.limit);
       }
       if (this.closing) return { finalTask: initialTask, rawOutput: '' };
       const current = this.stateStore.getTask(taskId);
@@ -417,12 +541,14 @@ export class TaskDispatcher {
       taskId,
       internal,
       collaboration,
+      peer,
       parentTaskId: resolvedParentTaskId,
     } = plan;
     const {
       workingDir,
       nonIsolatedReason: isolationWarning,
       upstreamIntegrationWarning,
+      includeNote,
     } = prepared;
     const { routeMode } = dto;
     const step = collaboration?.step;
@@ -438,6 +564,14 @@ export class TaskDispatcher {
       );
     }
     this.workspace.checkAssignment(plan, workingDir);
+    if (includeNote && activeTask.logPath)
+      void this.stateStore
+        .appendTaskSpillLog(
+          activeTask.logPath,
+          '[工作树] ' + includeNote + '\n',
+          'stdout',
+        )
+        .catch(() => {});
     const baseline = await this.workspace.setup(plan, activeTask, workingDir);
     if (this.closing) return { finalTask: activeTask, rawOutput: '' };
     // A queued item already appears in snapshots. Only the slot owner may replace the live step.
@@ -449,6 +583,11 @@ export class TaskDispatcher {
       bubbleText = `独立复查${internal.source.agentName}的改动`;
     if (internal?.kind === 'rework')
       bubbleText = `按${internal.source.review?.reviewerName ?? '复查员'}的反馈修复`;
+    if (peer)
+      bubbleText =
+        peer.kind === 'consult'
+          ? `回答${peer.fromAgentName}的咨询`
+          : `已接收${peer.fromAgentName}转交的任务，正在启动执行…`;
     this.gateway.broadcast({
       id: randomUUID(),
       timestamp: new Date().toISOString(),

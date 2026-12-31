@@ -17,8 +17,12 @@ export const APPROVAL_POLICIES = [
   'auto',
   'full_access',
 ] as const satisfies readonly ApprovalPolicy[];
-import { CLI_PROVIDERS } from '@agent-office/shared';
-export { CLI_PROVIDERS };
+import {
+  CLI_PROVIDERS,
+  CLOSING_SUMMARY_POLICIES,
+  PEER_KINDS,
+} from '@agent-office/shared';
+export { CLI_PROVIDERS, CLOSING_SUMMARY_POLICIES, PEER_KINDS };
 export const ROOM_THEMES = [
   'modern',
   'retro',

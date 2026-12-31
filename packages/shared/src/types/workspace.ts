@@ -64,6 +64,13 @@ export function normalizeReviewModelKey(model?: string): string | undefined {
 export const APPROVAL_POLICIES = ['ask', 'auto', 'full_access'] as const;
 export type ApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
 
+/**
+ * When the lead writes the closing summary. `team` (default): only when two or more members took
+ * part. `always`: also after a task one specialist finished alone.
+ */
+export const CLOSING_SUMMARY_POLICIES = ['team', 'always'] as const;
+export type ClosingSummaryPolicy = (typeof CLOSING_SUMMARY_POLICIES)[number];
+
 /** CLI-level allowlists. A specific model can support a smaller selection. */
 export const CLI_EFFORTS = {
   codex: [
@@ -155,6 +162,8 @@ export interface RoomConfig {
   projectEnvironment?: boolean;
   /** Workspace operation approval policy (`ask` | `auto` | `full_access`); defaults to `auto`. */
   approvalPolicy?: ApprovalPolicy;
+  /** Who reports back after directly assigned work; defaults to `team`. */
+  closingSummary?: ClosingSummaryPolicy;
   id: string;
   name: string;
   /** Absolute path to the local workspace folder managed by this room */

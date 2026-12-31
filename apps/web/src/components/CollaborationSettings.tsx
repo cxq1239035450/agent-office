@@ -26,6 +26,7 @@ import { resolveSpriteKey } from "../game/pixelSprites";
 import { useCollaborationOptions, useUiPrefs } from "../store/uiPrefs";
 import { Character } from "./Character";
 import { ModeIcon } from "./CollaborationMode";
+import { ClosingSummaryToggle } from "./TaskFlow";
 
 function Setting({
   label,
@@ -220,6 +221,7 @@ export function CollaborationSettings({
               </option>
             ))}
           </Setting>
+          <ClosingSummaryToggle room={room} />
           {mode === "auto" && (
             <section>
               <p>

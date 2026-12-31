@@ -36,6 +36,31 @@ import { ConfigSyncService } from '../sync/config-sync.service';
 const execFileAsync = promisify(execFile);
 const gitBin = () => resolveGitBinary();
 const WT_META_FILENAME = '.agent-office-wt.json';
+const WORKTREE_INCLUDE_FILENAME = '.worktreeinclude';
+/** `.worktreeinclude` is meant for local env files, not for dependency folders. */
+const INCLUDE_MAX_FILES = 200;
+const INCLUDE_MAX_BYTES = 20 * 1024 * 1024;
+
+/** Runs Git with NUL-separated paths on stdin. Exit code 1 means "no path matched". */
+function gitWithPaths(
+  args: string[],
+  cwd: string,
+  paths: string[],
+): Promise<string[]> {
+  return new Promise((resolvePaths, reject) => {
+    const child = execFile(
+      gitBin(),
+      args,
+      { cwd, timeout: 20_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error && error.code !== 1) reject(error);
+        else resolvePaths(stdout.split('\0').filter(Boolean));
+      },
+    );
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(paths.join('\0'));
+  });
+}
 /** Only branches created by `prepareWorkerWorkspace` may be deleted automatically. */
 const MANAGED_BRANCH_PREFIX = 'agent-office/';
 const UNTRACKED_PREVIEW_BYTES = 3000;
@@ -94,6 +119,8 @@ export interface PreparedWorkspace {
   integratedFrom?: string[];
   /** Non-fatal warning when automatic upstream synthesis conflicted and fell back to clean HEAD. */
   upstreamIntegrationWarning?: string;
+  /** What `.worktreeinclude` brought into a fresh worktree, or why it could not. */
+  includeNote?: string;
   isolated: boolean;
   nonIsolatedReason?: string;
 }
@@ -237,6 +264,10 @@ export class WorktreeService {
       JSON.stringify(meta, null, 2),
     );
     await this.configSync.syncRoomToDir(room, worktreePath, true, agent.id);
+    const includeNote = await this.copyIncludedFiles(
+      room.folderPath,
+      worktreePath,
+    );
 
     return {
       workingDir: worktreePath,
@@ -245,8 +276,83 @@ export class WorktreeService {
       baseCommit: effectiveBaseCommit,
       ...(integratedFrom?.length ? { integratedFrom } : {}),
       ...(upstreamIntegrationWarning ? { upstreamIntegrationWarning } : {}),
+      ...(includeNote ? { includeNote } : {}),
       isolated: true,
     };
+  }
+
+  /**
+   * Copies local files named by the project's `.worktreeinclude` (gitignore syntax) into a fresh
+   * worktree, such as `.env.local`. Only untracked files that Git also ignores qualify, so the
+   * copy never shows up as a reviewable change. Links and `.agent-office/` are never copied.
+   * A failure here must not block the task: the worker still gets a clean checkout.
+   */
+  private async copyIncludedFiles(
+    roomFolder: string,
+    worktreePath: string,
+  ): Promise<string | undefined> {
+    const listFile = join(roomFolder, WORKTREE_INCLUDE_FILENAME);
+    if (!existsSync(listFile)) return undefined;
+    try {
+      const { stdout } = await execFileAsync(
+        gitBin(),
+        [
+          'ls-files',
+          '--others',
+          '--ignored',
+          `--exclude-from=${listFile}`,
+          '-z',
+        ],
+        {
+          cwd: roomFolder,
+          timeout: 20_000,
+          windowsHide: true,
+          maxBuffer: 16 * 1024 * 1024,
+        },
+      );
+      const matched = stdout
+        .split('\0')
+        .filter(
+          (path) => path && !/^\.(?:agent-office|git)(?:\/|$)/.test(path),
+        );
+      if (!matched.length) return undefined;
+      const ignored = await gitWithPaths(
+        ['check-ignore', '-z', '--stdin'],
+        roomFolder,
+        matched,
+      );
+      let copied = 0;
+      let bytes = 0;
+      let skipped = 0;
+      for (const rel of ignored) {
+        const info = await lstat(join(roomFolder, rel)).catch(() => undefined);
+        if (!info?.isFile()) continue;
+        if (
+          copied >= INCLUDE_MAX_FILES ||
+          bytes + info.size > INCLUDE_MAX_BYTES
+        ) {
+          skipped++;
+          continue;
+        }
+        const source = await assertPathInsideRoot(roomFolder, rel);
+        const dest = await assertPathInsideRoot(worktreePath, rel);
+        if (existsSync(dest)) continue;
+        await mkdir(dirname(dest), { recursive: true });
+        await copyFile(source, dest);
+        copied++;
+        bytes += info.size;
+      }
+      if (!copied && !skipped) return undefined;
+      return (
+        `已按 ${WORKTREE_INCLUDE_FILENAME} 带入 ${copied} 个本地文件` +
+        (skipped
+          ? `，另有 ${skipped} 个超出上限（${INCLUDE_MAX_FILES} 个或 ${INCLUDE_MAX_BYTES / 1024 / 1024} MB）未带入`
+          : '')
+      );
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return `${WORKTREE_INCLUDE_FILENAME} 未生效：${reason.slice(0, 200)}`;
+    }
   }
 
   /**

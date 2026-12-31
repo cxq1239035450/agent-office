@@ -20,6 +20,42 @@ function blocked(name: string, evidence: string): QualityCheck {
   return { name, status: 'failed', inconclusive: true, evidence };
 }
 
+const isArgumentLists = (value: unknown): value is string[][] =>
+  Array.isArray(value) &&
+  value.length <= 8 &&
+  value.every(
+    (args) =>
+      Array.isArray(args) &&
+      args.length > 0 &&
+      args.length <= 16 &&
+      args.every(
+        (arg) =>
+          typeof arg === 'string' &&
+          arg.length > 0 &&
+          arg.length <= 200 &&
+          [...arg].every((ch) => ch.charCodeAt(0) >= 32),
+      ),
+  );
+
+/**
+ * Optional `agentOffice` field of the project's own package.json. Each entry is one argument
+ * list for the lockfile's package manager, run without a shell, so it grants nothing beyond what
+ * the project's scripts already have. `setup` runs after the locked install; `test` replaces
+ * `run test`. Returns undefined when the field is malformed.
+ */
+function projectCommands(pkg: {
+  agentOffice?: unknown;
+}): { setup: string[][]; test?: string[][] } | undefined {
+  const raw = pkg.agentOffice;
+  if (raw === undefined) return { setup: [] };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const { setup, test } = raw as Record<string, unknown>;
+  if (setup !== undefined && !isArgumentLists(setup)) return undefined;
+  if (test !== undefined && (!isArgumentLists(test) || !test.length))
+    return undefined;
+  return { setup: setup ?? [], test };
+}
+
 // Resolve trusted PATH entries before changing cwd. Never execute a project-local
 // .cmd via cmd.exe: npm, Corepack and pnpm all provide Node entry points.
 async function program(manager: Manager): Promise<Program | undefined> {
@@ -215,6 +251,14 @@ export async function runProjectEnvironment(
     if (pkg.packageManager && !pkg.packageManager.startsWith(manager + '@')) {
       return [blocked(stage, 'packageManager 与锁文件不一致。')];
     }
+    const extra = projectCommands(pkg);
+    if (!extra)
+      return [
+        blocked(
+          stage,
+          'package.json 的 agentOffice 配置无效：setup 和 test 应为包管理器参数列表。',
+        ),
+      ];
     const bin = await program(manager);
     if (!bin)
       return [
@@ -251,70 +295,29 @@ export async function runProjectEnvironment(
           : manager === 'npm'
             ? ['ci', '--prefer-offline', '--include=dev', '--no-audit']
             : ['install', modernYarn ? '--immutable' : '--frozen-lockfile'];
-      if (
-        (await run(install)) &&
-        manager === 'pnpm' &&
-        existsSync(join(cwd, 'packages/shared/package.json'))
-      ) {
-        const shared = await manifest('packages/shared/package.json');
-        if (shared.name === '@knowframe/shared' && shared.scripts?.build) {
-          await run([
-            '--filter',
-            '@knowframe/shared',
-            '--fail-if-no-match',
-            'run',
-            'build',
-          ]);
+      if (await run(install)) {
+        for (const args of extra.setup) {
+          if (!(await run(args)) || signal?.aborted) break;
         }
       }
     } else {
-      // Older KnowFrame checkouts embed the absolute Windows drive and hidden
-      // worktree path in Jest's glob, yielding zero matches. Keep all three suites.
-      const config = 'apps/server/jest.config.ts';
-      const splitTests =
-        windows &&
-        manager === 'pnpm' &&
-        pkg.name === 'knowframe' &&
-        pkg.scripts?.test === 'pnpm -r test' &&
-        existsSync(join(cwd, config)) &&
-        (await manifest('apps/server/package.json')).scripts?.test === 'jest' &&
-        (
-          await readBoundedTextFile(
-            await assertPathInsideRoot(cwd, config),
-            65_536,
-          )
-        ).content.includes('<rootDir>/src/**/__test__/**/*.spec.ts');
       for (const script of scripts) {
         if (signal?.aborted) {
           checks.push(blocked(stage, '已取消'));
           break;
         }
-        if (!pkg.scripts?.[script]?.trim()) {
+        const override = script === 'test' ? extra.test : undefined;
+        if (override) {
+          for (const args of override) {
+            await run(args);
+            if (signal?.aborted) return checks;
+          }
+        } else if (!pkg.scripts?.[script]?.trim()) {
           checks.push({
             name: manager + ' run ' + script,
             status: 'skipped',
             evidence: '项目未定义此脚本',
           });
-        } else if (script === 'test' && splitTests) {
-          for (const target of ['shared', 'server', 'web']) {
-            const args =
-              target === 'server'
-                ? [
-                    'exec',
-                    'jest',
-                    '--testMatch',
-                    '**/src/**/__test__/**/*.spec.ts',
-                    '--maxWorkers=3',
-                  ]
-                : ['run', 'test'];
-            await run([
-              '--filter',
-              '@knowframe/' + target,
-              '--fail-if-no-match',
-              ...args,
-            ]);
-            if (signal?.aborted) return checks;
-          }
         } else {
           await run(['run', script]);
           if (signal?.aborted) break;

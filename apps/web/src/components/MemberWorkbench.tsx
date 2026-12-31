@@ -15,6 +15,7 @@ import type {
   RoomConfig,
   TaskRecord,
   TerminalKind,
+  EngineStates,
 } from "@agent-office/shared";
 import {
   ArrowDown,
@@ -70,6 +71,7 @@ interface Props {
   agent?: AgentProfile;
   tasks: TaskRecord[];
   health?: HealthResponse | null;
+  engines?: EngineStates;
   preview: boolean;
   /** Only successful submissions from this member's own composer follow a new turn. */
   submittedTaskId?: string;
@@ -96,6 +98,7 @@ interface Props {
   onSettings: (id: string) => void;
   onAddSpecialist?: () => void;
   onRefreshRoom?: () => Promise<void>;
+  onTasksChanged?: () => void;
   onOffice: () => void;
   onFeedback: () => void;
   onOpenTask: (id: string) => void;
@@ -360,8 +363,18 @@ export function MemberWorkbench(props: Props) {
     const byId = new Map(source.map((task) => [task.id, task]));
     const agentsById = new Map(room.agents.map((a) => [a.id, a]));
     const childrenByParent = groupDelegations(source, room.id);
+    // The lead thread is the goal inbox: direct assignments stay visible next to router goals.
     const all = source
-      .filter((task) => task.roomId === room.id && task.agentId === agent?.id)
+      .filter(
+        (task) =>
+          task.roomId === room.id &&
+          (task.agentId === agent?.id ||
+            (agent?.id === room.leadAgentId &&
+              task.routeMode === "pass_through" &&
+              !task.parentTaskId &&
+              !task.reviewOf &&
+              !task.reworkOf)),
+      )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return [byId, all, childrenByParent, agentsById] as const;
   }, [room, agent, tasks, older, preview]);
@@ -410,9 +423,9 @@ export function MemberWorkbench(props: Props) {
         : assignApprovals(
             approvals.filter((approval) => approval.roomId === room.id),
             turns,
-            agent.id,
+            agent.id === room.leadAgentId ? "" : agent.id,
           ),
-    [approvals, turns, agent, room.id, preview],
+    [approvals, turns, agent, room.id, room.leadAgentId, preview],
   );
   const looseApprovals = turnApprovals.get("");
   const queued = all.filter((task) => task.status === "queued").length;
@@ -576,6 +589,8 @@ export function MemberWorkbench(props: Props) {
     !preview && !filtering && (all.length > visible || !older);
   const handlers = {
     onOpenTask,
+    engines: props.engines,
+    onTasksChanged: props.onTasksChanged,
     onReuse: insertPrompt,
     onSelectAgent: props.onSelect,
     onInspectDiff,
@@ -908,8 +923,10 @@ export function MemberWorkbench(props: Props) {
                     ? childrenByParent.get(task.id)
                     : undefined
                 }
-                agent={agent}
+                agent={agentsById.get(task.agentId) ?? agent}
                 roomName={room.name}
+                room={room}
+                threadAgentId={agent.id}
                 preview={preview}
                 latest={!filtering && i === turns.length - 1}
                 approvals={turnApprovals.get(task.id)}

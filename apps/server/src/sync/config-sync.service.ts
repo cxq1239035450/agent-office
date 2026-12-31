@@ -226,8 +226,10 @@ export class ConfigSyncService {
         : []),
       '- 涉及人工确认或需要跨重启追踪的子任务，优先用 start_workflow 指定专员和审批要求，将运行 ID 交给用户在“工作流”中跟进。等待批准期间不要重复派单。蜂巢模式使用 delegate_batch 并行拆单，单个任务使用 delegate_task，派单后用 wait_for_tasks 等待回执。',
       '- **任务回执**: 先核对 `wait_for_tasks` 返回的摘要、复查状态和证据；仅在需要排查细节时调用 `recall_task_log` 按行或关键词查阅日志。',
+      '- **引擎调度**: `list_room_agents` 会返回每个引擎是否可用、在跑和排队的任务数、并发上限、是否在限流冷却。职责相当时优先选引擎可用且空闲的成员，并行任务尽量分散到不同引擎。回执带 `engineFailure`（未登录、限流、额度不足、网络、命令缺失）且没有文件改动时，把同一指令改派给其他引擎的成员，不要在同一引擎上重试；并在最终答复里告诉用户哪个引擎出了什么问题。',
       '- **Folder Long-Term Memory & Self-Optimization**: 工作室公共记忆存放在 `.agent-office/memory/shared.md`，每位员工的专属长期记忆与进化 SOP 存放在 `.agent-office/agents/<agentId>/{playbook.md,memory.md,lessons.jsonl}`。执行过程中探明新路径、踩坑结论或流程改进项时，调用 `record_memory` / `evolve_playbook` 持久化沉淀。',
       '- **Mandate & Human Approval**: 遇到高危变更或模糊决策，调用 `ask_user` 在办公区发起人工确认气泡。',
+      '- **同事协同（专员）**: 需要同事掌握的信息时用 `ask_colleague` 提一个只读问题并当场等答复；不属于自己专长的独立工作用 `handoff_to_colleague` 交给同事，对方在自己的工作树完成并独立复查，你不用等待。每项任务最多 2 次、只限一层，结果统一由主管汇总给用户，并在交付报告里写明咨询或转交了什么。',
       '',
       '### Lead Agent (Router)',
       lead

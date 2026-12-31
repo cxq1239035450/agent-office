@@ -6,7 +6,9 @@ import type {
   DeliverySummary,
   DispatchTaskRequest,
   DispatchTaskResponse,
+  EngineStates,
   LessonEntry,
+  PeerResponse,
   RoomConfig,
   StartWorkflowRequest,
   TaskLogRecallResult,
@@ -58,6 +60,7 @@ const agentPath = (agentId: string) =>
 
 const ID_MAX = 200;
 const TEXT_MAX = 64_000;
+const PEER_TEXT_MAX = 8_000;
 const id = () => z.string().trim().min(1).max(ID_MAX);
 
 const APPROVAL_DEFAULT_TIMEOUT_SECONDS = 600;
@@ -119,17 +122,20 @@ function resolveWritableAgent(
 
 server.tool(
   'list_room_agents',
-  'List room agents, responsibilities, CLI providers and a preview of the latest 15 tasks (including worktree branch, review status, changed files summary, and delivery excerpt when available). Use check_task_status with a task ID for the full record.',
+  'List room agents, responsibilities, CLI providers, the state of each engine (availability, running and queued tasks, parallel limit, cooling after a rate limit, last failure) and a preview of the latest 15 tasks (including worktree branch, review status, changed files summary, and delivery excerpt when available). When several members fit, prefer one whose engine is available and idle. Use check_task_status with a task ID for the full record.',
   {},
   READ_ONLY_LOCAL_TOOL,
   async () => {
-    const [room, tasks] = await Promise.all([
+    const [room, tasks, engines] = await Promise.all([
       api.request<RoomConfig>('GET', roomPath),
       api.request<TaskRecord[]>('GET', `${roomPath}/tasks?limit=15`),
+      api.request<EngineStates>('GET', `${roomPath}/engines`),
     ]);
     if (!room.ok) return toToolResult(room);
     return textResult({
       agents: room.data?.agents ?? [],
+      // Older servers have no engine endpoint; the roster is still useful without it.
+      ...(engines.ok && engines.data ? { engines: engines.data } : {}),
       recentTasks: tasks.ok ? (tasks.data ?? []).map(formatTaskPreview) : [],
       ...(tasks.ok ? {} : { recentTasksError: tasks.message }),
     });
@@ -470,6 +476,134 @@ if (AGENT_ROLE === 'lead')
       );
     },
   );
+
+if (AGENT_ROLE === 'worker') {
+  const peerPath = `${roomPath}/peer`;
+  const selfTask = ():
+    | { fromTaskId: string; fromAgentId: string }
+    | ToolResult =>
+    CURRENT_TASK_ID && SELF_AGENT_ID
+      ? { fromTaskId: CURRENT_TASK_ID, fromAgentId: SELF_AGENT_ID }
+      : textResult(
+          'Colleague tools only work inside a task dispatched by Agent Office.',
+          true,
+        );
+
+  server.tool(
+    'ask_colleague',
+    'Ask another specialist in this room one read-only question and wait for the answer (up to 120 s). Use it when a colleague owns the knowledge you need, for example an API contract, a convention or where something lives. The colleague cannot change files. At most 2 colleague requests per task, one level only. If no answer arrives, decide yourself and list the open question in your delivery report. See list_room_agents for agent IDs.',
+    {
+      agentId: id().describe('ID of the specialist to ask (not the lead)'),
+      question: z
+        .string()
+        .trim()
+        .min(1)
+        .max(PEER_TEXT_MAX)
+        .describe('One specific question, with the file or decision it is about'),
+    },
+    SAFE_ORCHESTRATOR_WRITE_TOOL,
+    async ({ agentId, question }) => {
+      const self = selfTask();
+      if ('content' in self) return self;
+      const asked = await api.request<PeerResponse>('POST', peerPath, {
+        kind: 'consult',
+        ...self,
+        toAgentId: agentId,
+        prompt: question,
+      });
+      const taskId = asked.ok ? asked.data?.task?.id : undefined;
+      if (!asked.ok || !taskId) return toToolResult(asked);
+      const waited = await waitForTasksChunked(api, `${roomPath}/tasks/wait`, {
+        taskIds: [taskId],
+        waiterTaskId: self.fromTaskId,
+        timeoutMs: MAX_SINGLE_WAIT_TOOL_SECONDS * 1000,
+      });
+      if (!waited.ok) return toToolResult(waited);
+      const reply = waited.data?.tasks?.find((t) => t.id === taskId);
+      if (waited.data?.allCompleted && reply) {
+        const answered = reply.status === 'completed';
+        return textResult({
+          status: answered ? 'answered' : 'unavailable',
+          colleague: reply.agentName,
+          ...(answered
+            ? { answer: reply.report ?? reply.summary ?? '' }
+            : {
+                reason: reply.error ?? reply.summary ?? reply.status,
+                note: 'No answer. Decide yourself and list the open question in your delivery report.',
+              }),
+        });
+      }
+      // Nobody will read a late answer, so free the colleague.
+      await api.request(
+        'POST',
+        `${peerPath}/${encodeURIComponent(taskId)}/cancel`,
+        { fromTaskId: self.fromTaskId },
+      );
+      return textResult({
+        status: 'timeout',
+        colleague: asked.data?.task?.agentName,
+        note: `No answer within ${MAX_SINGLE_WAIT_TOOL_SECONDS} s; the question was withdrawn. Decide yourself and list the open question in your delivery report.`,
+      });
+    },
+  );
+
+  server.tool(
+    'handoff_to_colleague',
+    'Hand a self-contained piece of work to another specialist in this room and continue with your own part; do not wait for it. The colleague works in their own Git worktree, their changes are reviewed independently, and the lead reports all results to the user. Use it for work outside your role, not to split your own assignment. At most 2 colleague requests per task, one level only. If the room requires approval the result is status "awaiting_user": continue and note it in your delivery report.',
+    {
+      agentId: id().describe('ID of the specialist who takes the work'),
+      instruction: z
+        .string()
+        .trim()
+        .min(1)
+        .max(PEER_TEXT_MAX)
+        .describe('What to do and how to tell it is done'),
+      expectedFiles: z
+        .array(z.string().trim().min(1).max(260))
+        .max(40)
+        .optional()
+        .describe('Paths or globs the colleague owns, so you do not edit them'),
+      verifyCommand: z
+        .string()
+        .trim()
+        .max(1000)
+        .optional()
+        .describe('Command the colleague should run before delivering'),
+      handoffNotes: z
+        .string()
+        .trim()
+        .max(4000)
+        .optional()
+        .describe('Decisions and context the colleague needs'),
+    },
+    SAFE_ORCHESTRATOR_WRITE_TOOL,
+    async ({ agentId, instruction, expectedFiles, verifyCommand, handoffNotes }) => {
+      const self = selfTask();
+      if ('content' in self) return self;
+      return toToolResult(
+        await api.request<PeerResponse>('POST', peerPath, {
+          kind: 'handoff',
+          ...self,
+          toAgentId: agentId,
+          prompt: instruction,
+          expectedFiles,
+          verifyCommand,
+          handoffNotes,
+        }),
+        (data) =>
+          data && {
+            status: data.status,
+            ...(data.task
+              ? { taskId: data.task.id, colleague: data.task.agentName }
+              : {}),
+            ...(data.approvalId ? { approvalId: data.approvalId } : {}),
+            ...(data.queue ? { queueNotice: data.queue.message } : {}),
+            message: data.message,
+          },
+      );
+    },
+  );
+}
 
 server.tool(
   'check_task_status',

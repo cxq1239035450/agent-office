@@ -20,7 +20,6 @@ apps/server/a/
 apps/desktop/dist-electron/
 apps/desktop/app-bundle/
 apps/desktop/release/
-integrations/mastra-runtime/.mastra/
 
 # Generated when Agent Office manages this repository as a workspace
 /.agent-office/

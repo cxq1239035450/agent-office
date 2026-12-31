@@ -4,6 +4,8 @@ import type {
   AgentProfile,
   AgentRuntimeState,
   TaskRecord,
+  EngineStates,
+  RoomConfig,
 } from "@agent-office/shared";
 import {
   AlertCircle,
@@ -43,6 +45,7 @@ import {
   taskGoal,
 } from "./taskPresentation";
 import { mergeBlockReason } from "./TaskReviewPanel";
+import { EngineTag, PeerRows, ReassignButtons } from "./TaskFlow";
 
 interface Props {
   parentTask: TaskRecord;
@@ -51,6 +54,9 @@ interface Props {
   agentsById: ReadonlyMap<string, AgentProfile>;
   byId: ReadonlyMap<string, TaskRecord>;
   preview?: boolean;
+  engines?: EngineStates;
+  room?: RoomConfig;
+  onTasksChanged?: () => void;
   /** Optional runtime map override (live UI subscribes via `useAgentRuntime` per child). */
   agentStates?: Record<string, AgentRuntimeState>;
   onOpenTask: (taskId: string) => void;
@@ -153,6 +159,9 @@ interface ChildRowProps {
   agent?: AgentProfile;
   byId: ReadonlyMap<string, TaskRecord>;
   preview?: boolean;
+  engines?: EngineStates;
+  room?: RoomConfig;
+  onTasksChanged?: () => void;
   runtimeOverride?: AgentRuntimeState;
   onOpenTask: (taskId: string) => void;
   onSelectAgent?: (agentId: string) => void;
@@ -166,6 +175,9 @@ function DelegationChildRow({
   agent,
   byId,
   preview,
+  engines,
+  room,
+  onTasksChanged,
   runtimeOverride,
   onOpenTask,
   onSelectAgent,
@@ -250,6 +262,9 @@ function DelegationChildRow({
     }
   }
 
+  const peerTasks = [...byId.values()].filter(
+    (task) => task.peer?.fromTaskId === child.id,
+  );
   const hasActions = Boolean(
     hasPreview ||
     onSelectAgent ||
@@ -277,6 +292,7 @@ function DelegationChildRow({
             <span className="dtree-line">
               <strong>
                 {child.agentName}
+                <EngineTag task={child} />
                 {child.collaboration?.step &&
                   !goal.startsWith(stepLabel(child.collaboration.step)) && (
                     <small className="collab-step-label">
@@ -434,6 +450,17 @@ function DelegationChildRow({
         )}
       </div>
 
+      {room && !preview && (
+        <ReassignButtons
+          room={room}
+          task={child}
+          engines={engines}
+          tasks={[...byId.values()]}
+          onChanged={onTasksChanged}
+        />
+      )}
+      <PeerRows tasks={peerTasks} onOpenTask={preview ? undefined : onOpenTask} />
+
       {deps.length > 0 && (
         <div className="dtree-subline is-deps" aria-label="前置依赖">
           {deps.map((dep) => {
@@ -567,6 +594,9 @@ export function DelegationTreeCard({
   agentsById,
   byId,
   preview,
+  engines,
+  room,
+  onTasksChanged,
   agentStates,
   onOpenTask,
   onSelectAgent,
@@ -590,6 +620,7 @@ export function DelegationTreeCard({
       (child) =>
         !child.reviewOf &&
         !child.reworkOf &&
+        !child.peer &&
         child.roomId === parentTask.roomId &&
         child.parentTaskId === parentTask.id,
     )
@@ -691,6 +722,9 @@ export function DelegationTreeCard({
               agent={agentsById.get(child.agentId)}
               byId={byId}
               preview={preview}
+              engines={engines}
+              room={room}
+              onTasksChanged={onTasksChanged}
               runtimeOverride={
                 agentStates?.[`${child.roomId}:${child.agentId}`]
               }

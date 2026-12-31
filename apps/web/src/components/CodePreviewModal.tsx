@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   FileContentPreview,
+  ReviewComment,
   TaskRecord,
   WorktreeDiffResult,
 } from "@agent-office/shared";
 import { Icon } from "./Icon";
 import { mergeBlockReason } from "./TaskReviewPanel";
+import { DiffReview } from "./DiffReview";
 import "../styles/memoryModal.css";
 
 interface FilePreviewProps {
@@ -26,6 +28,7 @@ interface DiffPreviewProps {
   merged?: boolean;
   error?: string;
   onMerge: () => Promise<void>;
+  onRework?: (comments: ReviewComment[]) => Promise<void>;
   onClose: () => void;
 }
 
@@ -121,7 +124,12 @@ export function CodePreviewModal(props: Props) {
                   ))}
                 </div>
               )}
-              <pre className="code-preview-box">{props.diff.diffText}</pre>
+              <DiffReview
+                key={props.diff.taskId}
+                diff={props.diff}
+                task={props.task}
+                onRework={props.onRework}
+              />
             </>
           ) : props.mode === "file" && props.preview ? (
             <pre className="code-preview-box">{props.preview.content}</pre>

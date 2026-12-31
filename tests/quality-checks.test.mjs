@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { runQualityChecks } from '../apps/server/dist/runtime/quality-checks.js';
-import { selectPair } from '../integrations/mastra-runtime/src/mastra/development-testing.mjs';
 
 async function fixture(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'agent-office-checks-'));
@@ -122,40 +121,4 @@ test('untracked dictionaries still receive content checks; invalid paths and mal
   assert.match(check.evidence, /型号/);
   await write(file, '{bad json');
   assert.equal((await runQualityChecks(cwd, [file]))[1].status, 'failed');
-});
-
-test('Mastra assigns an independent review to the dedicated reviewer, never silently substituting the translator', () => {
-  const room = {
-    agents: [
-      {
-        id: 'dev',
-        name: '站点维护',
-        roleType: 'worker',
-        provider: 'codex',
-        model: 'model-a',
-      },
-      {
-        id: 'trans',
-        name: '翻译',
-        roleType: 'worker',
-        provider: 'antigravity',
-        model: 'model-b',
-      },
-      {
-        id: 'qa',
-        name: '独立复查',
-        roleType: 'worker',
-        provider: 'codex',
-        model: 'model-c',
-      },
-    ],
-  };
-  const providers = {
-    codex: { available: true },
-    antigravity: { available: true },
-  };
-  assert.equal(selectPair(room, 'dev', undefined, providers).tester.id, 'qa');
-  assert.equal(selectPair(room, 'trans', undefined, providers).tester.id, 'qa');
-  room.agents[2].model = 'model-a';
-  assert.throws(() => selectPair(room, 'dev', undefined, providers));
 });

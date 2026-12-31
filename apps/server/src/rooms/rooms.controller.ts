@@ -24,13 +24,17 @@ import { StateStoreService } from '../store/state-store.service';
 import {
   AddAgentDto,
   BroadcastDto,
+  CancelPeerDto,
   CreateRoomDto,
   CreateStandaloneStudioDto,
   DispatchTaskDto,
   EvolvePlaybookDto,
   McpServerDto,
   PassThroughDto,
+  PeerRequestDto,
+  ReassignTaskDto,
   RecordMemoryDto,
+  ReworkTaskDto,
   RequestApprovalDto,
   ResolveApprovalDto,
   RunAgentDto,
@@ -647,10 +651,15 @@ export class RoomsController {
   }
 
   @Post('rooms/:roomId/tasks/:taskId/rework')
-  reworkTask(@Param('roomId') roomId: string, @Param('taskId') taskId: string) {
+  reworkTask(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+    @Body() body?: ReworkTaskDto,
+  ) {
     return this.runtimeService.reworkTask(
       this.roomsService.getRoom(roomId),
       taskId,
+      body?.comments,
     );
   }
 
@@ -670,6 +679,70 @@ export class RoomsController {
   ) {
     const room = this.roomsService.getRoom(roomId);
     return this.runtimeService.rollbackTaskWorktree(room, taskId);
+  }
+
+  // -------------------- Colleague questions, handoffs and closing summaries --------------------
+
+  /** A specialist's running task asks a colleague or hands work over; the runtime checks every rule. */
+  @Post('rooms/:roomId/peer')
+  requestPeer(@Param('roomId') roomId: string, @Body() body: PeerRequestDto) {
+    return this.runtimeService.requestPeer(this.roomsService.getRoom(roomId), {
+      kind: body.kind,
+      fromTaskId: body.fromTaskId,
+      fromAgentId: body.fromAgentId,
+      toAgentId: body.toAgentId,
+      prompt: body.prompt,
+      expectedFiles: body.expectedFiles,
+      verifyCommand: body.verifyCommand,
+      handoffNotes: body.handoffNotes,
+    });
+  }
+
+  @Post('rooms/:roomId/peer/:taskId/cancel')
+  cancelPeerConsult(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+    @Body() body: CancelPeerDto,
+  ) {
+    return this.runtimeService.cancelPeerConsult(
+      this.roomsService.getRoom(roomId),
+      taskId,
+      body.fromTaskId,
+    );
+  }
+
+  @Post('rooms/:roomId/tasks/:taskId/summarize')
+  summarizeTask(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+  ) {
+    return this.runtimeService.summarizeTask(
+      this.roomsService.getRoom(roomId),
+      taskId,
+    );
+  }
+
+  // -------------------- Engines --------------------
+
+  /** Availability, load and recent failures per engine. Reads cached probes; starts no CLI. */
+  @Get('rooms/:roomId/engines')
+  listEngines(@Param('roomId') roomId: string) {
+    this.roomsService.getRoom(roomId);
+    return this.runtimeService.engineStates();
+  }
+
+  /** Gives a task that failed because of its engine to a member on another engine. */
+  @Post('rooms/:roomId/tasks/:taskId/reassign')
+  reassignTask(
+    @Param('roomId') roomId: string,
+    @Param('taskId') taskId: string,
+    @Body() body: ReassignTaskDto,
+  ) {
+    return this.runtimeService.reassignTask(
+      this.roomsService.getRoom(roomId),
+      taskId,
+      body.agentId,
+    );
   }
 
   // -------------------- Mandate / Human Approvals Endpoints --------------------

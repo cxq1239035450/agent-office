@@ -1053,8 +1053,8 @@ export function WorkspaceSidebar({
                 ))}
             </section>
             {!q && recent.length > 0 && (
-              <section className="sb-recent" aria-label="最近任务">
-                <h2>最近任务</h2>
+              <section className="sb-recent" aria-label="目标列表">
+                <h2>目标</h2>
                 {recent.map(({ task, state, roomName }) => {
                   const Status =
                     state === "进行中"
@@ -1077,6 +1077,7 @@ export function WorkspaceSidebar({
                     >
                       <Status aria-hidden="true" size={16} />
                       <span>{task.prompt}</span>
+                      <small>@{task.agentName}</small>
                       <Icon name="chevron-right" size={14} />
                     </button>
                   );

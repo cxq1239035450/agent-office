@@ -8,7 +8,10 @@ import type {
 } from '@agent-office/shared';
 import type { OfficeGateway } from '../gateway/office.gateway';
 import type { StateStoreService } from '../store/state-store.service';
-import type { FanInBarrierCoordinator } from './fan-in-barrier';
+import {
+  listTeamAssignments,
+  type FanInBarrierCoordinator,
+} from './fan-in-barrier';
 import {
   isTerminalTaskStatus,
   TERMINAL_SETTLEMENT,
@@ -40,6 +43,7 @@ function formatWaitResult(
       ...(original.dependsOn?.length ? { dependsOn: original.dependsOn } : {}),
       ...(original.handoff ? { handoff: original.handoff } : {}),
       error: t.error,
+      ...(t.engineFailure ? { engineFailure: t.engineFailure } : {}),
       worktreeBranch: t.worktreeBranch,
       ...(t.mergedAt ? { mergedAt: t.mergedAt } : {}),
       logPath: t.logPath,
@@ -95,7 +99,7 @@ export class TaskWaitCoordinator {
     room: RoomConfig,
     params: WaitForTasksRequest,
   ): Promise<WaitForTasksResult> {
-    const leadAgent = room.agents.find((a) => a.id === room.leadAgentId);
+    const lead = room.agents.find((a) => a.id === room.leadAgentId);
     const activeLeadTasks = this.stateStore
       .listRoomTasks(room.id, 25)
       .filter(
@@ -112,6 +116,12 @@ export class TaskWaitCoordinator {
           ? activeLeadTasks[0].id
           : undefined;
     const returnOnAny = params.returnWhen === 'any';
+    // A specialist waiting for a colleague's answer must not move the lead's status bubble.
+    const waiterOwner = resolvedWaiterTaskId
+      ? this.stateStore.getTask(resolvedWaiterTaskId)?.agentId
+      : undefined;
+    const leadAgent =
+      waiterOwner && waiterOwner !== room.leadAgentId ? undefined : lead;
 
     let targetIds: string[] = [];
     if (params.taskIds && params.taskIds.length > 0) {
@@ -136,18 +146,22 @@ export class TaskWaitCoordinator {
       }
       targetIds = deduped;
     } else if (resolvedWaiterTaskId) {
-      targetIds = this.stateStore
-        .listChildTasks(room.id, resolvedWaiterTaskId)
-        .filter(
-          (t) => t.routeMode === 'delegated' && !t.reviewOf && !t.reworkOf,
-        )
-        .map((t) => t.id);
+      targetIds = listTeamAssignments(
+        this.stateStore,
+        room.id,
+        resolvedWaiterTaskId,
+      ).map((t) => t.id);
     }
 
     if (targetIds.length === 0)
       return formatWaitResult([], false, this.settlement);
 
     const readTargets = (): { targets: TaskRecord[]; waiter?: TaskRecord } => {
+      // Work a target handed to a colleague is part of the same result, so the wait follows it.
+      for (const id of [...targetIds])
+        for (const child of this.stateStore.listChildTasks(room.id, id))
+          if (child.peer?.kind === 'handoff' && !targetIds.includes(child.id))
+            targetIds.push(child.id);
       const records = this.stateStore.getTasksByIds(
         resolvedWaiterTaskId ? [...targetIds, resolvedWaiterTaskId] : targetIds,
       );

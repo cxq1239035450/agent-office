@@ -1,6 +1,6 @@
 /** Exercise setup and validation with temporary, dependency-free checkouts only. */
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -84,3 +84,88 @@ test('pnpm resolves through native binary or Node shim and runs locally', async 
   assert.equal(result[0].name, 'pnpm run lint');
   assert.equal(result[0].status, 'passed', JSON.stringify(result));
 });
+
+test('agentOffice in package.json adds setup steps and replaces the test command', async (t) => {
+  const dir = await project(t, {
+    prepare_shared: 'node -e "process.exit(0)"',
+    test: 'node -e "process.exit(1)"',
+    'test:unit': 'node -e "process.exit(0)"',
+    'test:api': 'node -e "process.exit(3)"',
+  });
+  const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+  pkg.agentOffice = {
+    setup: [['run', 'prepare_shared']],
+    test: [
+      ['run', 'test:unit'],
+      ['run', 'test:api'],
+    ],
+  };
+  await writeFile(join(dir, 'package.json'), JSON.stringify(pkg));
+  const setup = await runProjectEnvironment(dir, 'setup');
+  assert.deepEqual(
+    setup.map((check) => [check.name.split(' ')[1], check.status]),
+    [
+      ['ci', 'passed'],
+      ['run', 'passed'],
+    ],
+    JSON.stringify(setup),
+  );
+  assert.equal(setup[1].name, 'npm run prepare_shared');
+  const verify = await runProjectEnvironment(dir, 'verify');
+  assert.deepEqual(
+    verify.map((check) => [check.name, check.status]),
+    [
+      ['npm run lint', 'skipped'],
+      ['npm run typecheck', 'skipped'],
+      ['npm run test:unit', 'passed'],
+      ['npm run test:api', 'failed'],
+      ['npm run build', 'skipped'],
+    ],
+  );
+});
+
+test('a failed agentOffice setup step stops the remaining steps', async (t) => {
+  const dir = await project(t, {
+    broken: 'node -e "process.exit(2)"',
+    never: 'node -e "process.exit(0)"',
+  });
+  const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+  pkg.agentOffice = {
+    setup: [
+      ['run', 'broken'],
+      ['run', 'never'],
+    ],
+  };
+  await writeFile(join(dir, 'package.json'), JSON.stringify(pkg));
+  const setup = await runProjectEnvironment(dir, 'setup');
+  assert.deepEqual(
+    setup.map((check) => check.status),
+    ['passed', 'failed'],
+    JSON.stringify(setup),
+  );
+  assert.equal(setup[1].inconclusive, true);
+});
+
+for (const [label, agentOffice] of [
+  ['a shell string', { setup: ['npm run build'] }],
+  ['an empty argument list', { setup: [[]] }],
+  ['an empty test override', { test: [] }],
+  ['a control character', { test: [['run', 'a\nb']] }],
+  ['a non-object value', 'run build'],
+]) {
+  test(
+    'malformed agentOffice config is blocked before any command: ' + label,
+    async (t) => {
+      const dir = await project(t, { lint: 'node -e "process.exit(0)"' });
+      const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+      pkg.agentOffice = agentOffice;
+      await writeFile(join(dir, 'package.json'), JSON.stringify(pkg));
+      for (const phase of ['setup', 'verify']) {
+        const checks = await runProjectEnvironment(dir, phase);
+        assert.equal(checks.length, 1);
+        assert.equal(checks[0].inconclusive, true);
+        assert.match(checks[0].evidence, /agentOffice/);
+      }
+    },
+  );
+}

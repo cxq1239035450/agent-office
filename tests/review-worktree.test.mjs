@@ -272,3 +272,51 @@ test('conflicting upstream worktrees fall back cleanly to HEAD with an explicit 
   assert.equal(readFileSync(join(qaPrep.worktreePath, 'page.txt'), 'utf8'), original);
   assert.deepEqual(await svc.verifiedChanges(room, qaPrep.worktreePath), []);
 });
+
+test('.worktreeinclude brings only Git-ignored local files into a fresh worktree', async (t) => {
+  const { room, svc } = await fixture(t);
+  writeFileSync(
+    join(room, '.gitignore'),
+    '/.agent-office/\n.env.local\n/secrets/\n',
+  );
+  writeFileSync(
+    join(room, '.worktreeinclude'),
+    '.env.local\nsecrets/\nnotes.txt\n.agent-office/\n',
+  );
+  git(room, 'add', '.gitignore', '.worktreeinclude');
+  git(room, 'commit', '-m', 'include list');
+  writeFileSync(join(room, '.env.local'), 'TOKEN=local');
+  mkdirSync(join(room, 'secrets'));
+  writeFileSync(join(room, 'secrets/dev.json'), '{"dev":1}');
+  // Matches the list but is not ignored by Git, so it would show up as a reviewable change.
+  writeFileSync(join(room, 'notes.txt'), 'untracked note');
+
+  const prepared = await svc.prepareWorkerWorkspace(
+    { folderPath: room },
+    { id: 'env' },
+    'task-env',
+  );
+  const wt = prepared.worktreePath;
+  assert.ok(wt);
+  assert.match(prepared.includeNote ?? '', /带入 2 个本地文件/);
+  assert.equal(readFileSync(join(wt, '.env.local'), 'utf8'), 'TOKEN=local');
+  assert.equal(readFileSync(join(wt, 'secrets/dev.json'), 'utf8'), '{"dev":1}');
+  assert.equal(existsSync(join(wt, 'notes.txt')), false);
+  assert.equal(existsSync(join(wt, '.agent-office')), false);
+  assert.deepEqual(await svc.verifiedChanges(room, wt), []);
+  await assert.rejects(svc.reviewFingerprint(room, wt));
+});
+
+test('a project without .worktreeinclude gets a clean worktree and no note', async (t) => {
+  const { room, svc } = await fixture(t);
+  writeFileSync(join(room, '.gitignore'), '/.agent-office/\n.env.local\n');
+  git(room, 'commit', '-am', 'ignore env');
+  writeFileSync(join(room, '.env.local'), 'TOKEN=local');
+  const prepared = await svc.prepareWorkerWorkspace(
+    { folderPath: room },
+    { id: 'plain' },
+    'task-plain',
+  );
+  assert.equal(prepared.includeNote, undefined);
+  assert.equal(existsSync(join(prepared.worktreePath, '.env.local')), false);
+});

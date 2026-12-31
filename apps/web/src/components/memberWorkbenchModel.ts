@@ -27,6 +27,7 @@ export const TURN_FILTERS: ReadonlyArray<readonly [TurnFilter, string]> = [
 /** Who started the turn. Empty when the user typed the instruction. */
 export function turnOrigin(task: TaskRecord): string {
   if (task.reviewOf) return '独立复查';
+  if (task.peer) return task.peer.kind === 'consult' ? '同事咨询' : '同事转交';
   if (task.reworkOf) return '返工修复';
   if (isLeadCallback(task)) return '团队回执';
   if (task.routeMode === 'delegated') return '主管派发';
@@ -127,7 +128,6 @@ export function recentGoals(
   }
   return goals
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 6)
     .map((task) => {
       const { status } = turnProgress(task, children.get(task.id), byId);
       return { task, state: status, roomName: roomById.get(task.roomId)?.name };
@@ -283,7 +283,11 @@ export function assignApprovals(
   }
   const out = new Map<string, ApprovalRequest[]>();
   for (const approval of approvals) {
-    if (approval.agentId !== agentId || approval.status !== 'pending') continue;
+    if (
+      (agentId && approval.agentId !== agentId) ||
+      approval.status !== 'pending'
+    )
+      continue;
     const key =
       approval.taskId && shown.has(approval.taskId) ? approval.taskId : current;
     const list = out.get(key);

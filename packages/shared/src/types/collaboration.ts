@@ -19,7 +19,7 @@ export const MODE_LABELS: Record<CollaborationMode, string> = {
   hive: '蜂巢协作',
   pipeline: '流水线',
   roundtable: '圆桌会议',
-  arena: '方案竞争',
+  arena: '多引擎对比',
   swarm: '自组织协作',
 };
 export const MODE_DESCRIPTIONS: Record<CollaborationMode, string> = {
@@ -29,7 +29,7 @@ export const MODE_DESCRIPTIONS: Record<CollaborationMode, string> = {
   hive: '多位专员并行分工，统一汇总',
   pipeline: '按顺序交接，每步沿用上一步成果',
   roundtable: '多轮讨论，汇总共识与分歧',
-  arena: '独立提交方案，评审择优',
+  arena: '各引擎独立完成同一任务，并排比较后选择',
   swarm: '成员认领任务，按需请求协助',
 };
 export const COLLABORATION_LIMIT = 8;
@@ -67,6 +67,8 @@ export interface CollaborationPlan {
   memberIds: string[];
   rounds?: number;
   reason: string;
+  /** Members automatic routing passed over because their engine cannot run right now. */
+  skipped?: Array<{ agentId: string; reason: string }>;
 }
 
 export interface CollaborationStep {

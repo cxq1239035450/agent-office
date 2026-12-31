@@ -303,15 +303,60 @@ test('pipeline respects order, carries upstream reports, stops on failure and re
   fail = false;
   const result = await f.submit('pipeline', { resumeFrom: task.id });
   assert.equal(result.task.status, 'completed', result.task.error);
+  // The lead closes a multi-stage pipeline with one read-only summary.
   assert.deepEqual(
     f.calls.map((c) => c.agent.id),
-    ['api', 'web', 'web', 'doc'],
+    ['api', 'web', 'web', 'doc', 'lead'],
   );
+  assert.equal(f.calls.at(-1).readOnlyReview, true);
   assert.equal(result.task.collaboration.board[0].source, '已复用');
   assert.equal(
     f.runtime.getDeliverySummary('room', result.task.id).collaboration.pipeline,
     undefined,
   );
+});
+
+test('a pipeline of several stages closes with the lead summary and keeps accepted stages when it fails', async (t) => {
+  const f = fixture(t);
+  f.impl.respond = async (req) => ({
+    success: true,
+    output:
+      req.agent.id === 'lead'
+        ? '主管汇总：两步均已完成'
+        : '阶段结论 ' + req.agent.id,
+  });
+  const done = await f.submit('pipeline', { memberIds: ['api', 'doc'] });
+  assert.equal(done.task.status, 'completed', done.task.error);
+  const summary = f.calls.at(-1);
+  assert.equal(summary.agent.id, 'lead');
+  assert.equal(summary.readOnlyReview, true);
+  assert.match(summary.prompt, /阶段结论 api/);
+  assert.match(summary.prompt, /阶段结论 doc/);
+  assert.match(done.task.report, /^主管汇总：两步均已完成/);
+  assert.match(done.task.report, /流水线已完成 2\/2 步/);
+
+  // One stage has nothing to combine, so it reports for itself.
+  const before = f.calls.length;
+  const single = await f.submit('pipeline', {
+    memberIds: ['api', 'doc'],
+    stages: [{ agentId: 'doc', when: 'changes' }],
+  });
+  assert.equal(single.task.status, 'completed', single.task.error);
+  assert.match(single.task.report, /流水线已完成 1\/2 步/);
+  assert.deepEqual(
+    f.calls.slice(before).map((c) => c.agent.id),
+    ['api'],
+  );
+
+  f.impl.respond = async (req) =>
+    req.agent.id === 'lead'
+      ? { success: false, output: '', error: 'summary engine down' }
+      : { success: true, output: '阶段结论 ' + req.agent.id };
+  const kept = await f.submit('pipeline', { memberIds: ['api', 'doc'] });
+  assert.equal(kept.task.status, 'completed', kept.task.error);
+  assert.match(kept.task.report, /^阶段结论 doc/);
+  assert.match(kept.task.report, /主管汇总未完成（summary engine down）/);
+  assert.match(kept.task.report, /流水线已完成 2\/2 步/);
 });
 
 test('pipeline skips optional stages, retries a clean failure only once, and requires explicit approval', async (t) => {
@@ -334,7 +379,7 @@ test('pipeline skips optional stages, retries a clean failure only once, and req
   assert.equal(task.collaboration.board[1].status, 'skipped');
   assert.deepEqual(
     f.calls.map((c) => c.agent.id),
-    ['api', 'api', 'doc'],
+    ['api', 'api', 'doc', 'lead'],
   );
   assert.match(f.calls[2].mandate, /注意变更日志/);
   const stop = f.submit('pipeline', {
@@ -504,7 +549,10 @@ test('read-only limits follow manual stages and automatic solo without hijacking
   );
   assert.equal(b.task.status, 'completed', b.task.error);
   assert.ok(f.calls.every((r) => r.readOnlyReview));
-  assert.match(f.calls.at(-1).mandate, /上一步只读结论：前端工程师/);
+  assert.match(
+    f.calls.findLast((c) => c.agent.id === 'api').mandate,
+    /上一步只读结论：前端工程师/,
+  );
   await assert.rejects(
     f.submit('arena', { arenaOutput: 'implementation' }, '不要修改项目'),
     /只读/,

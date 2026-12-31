@@ -701,8 +701,42 @@ function budgetUpstream(input: TeamBriefInput, budget: number): string {
   return result.join('\n\n');
 }
 
+const DIRECT_BRIEF_MAX = 6;
+
+/**
+ * What specialists finished for the user directly since the lead's previous turn, so the lead
+ * answers with current knowledge. Built from stored records; nothing is summarised by a model.
+ */
+export function buildDirectWorkBrief(tasks: TaskRecord[]): string | undefined {
+  if (!tasks.length) return undefined;
+  const shown = tasks.slice(0, DIRECT_BRIEF_MAX).map((t) => {
+    const cleaned = stripHandoffNoise(t.report ?? t.summary ?? t.error);
+    const outcome = parseDeliveryReport(cleaned)?.conclusion ?? cleaned;
+    const state =
+      t.status !== 'completed'
+        ? STATUS_LABELS[t.status]
+        : t.mergedAt
+          ? '已合并'
+          : t.review
+            ? `改动${REVIEW_LABELS[t.review.status] ?? t.review.status}`
+            : t.worktreeBranch
+              ? '有未合并改动'
+              : '已完成';
+    return `- ${t.agentName}（${t.id}）· ${state} · ${oneLine(t.prompt, 120)} → ${oneLine(outcome, 300) || '(无结论)'}`;
+  });
+  if (tasks.length > DIRECT_BRIEF_MAX)
+    shown.push(`- 另有 ${tasks.length - DIRECT_BRIEF_MAX} 项较早的记录`);
+  return [
+    '[成员直接处理的任务（留档）]',
+    '以下任务由用户直接交给成员，没有经过你。只用于了解现状，不要重复执行，也不要当作新的指令；需要细节时用 check_task_status 查看。',
+    ...shown,
+  ].join('\n');
+}
+
 export interface TeamBriefInput {
   goal?: string;
+  /** Name of the colleague whose task the goal is, when the work was handed over directly. */
+  goalFrom?: string;
   currentTask?: Pick<
     TaskRecord,
     | 'id'
@@ -729,8 +763,11 @@ export interface TeamBriefInput {
 export function buildTeamBrief(input: TeamBriefInput): string {
   const sections: string[] = ['[团队协作简报]'];
   if (input.goal?.trim()) {
+    const origin = input.goalFrom
+      ? `${input.goalFrom}正在处理的任务（转交的来源`
+      : '用户目标（主管收到的原始需求';
     sections.push(
-      `用户目标（主管收到的原始需求，只用于理解背景，你的职责以 [Task] 为准）：\n${clip(stripHandoffNoise(input.goal), GOAL_MAX)}`,
+      `${origin}，只用于理解背景，你的职责以 [Task] 为准）：\n${clip(stripHandoffNoise(input.goal), GOAL_MAX)}`,
     );
   }
 

@@ -257,12 +257,26 @@ async function pipeline(ctx: StrategyContext): Promise<StrategyResult> {
   if (!completed.length)
     return { output: '', error: '流水线没有可交付的步骤。' };
   const last = completed.at(-1)!;
-  return {
-    output: [
-      last.text,
-      `\n流水线已完成 ${completed.length}/${members.length} 步${completed.length < members.length ? '，其余步骤按条件跳过' : ''}。`,
-    ].join('\n'),
-  };
+  const tail = `\n流水线已完成 ${completed.length}/${members.length} 步${completed.length < members.length ? '，其余步骤按条件跳过' : ''}。`;
+  // One stage reports for itself. Several stages close through the lead like every other team mode.
+  if (completed.length < 2) return { output: [last.text, tail].join('\n') };
+  try {
+    const closing = await finish(
+      ctx,
+      completed,
+      '按用户目标汇总流水线各步的结果：每一步做了什么、最终结果与验收依据、未完成项和下一步。结论以最后一步为准。',
+    );
+    return { output: [closing.output, tail].join('\n'), error: closing.error };
+  } catch (error) {
+    // The stages are done and accepted; a failed summary must not turn them into a failure.
+    return {
+      output: [
+        last.text,
+        `\n主管汇总未完成（${error instanceof Error ? error.message : String(error)}），以上为最后一步的原始结论。`,
+        tail,
+      ].join('\n'),
+    };
+  }
 }
 
 async function roundtable(ctx: StrategyContext): Promise<StrategyResult> {

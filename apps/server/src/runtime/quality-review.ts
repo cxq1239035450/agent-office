@@ -5,6 +5,7 @@ import type {
   AgentProfile,
   DispatchTaskRequest,
   DispatchTaskResponse,
+  ReviewComment,
   RoomConfig,
   TaskRecord,
   TaskReview,
@@ -328,6 +329,50 @@ export class QualityReview {
     const task = this.save(source, {
       ...source.review,
       status: 'reworking',
+      reworkTaskId: randomUUID(),
+    });
+    this.start(room, task, () => this.repair(room, task));
+    return task;
+  }
+
+  /**
+   * The user's notes on the diff become one repair, whatever the reviewer decided. They refer to
+   * the version on disk now, so that version is recorded as the one being repaired.
+   */
+  async reworkWithComments(
+    room: RoomConfig,
+    id: string,
+    comments: readonly ReviewComment[],
+  ): Promise<TaskRecord> {
+    const notes = comments
+      .map((c) => ({ ...c, path: c.path.trim(), text: c.text.trim() }))
+      .filter((c) => c.path && c.text)
+      .map(
+        (c) =>
+          `用户批注（${c.path}${c.line ? ' 第 ' + c.line + ' 行' : ''}）：${c.text}`,
+      );
+    if (!notes.length)
+      throw new BadRequestException('请至少写一条批注再发回修改。');
+    const { fingerprint } = await this.git.reviewCandidate(
+      room.folderPath,
+      this.source(room, id).worktreePath!,
+    );
+    // The task may have been merged or sent to review while the version was read.
+    const source = this.source(room, id);
+    const review = source.review;
+    const task = this.save(source, {
+      round: review?.round ?? 0,
+      checks: [],
+      evidence: [],
+      ...review,
+      updatedAt: now(),
+      status: 'reworking',
+      fingerprint,
+      // Findings the reviewer already asked to fix stay on the list; a passed review has none.
+      issues: [
+        ...notes,
+        ...(review?.status === 'changes_requested' ? review.issues : []),
+      ],
       reworkTaskId: randomUUID(),
     });
     this.start(room, task, () => this.repair(room, task));

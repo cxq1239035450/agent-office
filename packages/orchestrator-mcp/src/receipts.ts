@@ -132,6 +132,7 @@ export function formatTaskPreview(task: TaskRecord) {
       ? { integratedFrom: task.integratedFrom }
       : {}),
     ...(task.mergedAt ? { mergedAt: task.mergedAt } : {}),
+    ...(task.engineFailure ? { engineFailure: task.engineFailure } : {}),
     review: review && {
       status: review.status,
       round: review.round,
@@ -171,10 +172,19 @@ export function enrichWaitResult(result: WaitForTasksResult) {
       const deliveryExcerpt =
         item.conclusion ??
         (item.report ? extractDeliveryExcerpt(item.report) : undefined);
+      // The engine failed, not the work: the same instruction can go to another engine.
+      const reassignHint =
+        item.status === 'failed' &&
+        item.engineFailure &&
+        !item.engineFailure.reassignedTo &&
+        !item.changedFiles?.length
+          ? `Engine failure (${item.engineFailure.kind}), no files changed. Check list_room_agents and delegate the same instruction to a member on another available engine instead of retrying this one.`
+          : undefined;
       return {
         ...item,
         ...(changedFilesSummary ? { changedFilesSummary } : {}),
         ...(deliveryExcerpt && !item.conclusion ? { deliveryExcerpt } : {}),
+        ...(reassignHint ? { reassignHint } : {}),
       };
     }),
   };

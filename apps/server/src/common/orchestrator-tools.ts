@@ -17,6 +17,8 @@ export const ORCHESTRATOR_AUTO_APPROVED_TOOLS = [
   'check_task_status',
   'recall_task_log',
   'ask_user',
+  'ask_colleague',
+  'handoff_to_colleague',
   'read_memory',
   'record_memory',
   'evolve_playbook',

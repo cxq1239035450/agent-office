@@ -161,7 +161,7 @@ agent-office/
    - SQLite 内部的 `snake_case` 列名**严禁泄漏到 `StateStoreService` 之外**。必须通过私有 `map*Row()` 函数统一转换为 `@agent-office/shared` 中定义的 `camelCase` 接口（`null` 列统一转为 `undefined`）。
 5. **平滑表结构迁移约定**：
    - 新增表必须使用 `CREATE TABLE IF NOT EXISTS` 与 `CREATE INDEX IF NOT EXISTS`。
-   - 对已有表新增可选列时，必须在 `initDatabase()` 中使用幂等容错的 `try { this.db.exec('ALTER TABLE <table> ADD COLUMN <col> <TYPE>;'); } catch {}`，严禁破坏用户已有的 `agent-office.sqlite` 文件。
+   - 表结构变更写成 `state-store.service.ts` 里 `SCHEMA_MIGRATIONS` 末尾的一个新步骤。每一步在事务里执行，并把序号写入 `PRAGMA user_version`，所以每个数据库文件只执行一次。已发布的步骤不得修改或调换顺序。新增可选列用 `addMissingColumns()`，严禁破坏用户已有的 `agent-office.sqlite` 文件。
 
 ### 2.2 现有表字典速查
 
@@ -174,7 +174,7 @@ agent-office/
 | `office_workflow_runs`   | `id`                             | 按房间查询工作流历史、执行目标、审批状态与关联任务，并以原子更新防止重复派单                          | `idx_office_workflows_room`                  |
 | `office_workflow_inputs` | `id`                             | 与工作流记录在同一事务写入的派发输入，供后续审批使用                                                  | 主键索引                                     |
 
-内置工作流使用 `agent-office.sqlite`，不依赖 Mastra。工作流定义及运行记录位于 `apps/server/src/workflows/`，通过 `RuntimeService.dispatchTask` 接入任务队列。任务的 `model`、`review_of`、`rework_of` 和 `review_json` 记录执行模型、版本关系及独立验收；`status=completed` 仅表明执行成功。工作流、主管等待和合并入口均需核对最新返工版本。可选 Mastra 示例只通过 Office API 使用已有复查结果。Factory 通过本地 Droid CLI 接入；Mastra Agent HTTP 连接已移除。
+内置工作流使用 `agent-office.sqlite`，不依赖 Mastra。工作流定义及运行记录位于 `apps/server/src/workflows/`，通过 `RuntimeService.dispatchTask` 接入任务队列。任务的 `model`、`review_of`、`rework_of` 和 `review_json` 记录执行模型、版本关系及独立验收；`status=completed` 仅表明执行成功。工作流、主管等待和合并入口均需核对最新返工版本。Factory 通过本地 Droid CLI 接入；Mastra Agent HTTP 连接已移除。
 
 ---
 
@@ -284,7 +284,7 @@ agent-office/
 | [agent.md](./agent.md)                                                                       | 工程研发规范总纲（目录拓扑、表命名约定、前后端与安全红线、注释规范、新模块 Checklist）            |
 | [docs/design/README.md](./docs/design/README.md)                                             | 早期办公楼视觉设定、`team-atlas.webp` 13 角色精灵图集排列顺序说明                                 |
 | [packages/shared/src/types/workspace.ts](./packages/shared/src/types/workspace.ts)           | 房间配置 `RoomConfig`、员工画像 `AgentProfile`、记忆快照与 Worktree Diff/Merge 核心数据结构       |
-| [packages/shared/src/types/runtime.ts](./packages/shared/src/types/runtime.ts)               | 任务记录 `TaskRecord`、审批单 `ApprovalRequest` 与双 CLI 运行时适配器统一接口 `CliRuntimeAdapter` |
+| [packages/shared/src/types/runtime.ts](./packages/shared/src/types/runtime.ts)               | 任务记录 `TaskRecord`、审批单 `ApprovalRequest` 与各 CLI 运行时适配器统一接口 `CliRuntimeAdapter` |
 | [packages/orchestrator-mcp/src/index.ts](./packages/orchestrator-mcp/src/index.ts)           | 注入给主管与专员的 13 个内置 MCP 工具定义与参数协议（HTTP 封装见 `src/api.ts`）                   |
 | [apps/server/src/common/fs-safety.ts](./apps/server/src/common/fs-safety.ts)                 | 目录防越界、文件互斥锁、原子写入、受管区块无损合并与 CLI 参数安全校验工具集                       |
 | [apps/server/src/memory/memory.service.ts](./apps/server/src/memory/memory.service.ts)       | `.agent-office/memory/shared.md` 与 `agents/<id>/` 长期记忆读写、压缩与后置自反思沉淀实现         |

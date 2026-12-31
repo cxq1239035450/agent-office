@@ -44,6 +44,17 @@ export class DispatchWorkspace {
         throw new BadRequestException('工作树正在复查或合并。');
       return this.worktreeService.reopenWorkerWorkspace(room, agent, existing);
     }
+    if (plan.peer?.kind === 'consult') {
+      // The colleague answers about the asker's work in progress, so read that checkout.
+      const asked = this.stateStore.getTask(plan.peer.fromTaskId);
+      const dir =
+        asked?.roomId === room.id &&
+        asked.worktreePath &&
+        existsSync(asked.worktreePath)
+          ? asked.worktreePath
+          : room.folderPath;
+      return { workingDir: dir, isolated: false };
+    }
     const hasReviewer = room.agents.some(hasReviewRole);
     const shouldIsolate =
       !step?.readOnly &&
@@ -159,12 +170,13 @@ export class DispatchWorkspace {
   }
 
   checkAssignment(
-    { internal, room, agent, collaboration }: DispatchPlan,
+    { internal, room, agent, collaboration, peer }: DispatchPlan,
     workingDir: string,
   ) {
     if (
       !internal &&
       !collaboration?.readOnly &&
+      peer?.kind !== 'consult' &&
       this.quality.busy(workingDir)
     ) {
       throw new BadRequestException('该目录正在复查或合并，暂时不能修改。');

@@ -15,9 +15,11 @@ import {
   type OfficeAlert,
   type RoomConfig,
   type TaskRecord,
+  EngineStates,
 } from "@agent-office/shared";
 import type { AlertEntry } from "./officeAlerts";
 import { ApprovalCards } from "./ApprovalCards";
+import { ReassignButtons } from "./TaskFlow";
 import { Button } from "./ui/button";
 import "../styles/attentionInbox.css";
 
@@ -117,6 +119,8 @@ function Notifications({ prefs, save, ready }: PreferencesProps) {
 
 interface InboxProps extends PreferencesProps {
   rooms: RoomConfig[];
+  engines?: EngineStates;
+  onTasksChanged?: () => void;
   approvals: ApprovalRequest[];
   notes: Record<string, string>;
   onNoteChange: (id: string, text: string) => void;
@@ -207,6 +211,14 @@ export function AttentionInbox(props: InboxProps) {
                       notes={props.notes}
                       onNoteChange={props.onNoteChange}
                       onResolve={props.onResolve}
+                    />
+                  )}
+                  {task && rooms.find((room) => room.id === task.roomId) && (
+                    <ReassignButtons
+                      room={rooms.find((room) => room.id === task.roomId)!}
+                      task={task}
+                      engines={props.engines}
+                      onChanged={props.onTasksChanged}
                     />
                   )}
                   {task && (

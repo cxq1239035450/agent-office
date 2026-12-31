@@ -38,6 +38,9 @@ export class TaskScheduler {
 /** Default number of delegated worker runs a room executes at once. */
 export const DEFAULT_ROOM_WORKER_LIMIT = 4;
 
+/** Read-only questions between colleagues a room answers at once, apart from its worker slots. */
+export const ROOM_CONSULT_LIMIT = 2;
+
 /** Reads `AGENT_OFFICE_MAX_PARALLEL_WORKERS` (1-32), falling back to the default. */
 export function roomWorkerLimit(env: NodeJS.ProcessEnv = process.env): number {
   const value = Number(env.AGENT_OFFICE_MAX_PARALLEL_WORKERS);

@@ -4,6 +4,7 @@ import type {
   CliProvider,
   LanAccessStatus,
   TaskRecord,
+  EngineStates,
 } from "@agent-office/shared";
 import type { HealthResponse } from "../api/client";
 import { ENGINE_IDS, ENGINE_LABELS } from "../engines";
@@ -27,31 +28,16 @@ interface Props {
   onViewChange: (view: OfficeView) => void;
   health: HealthResponse | null;
   healthFailed: boolean;
+  engines?: EngineStates;
   onRefreshHealth: () => Promise<boolean>;
   tasks: TaskRecord[];
-  /** 大楼视图下不属于任何单一工作区。 */
-  previewUrl?: string;
-  pendingApprovalCount: number;
-  onOpenApprovals: () => void;
   preview: boolean;
   onTogglePreview: () => void;
-  canOpenLibrary: boolean;
-  onOpenLibrary: () => void;
   isLanClient: boolean;
   lanStatus: LanAccessStatus | null;
   onOpenLanModal: () => void;
-  onEnterMobileView: () => void;
   rightCollapsed: boolean;
   onToggleRight: () => void;
-}
-
-/** 桌面端走 IPC 交给系统浏览器打开，避免在沙箱窗口内导航离开应用。 */
-function openExternalUrl(url: string) {
-  if (window.agentOfficeDesktop?.openExternal) {
-    void window.agentOfficeDesktop.openExternal(url);
-    return;
-  }
-  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 export function StudioHeader({
@@ -65,25 +51,19 @@ export function StudioHeader({
   onViewChange,
   health,
   healthFailed,
+  engines,
   onRefreshHealth,
   tasks,
-  previewUrl,
-  pendingApprovalCount,
-  onOpenApprovals,
   preview,
   onTogglePreview,
-  canOpenLibrary,
-  onOpenLibrary,
   isLanClient,
   lanStatus,
   onOpenLanModal,
-  onEnterMobileView,
   rightCollapsed,
   onToggleRight,
 }: Props) {
   const [diagnostic, setDiagnostic] = useState<CliProvider | null>(null);
   const lanActive = Boolean(!isLanClient && lanStatus?.enabled);
-  const pairedCount = lanStatus?.devices.length ?? 0;
   return (
     <>
       <header className="studio-header">
@@ -122,95 +102,23 @@ export function StudioHeader({
             <Icon name="panel-left" size={16} />
           </Button>
         </div>
-        <div className="header-view-switch" role="group" aria-label="视图切换">
+        <div className="header-actions" role="group" aria-label="工作台操作">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            aria-pressed={view === "workbench"}
-            onClick={() => onViewChange("workbench")}
-          >
-            <PanelsTopLeft aria-hidden="true" />
-            工作台
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            type="button"
             aria-pressed={view === "studio"}
-            onClick={() => onViewChange("studio")}
+            onClick={() =>
+              onViewChange(view === "studio" ? "workbench" : "studio")
+            }
           >
-            <Icon name="office" size={15} />
-            2D 办公室
+            {view === "studio" ? (
+              <PanelsTopLeft aria-hidden="true" />
+            ) : (
+              <Icon name="office" size={15} />
+            )}
+            {view === "studio" ? "返回工作台" : "2D 办公室"}
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            type="button"
-            aria-pressed={view === "building"}
-            onClick={() => onViewChange("building")}
-          >
-            <Icon name="building" size={15} />
-            大楼总览
-          </Button>
-        </div>
-
-        <div className="header-actions">
-          {view !== "building" && previewUrl && (
-            <button
-              type="button"
-              className="preview-url-pill"
-              onClick={() => openExternalUrl(previewUrl)}
-              title={`点击打开关联预览站点：${previewUrl}`}
-            >
-              <Icon name="globe" size={13} />
-              <span>{previewUrl.replace(/^https?:\/\//i, "")}</span>
-            </button>
-          )}
-          {pendingApprovalCount > 0 && (
-            <button
-              className="btn studio-attention"
-              aria-label={`待审批 ${pendingApprovalCount}`}
-              onClick={onOpenApprovals}
-            >
-              <Icon name="shield" size={14} />
-              <span>待审批</span> {pendingApprovalCount}
-            </button>
-          )}
-          {isLanClient ? (
-            <button
-              type="button"
-              className="btn btn-ghost studio-lan-btn"
-              onClick={onEnterMobileView}
-              aria-label="切换到掌上遥控界面"
-              title="切换到掌上遥控界面"
-            >
-              <Icon name="smartphone" size={15} />
-              <span>掌上遥控</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={`btn ${lanActive ? "studio-lan-btn is-live" : "btn-ghost studio-lan-btn"}`}
-              onClick={onOpenLanModal}
-              disabled={preview}
-              aria-label={
-                lanActive
-                  ? `手机局域网已开启，已连接 ${pairedCount} 台设备`
-                  : "手机局域网连接"
-              }
-              title="用手机扫码连接局域网，远程控制成员终端与智能体"
-            >
-              <Icon name={lanActive ? "wifi" : "smartphone"} size={15} />
-              <span>
-                {lanActive
-                  ? pairedCount > 0
-                    ? `手机已连 ${pairedCount}`
-                    : "局域网在线"
-                  : "手机连接"}
-              </span>
-            </button>
-          )}
           <button
             className="btn btn-ghost studio-preview-toggle"
             onClick={onTogglePreview}
@@ -220,16 +128,6 @@ export function StudioHeader({
           >
             <Icon name="preview" size={15} />
             <span>{preview ? "退出预览" : "预览"}</span>
-          </button>
-          <button
-            className="btn btn-ghost library-toggle"
-            aria-label="公共能力库"
-            disabled={!canOpenLibrary}
-            onClick={onOpenLibrary}
-            title="管理工作区公共 Skill 库与外部 MCP 服务"
-          >
-            <Icon name="layers" size={15} />
-            <span>公共能力库</span>
           </button>
           <button
             className="btn-icon"
@@ -289,18 +187,26 @@ export function StudioHeader({
         <div className="header-engines" aria-label="引擎状态">
           {ENGINE_IDS.map((p) => {
             const state = describeProbe(p, health, healthFailed);
+            const live = engines?.[p];
+            const cooling = Boolean(live?.coolingUntil);
+            const load = live
+              ? cooling
+                ? "冷却中"
+                : `${live.running} 运行${live.queued ? ` · ${live.queued} 排队` : ""}`
+              : "";
             return (
               <button
                 key={p}
                 type="button"
                 className={`engine-chip ${state.tone}`}
-                title={state.label + " · 查看引擎诊断"}
-                aria-label={`${ENGINE_LABELS[p]} · ${state.label}，查看引擎诊断`}
+                title={`${state.label}${load ? ` · ${load}` : ""}${live?.reason ? ` · ${live.reason}` : ""} · 查看引擎诊断`}
+                aria-label={`${ENGINE_LABELS[p]} · ${state.label}${load ? ` · ${load}` : ""}，查看引擎诊断`}
                 aria-haspopup="dialog"
                 onClick={() => setDiagnostic(p)}
               >
                 <i />
                 {ENGINE_LABELS[p]}
+                {load && <small className="engine-load">{load}</small>}
               </button>
             );
           })}

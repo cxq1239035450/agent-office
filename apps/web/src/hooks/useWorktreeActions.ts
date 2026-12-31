@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   FileContentPreview,
+  ReviewComment,
   RoomConfig,
   TaskRecord,
   WorktreeDiffResult,
@@ -108,6 +109,22 @@ export function useWorktreeActions({
     }
   });
 
+  const reworkWithComments = useEventCallback(
+    async (taskId: string, comments: ReviewComment[]) => {
+      if (!room) return;
+      const updated = await api.reworkTask(room.id, taskId, comments);
+      onTasksChanged();
+      onReport(
+        `已把 ${comments.length} 条批注发回 ${updated.agentName} 返工。\n` +
+          comments
+            .map((note) =>
+              `- ${note.path}${note.line ? ` 第 ${note.line} 行` : ""}：${note.text}`,
+            )
+            .join("\n"),
+      );
+    },
+  );
+
   const mergeWorktree = useEventCallback(async (taskId: string) => {
     if (!room) return;
     try {
@@ -172,6 +189,7 @@ export function useWorktreeActions({
     closeDiffModal,
     openFilePreview,
     inspectDiff,
+    reworkWithComments,
     mergeWorktree,
     rollbackMerge,
   };

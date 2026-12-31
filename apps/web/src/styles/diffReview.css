@@ -1,0 +1,173 @@
+.diff-review {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  font-size: 12px;
+}
+.diff-review-help {
+  margin: 0;
+  color: var(--text-muted);
+}
+.diff-review-file {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-panel);
+}
+.diff-review-file > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+.diff-review-file > header code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-review-file > header button,
+.diff-review-comment-button,
+.diff-review-note button,
+.diff-review-file-notes button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+.diff-review-file > header button:hover,
+.diff-review-comment-button:hover {
+  background: var(--accent-soft);
+}
+.diff-review-lines {
+  overflow-x: auto;
+  font: 11px/1.55 var(--font-mono);
+}
+.diff-review-line {
+  display: grid;
+  grid-template-columns: 42px 42px minmax(160px, 1fr) 28px;
+  min-width: max-content;
+  align-items: stretch;
+}
+.diff-review-line code {
+  padding: 1px 8px;
+  white-space: pre;
+}
+.diff-review-number {
+  padding: 1px 6px;
+  color: var(--text-muted);
+  text-align: right;
+  user-select: none;
+  border-right: 1px solid var(--border-subtle);
+}
+.diff-review-line.is-add {
+  background: color-mix(in srgb, var(--success) 9%, transparent);
+}
+.diff-review-line.is-del {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.diff-review-line.is-meta {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.diff-review-comment-button {
+  align-self: center;
+  opacity: 0.35;
+}
+.diff-review-line:hover .diff-review-comment-button,
+.diff-review-comment-button:focus-visible {
+  opacity: 1;
+}
+.diff-review-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 10px 5px 92px;
+  border-top: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--text-main);
+  white-space: pre-wrap;
+}
+.diff-review-note strong {
+  flex: none;
+  color: var(--accent-amber);
+}
+.diff-review-note span {
+  flex: 1;
+}
+.diff-review-editor {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px 8px 92px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+}
+.diff-review-editor label {
+  display: grid;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+.diff-review-editor textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-input);
+}
+.diff-review-editor > div {
+  display: flex;
+  gap: 4px;
+}
+.diff-review-file-notes {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.diff-review-file-notes li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 6px 8px;
+  border: 1px solid var(--amber-border);
+  border-radius: 6px;
+  background: var(--amber-soft);
+}
+.diff-review-file-notes li span {
+  flex: 1;
+}
+.diff-review-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  background: var(--bg-panel);
+}
+.diff-review-footer > span:first-child {
+  flex: 1;
+  color: var(--text-muted);
+}
+.diff-review-footer [role='alert'] {
+  color: var(--danger);
+}
+@media (max-width: 640px) {
+  .diff-review-line {
+    grid-template-columns: 32px 32px minmax(140px, 1fr) 26px;
+  }
+  .diff-review-editor,
+  .diff-review-note {
+    padding-left: 12px;
+  }
+}

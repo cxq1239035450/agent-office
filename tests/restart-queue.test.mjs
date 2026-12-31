@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 const require = createRequire(import.meta.url);
 const {
   StateStoreService,
+  SCHEMA_VERSION,
 } = require('../apps/server/dist/store/state-store.service.js');
 const {
   RuntimeService,
@@ -32,6 +33,15 @@ async function until(predicate) {
   while (!predicate()) {
     assert.ok(Date.now() < deadline, 'Timed out waiting for ' + predicate);
     await delay(15);
+  }
+}
+
+function schemaVersion(f) {
+  const db = new DatabaseSync(join(f.data, 'agent-office.sqlite'));
+  try {
+    return db.prepare('PRAGMA user_version').get().user_version;
+  } finally {
+    db.close();
   }
 }
 
@@ -247,8 +257,9 @@ test('migration of a pre-release database is idempotent and never guesses missin
   await f.close();
   const db = new DatabaseSync(join(f.data, 'agent-office.sqlite'));
   try {
+    // Files written before schema versioning carry version 0.
     db.exec(
-      'ALTER TABLE tasks DROP COLUMN dispatch_json; ALTER TABLE tasks DROP COLUMN started_at;',
+      'ALTER TABLE tasks DROP COLUMN dispatch_json; ALTER TABLE tasks DROP COLUMN started_at; PRAGMA user_version = 0;',
     );
   } finally {
     db.close();
@@ -259,8 +270,28 @@ test('migration of a pre-release database is idempotent and never guesses missin
   assert.ok(f.store.claimInterrupted('old', f.room.id));
   assert.equal(f.store.claimInterrupted('old', f.room.id), false);
   await f.close();
+  assert.equal(schemaVersion(f), SCHEMA_VERSION);
   await f.open();
   assert.equal(f.store.getTask('old').status, 'interrupted');
+});
+
+test('a new database is stamped with the schema version and a newer stamp is left alone', async (t) => {
+  const f = await fixture(t);
+  f.insert('kept', 'completed');
+  await f.close();
+  assert.ok(SCHEMA_VERSION >= 1);
+  assert.equal(schemaVersion(f), SCHEMA_VERSION);
+  const db = new DatabaseSync(join(f.data, 'agent-office.sqlite'));
+  try {
+    db.exec('PRAGMA user_version = 99');
+  } finally {
+    db.close();
+  }
+  await f.open();
+  assert.equal(f.store.getTask('kept').status, 'completed');
+  f.insert('later', 'completed');
+  await f.close();
+  assert.equal(schemaVersion(f), 99);
 });
 
 for (const [reason, mutate] of [

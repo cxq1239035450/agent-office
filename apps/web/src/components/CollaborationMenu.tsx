@@ -93,7 +93,13 @@ export function CollaborationMenu({
                   isCollaborationMode(value) &&
                   !modeUnavailable(value, count)
                 ) {
-                  setCollaboration(room.id, saved?.[value] ?? { mode: value });
+                  setCollaboration(
+                    room.id,
+                    saved?.[value] ??
+                      (value === "arena"
+                        ? { mode: value, checkpoint: true }
+                        : { mode: value }),
+                  );
                 }
               }}
             >

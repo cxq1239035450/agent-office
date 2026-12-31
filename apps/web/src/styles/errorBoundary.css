@@ -1,0 +1,88 @@
+.error-boundary {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  padding: 20px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+.error-boundary strong {
+  color: var(--text-main);
+  font-size: 14px;
+}
+.error-boundary p {
+  margin: 0;
+}
+.error-boundary code {
+  max-width: min(100%, 520px);
+  padding: 6px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.error-boundary-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.error-boundary[data-area='header'] {
+  grid-area: header;
+  flex-direction: row;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+.error-boundary[data-area='header'] p,
+.error-boundary[data-area='header'] code {
+  display: none;
+}
+.error-boundary[data-area='header'] .error-boundary-actions {
+  margin-top: 0;
+}
+.error-boundary[data-area='sidebar'] {
+  grid-area: sidebar;
+  background: var(--bg-sidebar);
+}
+/* A collapsed rail is too narrow for text; the header toggle still expands it. */
+.left-collapsed .error-boundary[data-area='sidebar'] {
+  visibility: hidden;
+}
+.error-boundary[data-area='inspector'] {
+  grid-area: inspector;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-inspector);
+}
+.right-collapsed .error-boundary[data-area='inspector'] {
+  display: none;
+}
+
+.error-boundary[data-variant='toast'] {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1000;
+  flex: none;
+  width: min(360px, calc(100vw - 40px));
+  align-items: flex-start;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-lg);
+  text-align: left;
+}
+.error-boundary[data-variant='page'] {
+  height: 100dvh;
+  background: var(--bg-canvas);
+}

@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  AgentProfile,
-  CliProvider,
-  CliRuntimeAdapter,
-  DispatchTaskRequest,
-  RoomConfig,
-  RunTaskResult,
-  TaskRecord,
-  WorktreeDiffFile,
+import {
+  classifyEngineFailure,
+  type AgentProfile,
+  type CliProvider,
+  type CliRuntimeAdapter,
+  type DispatchTaskRequest,
+  type RoomConfig,
+  type RunTaskResult,
+  type TaskRecord,
+  type WorktreeDiffFile,
 } from '@agent-office/shared';
 import type { OfficeGateway } from '../gateway/office.gateway';
 import type { MemoryService } from '../memory/memory.service';
@@ -21,6 +22,7 @@ import type { WorktreeService } from './worktree.service';
 import { sanitizeCliIdentifier } from '../common/fs-safety';
 import { readSwarmStep, swarmText } from './collaboration-protocol';
 import {
+  buildDirectWorkBrief,
   buildStoredReport,
   buildTeamBrief,
   DELIVERY_REPORT_FORMAT,
@@ -28,6 +30,7 @@ import {
   formatChangedFilesBrief,
 } from './team-brief';
 import { prepareTaskScratch, removeTaskScratch } from './task-scratch';
+import type { EngineHealth } from './engine-health';
 
 /** Owns the live CLI interval. The scheduler holds its slots until this class has closed the log and settled the task. */
 export class TaskExecution {
@@ -47,6 +50,7 @@ export class TaskExecution {
       dto: DispatchTaskRequest,
       task: TaskRecord,
     ) => void,
+    private readonly health?: EngineHealth,
   ) {}
   close() {
     this.closing = true;
@@ -74,10 +78,10 @@ export class TaskExecution {
         break;
       root = up;
     }
-    const goal =
-      root?.agentId === room.leadAgentId && root.routeMode === 'router'
-        ? root.prompt
-        : undefined;
+    const underLead =
+      root?.agentId === room.leadAgentId && root.routeMode === 'router';
+    // Work handed over from a directly assigned task has no lead goal; its source is the context.
+    const goal = underLead || task.peer ? root?.prompt : undefined;
     const siblings = task.parentTaskId
       ? this.stateStore
           .listChildTasks(room.id, task.parentTaskId)
@@ -85,6 +89,7 @@ export class TaskExecution {
             (t) =>
               t.id !== task.id &&
               t.routeMode === 'delegated' &&
+              t.peer?.kind !== 'consult' &&
               !t.reviewOf &&
               !t.reworkOf,
           )
@@ -118,12 +123,39 @@ export class TaskExecution {
 
     return buildTeamBrief({
       goal,
+      goalFrom: underLead ? undefined : task.peer?.fromAgentName,
       currentTask: task,
       siblings,
       upstream,
       upstreamDiffStats,
       upstreamIntegrationWarning,
     });
+  }
+
+  /** Direct specialist work the lead has not seen: settled after the lead's previous turn began. */
+  private directWorkBrief(room: RoomConfig, task: TaskRecord) {
+    if (task.agentId !== room.leadAgentId || task.routeMode !== 'router')
+      return undefined;
+    const recent = this.stateStore.listRoomTasks(room.id, 80);
+    const previous = recent.find(
+      (t) =>
+        t.id !== task.id &&
+        t.agentId === room.leadAgentId &&
+        t.routeMode === 'router' &&
+        t.createdAt <= task.createdAt,
+    );
+    return buildDirectWorkBrief(
+      recent.filter(
+        (t) =>
+          t.routeMode === 'pass_through' &&
+          t.agentId !== room.leadAgentId &&
+          // A closing summary already carries its own task in the prompt.
+          t.id !== task.parentTaskId &&
+          (t.status === 'completed' || t.status === 'failed') &&
+          Boolean(t.completedAt) &&
+          (!previous || t.completedAt! > previous.createdAt),
+      ),
+    );
   }
 
   private async recall(
@@ -195,7 +227,9 @@ export class TaskExecution {
               effectiveTask,
               upstreamIntegrationWarning,
             )
-          : undefined;
+          : continuing
+            ? undefined
+            : this.directWorkBrief(room, effectiveTask);
     const scratchDir =
       !task.reviewOf && task.worktreePath && workingDir === task.worktreePath
         ? await prepareTaskScratch(workingDir, task.id).catch(() => undefined)
@@ -422,6 +456,9 @@ export class TaskExecution {
         : buildStoredReport(extractFinalMessage(cleanedOutput), wtChanges);
 
     const completedAt = new Date().toISOString();
+    const engineFailure = result.success
+      ? undefined
+      : (result.failureKind ?? classifyEngineFailure(result.error));
     const finalSessionId =
       result.sessionId ?? current?.sessionId ?? task.sessionId;
     const backfilledModel =
@@ -460,9 +497,13 @@ export class TaskExecution {
             : undefined,
         sessionId: finalSessionId,
         error: result.error,
+        engineFailure: engineFailure ? { kind: engineFailure } : undefined,
         heartbeatAt: completedAt,
         completedAt,
       }) ?? task;
+    if (finalTask.status === 'completed') this.health?.succeeded(task.provider);
+    else if (finalTask.status === 'failed' && engineFailure)
+      this.health?.failed(task.provider, engineFailure);
 
     if (
       finalTask.status === 'completed' &&
@@ -525,7 +566,10 @@ export class TaskExecution {
 
     const step = task.collaboration?.step;
     const readOnly = Boolean(
-      task.reviewOf || step?.readOnly || task.collaboration?.readOnly,
+      task.reviewOf ||
+      step?.readOnly ||
+      task.collaboration?.readOnly ||
+      task.peer?.kind === 'consult',
     );
     const isolatedContext = readOnly || step?.kind === 'candidate';
     let spill: TaskSpillWriter | undefined;
@@ -593,13 +637,18 @@ export class TaskExecution {
           ? unexpectedErr.message
           : String(unexpectedErr);
       const failedAt = new Date().toISOString();
+      // A CLI that cannot be started fails here, before any result exists.
+      const engineFailure = classifyEngineFailure(errMsg);
       const failedTask =
         this.stateStore.updateTask(task.id, {
           status: 'failed',
           error: errMsg,
+          engineFailure: engineFailure ? { kind: engineFailure } : undefined,
           heartbeatAt: failedAt,
           completedAt: failedAt,
         }) ?? task;
+      if (failedTask.status === 'failed' && engineFailure)
+        this.health?.failed(task.provider, engineFailure);
 
       this.gateway.broadcast({
         id: randomUUID(),

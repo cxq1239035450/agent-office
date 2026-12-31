@@ -11,6 +11,7 @@ import {
   type CollaborationTrace,
   type DispatchTaskRequest,
   type DispatchTaskResponse,
+  type EngineStates,
   type RoomConfig,
   type TaskRecord,
 } from '@agent-office/shared';
@@ -43,6 +44,8 @@ type Ports = {
     trace: CollaborationTrace,
   ) => Promise<DispatchTaskResponse>;
   stop: (task: TaskRecord) => Promise<void>;
+  /** Engine states for automatic routing; absent in harnesses that plan without them. */
+  engines?: () => EngineStates;
 };
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -134,6 +137,7 @@ export class CollaborationCoordinator {
         dto.prompt.trim(),
         options,
         this.ports.store.listRoomTasks(room.id, 50),
+        this.ports.engines?.(),
       );
       const pipeline: CollaborationOptions | undefined =
         plan.mode === 'pipeline'

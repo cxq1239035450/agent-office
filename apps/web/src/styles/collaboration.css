@@ -116,6 +116,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.collab-hint .collab-hint-engines::before {
+  content: '· ';
+}
+.collab-hint .collab-hint-skipped {
+  flex: 0 1 auto;
+  color: var(--accent-amber);
+}
 .collab-hint.is-error,
 .collab-dialog [role='alert'] {
   color: var(--danger);

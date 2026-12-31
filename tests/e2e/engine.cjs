@@ -53,6 +53,8 @@ RuntimeService.prototype.onModuleInit = function () {
             answer.status === 'approved' ? '已收到批准' : '未获批准',
           );
         }
+        if (provider === 'codex' && req.prompt.includes('模拟网络错误'))
+          return result('fetch failed: ECONNRESET', false);
         if (req.prompt.includes('模拟错误'))
           return result('演示执行失败', false);
         if (req.prompt.includes('修改示例文件')) {

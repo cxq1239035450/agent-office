@@ -28,15 +28,15 @@ test('read-only preview switches views and leaves the database untouched', async
   await button(page, '预览').click();
   await expect(button(page, '退出预览').first()).toBeVisible();
   await expect(button(page, '新建工作区').first()).toBeDisabled();
-  const views = page.getByRole('group', { name: '视图切换' });
-  await button(views, '2D 办公室').click();
+  await button(page, '2D 办公室').click();
   await expect(page.getByPlaceholder(/只读预览/)).toBeDisabled();
   await expect(page.getByLabel(/2\.5D 办公区/)).toBeVisible();
   await capture(page, 'office');
-  await button(views, '大楼总览').click();
+  await button(page, 'Agent Office · 大楼总览').click();
   await expect(page.getByText(/进入办公区/).first()).toBeVisible();
   await capture(page, 'building');
-  await button(views, '工作台').click();
+  await button(page, '2D 办公室').click();
+  await button(page, '返回工作台').click();
   await capture(page, 'workbench');
   await button(page, '退出预览').first().click();
   await expect(button(page, '新建工作区').first()).toBeEnabled();
@@ -68,6 +68,119 @@ test('create a Claude workspace in the UI and send a task from the composer', as
   await expect
     .poll(async () => (await office.tasks(room)).map((t) => t.status))
     .toEqual(['completed']);
+});
+
+test('the composer sends directly to a specialist and keeps the goal in the sidebar', async ({
+  page,
+  office,
+}) => {
+  const room = await office.createRoom();
+  const worker = await office.api('/rooms/' + room.id + '/agents', {
+    name: '开发专员',
+    title: '工程师',
+    provider: 'codex',
+    model: 'test',
+  });
+  await openOffice(page, office);
+  await button(page, /示例项目 .*4F/).click();
+  await page.getByRole('button', { name: /^发给：/ }).click();
+  await page.getByRole('menuitem', { name: /^开发专员/ }).click();
+  const composer = page.getByRole('textbox', { name: '给 开发专员 的指令' });
+  await composer.fill('直接完成这个小目标');
+  await composer.press('Enter');
+  await expect(page.getByText('测试回复 · codex').first()).toBeVisible();
+  await expect
+    .poll(async () => (await office.task((await office.tasks(room))[0])).status)
+    .toBe('completed');
+  const [task] = await office.tasks(room);
+  expect(task).toMatchObject({
+    agentId: worker.id,
+    routeMode: 'pass_through',
+    prompt: '直接完成这个小目标',
+  });
+  expect(task.isolateWorktree).not.toBe(false);
+  await expect(
+    page.getByRole('region', { name: '目标列表' }).getByText('@开发专员'),
+  ).toBeVisible();
+  await button(page, '让主管汇总').click();
+  await expect
+    .poll(async () =>
+      (await office.tasks(room)).some(
+        (item) =>
+          item.agentId === room.leadAgentId && item.parentTaskId === task.id,
+      ),
+    )
+    .toBe(true);
+});
+
+test('everyone previews the whole team and dispatches a hive goal to the lead', async ({
+  page,
+  office,
+}) => {
+  const room = await office.createRoom();
+  for (const [name, provider] of [
+    ['开发专员', 'codex'],
+    ['备用专员', 'factory'],
+  ]) {
+    await office.api('/rooms/' + room.id + '/agents', {
+      name,
+      provider,
+      model: 'test',
+    });
+  }
+  await openOffice(page, office);
+  await button(page, /示例项目 .*4F/).click();
+  await page.getByRole('button', { name: /^发给：/ }).click();
+  await page.getByRole('menuitem', { name: /^全员 / }).click();
+  const composer = page.getByRole('textbox', { name: '给主管的任务' });
+  await composer.fill('全员一起评估这个方案');
+  await expect(page.getByText('开发专员、备用专员').first()).toBeVisible();
+  await expect(
+    page.getByText(/Codex CLI 1 位、Factory CLI 1 位/),
+  ).toBeVisible();
+  await composer.press('Enter');
+  await expect
+    .poll(
+      async () =>
+        (await office.tasks(room)).find(
+          (item) => item.prompt === '全员一起评估这个方案',
+        )?.status,
+    )
+    .toBe('completed');
+  const task = (await office.tasks(room)).find(
+    (item) => item.prompt === '全员一起评估这个方案',
+  );
+  expect(task).toMatchObject({
+    agentId: room.leadAgentId,
+    routeMode: 'router',
+    prompt: '全员一起评估这个方案',
+  });
+  expect(task.collaboration).toMatchObject({ mode: 'hive' });
+  expect(task.collaboration.memberIds).toHaveLength(2);
+});
+
+test('an @member prefix overrides the selected recipient for one message', async ({
+  page,
+  office,
+}) => {
+  const room = await office.createRoom();
+  const worker = await office.api('/rooms/' + room.id + '/agents', {
+    name: '开发专员',
+    provider: 'codex',
+    model: 'test',
+  });
+  await openOffice(page, office);
+  await button(page, /示例项目 .*4F/).click();
+  const composer = page.getByRole('textbox', { name: '给主管的任务' });
+  await composer.fill('@开发专员 请直接回复');
+  await composer.press('Enter');
+  await expect(page.getByText('测试回复 · codex').first()).toBeVisible();
+  const [task] = await office.tasks(room);
+  expect(task).toMatchObject({
+    agentId: worker.id,
+    routeMode: 'pass_through',
+    prompt: '请直接回复',
+  });
 });
 
 test('a private background alert opens the right approval and clears the badge', async ({
@@ -216,6 +329,104 @@ test('reviewed worktree changes reach the project only through an explicit merge
   await expect
     .poll(async () => !!(await office.task(task)).mergedAt)
     .toBe(true);
+});
+
+test('line and file comments return a reviewed diff to the original worker', async ({
+  page,
+  office,
+}) => {
+  office.git();
+  const room = await office.createRoom();
+  const worker = await office.api('/rooms/' + room.id + '/agents', {
+    name: '开发',
+    title: '工程师',
+    provider: 'codex',
+    model: 'test',
+  });
+  await office.api('/rooms/' + room.id + '/agents', {
+    name: '独立复查',
+    title: '质量复查员',
+    provider: 'claude',
+    model: 'sonnet',
+  });
+  const task = await office.dispatch(room, '修改示例文件', worker.id, {
+    isolateWorktree: true,
+  });
+  await expect
+    .poll(async () => (await office.task(task)).review?.status, {
+      timeout: 18000,
+    })
+    .toBe('passed');
+  await openOffice(page, office);
+  await button(page, /修改示例文件/)
+    .first()
+    .click();
+  await button(page, '查看改动').click();
+  const diff = page.getByRole('dialog', { name: /隔离分支变更预览/ });
+  await button(diff, '批注 example.txt 第 1 行').last().click();
+  await diff.getByRole('textbox', { name: '批注内容' }).fill('请补充第二行');
+  await button(diff, '保存批注').click();
+  await button(diff, '文件批注').click();
+  await diff.getByRole('textbox', { name: '批注内容' }).fill('保持文件名不变');
+  await button(diff, '保存批注').click();
+  await button(diff, '发回修改（2 条批注）').click();
+  await expect
+    .poll(async () => {
+      const tasks = await office.tasks(room);
+      return tasks.find((item) => item.reworkOf === task.id)?.prompt;
+    })
+    .toContain('用户批注（example.txt 第 1 行）：请补充第二行');
+  const rework = (await office.tasks(room)).find(
+    (item) => item.reworkOf === task.id,
+  );
+  expect(rework.prompt).toContain('用户批注（example.txt）：保持文件名不变');
+  expect(rework.agentId).toBe(worker.id);
+  await expect(diff.getByText(/已把批注发回 开发 返工/)).toBeVisible();
+});
+
+test('a network failure can be reassigned to a different engine from the goal', async ({
+  page,
+  office,
+}) => {
+  const room = await office.createRoom();
+  const worker = await office.api('/rooms/' + room.id + '/agents', {
+    name: '开发专员',
+    provider: 'codex',
+    model: 'test',
+  });
+  const backup = await office.api('/rooms/' + room.id + '/agents', {
+    name: '备用专员',
+    provider: 'factory',
+    model: 'test',
+  });
+  const task = await office.dispatch(room, '模拟网络错误', worker.id);
+  await expect
+    .poll(async () => (await office.task(task)).engineFailure?.kind)
+    .toBe('network');
+  await openOffice(page, office);
+  await button(page, /模拟网络错误/)
+    .first()
+    .click();
+  await button(page, '改派给 备用专员（Factory CLI）').click();
+  await expect
+    .poll(async () => {
+      const tasks = await office.tasks(room);
+      const original = tasks.find((item) => item.id === task.id);
+      return tasks.find(
+        (item) => item.id === original?.engineFailure?.reassignedTo,
+      )?.agentId;
+    })
+    .toBe(backup.id);
+  await expect
+    .poll(async () => {
+      const tasks = await office.tasks(room);
+      const original = tasks.find((item) => item.id === task.id);
+      return tasks.find(
+        (item) => item.id === original?.engineFailure?.reassignedTo,
+      )?.status;
+    })
+    .toBe('completed');
+  await expect(page.getByText('已改派').first()).toBeVisible();
 });
 
 test('changing a worktree branch prevents resumption until the original branch is restored', async ({

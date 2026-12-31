@@ -14,12 +14,14 @@ import {
   Square,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import type {
-  AgentProfile,
-  ApprovalPolicy,
-  QuickPromptPreset,
-  RoomConfig,
-  TaskRecord,
+import {
+  collaborationWorkers,
+  type AgentProfile,
+  type ApprovalPolicy,
+  type EngineStates,
+  type QuickPromptPreset,
+  type RoomConfig,
+  type TaskRecord,
 } from "@agent-office/shared";
 import type { HealthResponse } from "../api/client";
 import { ENGINE_LABELS } from "../engines";
@@ -43,6 +45,9 @@ import { Icon } from "./Icon";
 import { Button } from "./ui/button";
 import { promptHistory, recallCursor } from "./memberWorkbenchModel";
 import { taskGoal } from "./taskPresentation";
+import { RecipientMenu } from "./RecipientMenu";
+import { parseMention } from "./recipients";
+import { EVERYONE, everyoneOptions } from "../hooks/useDispatchRuns";
 import { liveStep, TASK_LABELS } from "./roleOverview";
 import "../styles/composer.css";
 
@@ -157,6 +162,10 @@ interface FloatingCommandDockProps {
   selectedRoom: RoomConfig | null;
   dockAgent: AgentProfile | undefined;
   isPassThrough: boolean;
+  /** Selected message recipient: a member id or `all`; defaults to the open thread. */
+  recipient?: string;
+  engines?: EngineStates;
+  onRecipientChange?: (to: string) => void;
   /** A dispatch request for the current target is in flight. */
   dispatching: boolean;
   activeWorkerTasks: TaskRecord[];
@@ -168,7 +177,11 @@ interface FloatingCommandDockProps {
   showOutput: boolean;
   onToggleOutput: (next?: boolean) => void;
   availableQuickPrompts: QuickPromptPreset[];
-  onSubmitPrompt: (text: string) => Promise<void> | void;
+  onSubmitPrompt: (
+    text: string,
+    to?: string,
+    draft?: string,
+  ) => Promise<void> | void;
   onSaveQuickPrompt: (text: string) => Promise<void> | void;
   onResetDockSession: () => void;
   onOpenAgentConfig: (agentId: string) => void;
@@ -194,6 +207,9 @@ export function FloatingCommandDock({
   selectedRoom,
   dockAgent,
   isPassThrough,
+  recipient,
+  engines,
+  onRecipientChange,
   dispatching,
   activeWorkerTasks,
   tasks,
@@ -233,9 +249,13 @@ export function FloatingCommandDock({
   useEffect(() => {
     recall.current = -1;
   }, [roomId, dockAgentId, isBuildingBroadcast]);
+  const everyone = recipient === EVERYONE;
+  const recipientAgent = everyone
+    ? selectedRoom?.agents.find((a) => a.id === selectedRoom.leadAgentId)
+    : (selectedRoom?.agents.find((a) => a.id === recipient) ?? dockAgent);
   const dockRuntime = useAgentRuntime(
     preview || isBuildingBroadcast ? undefined : selectedRoom?.id,
-    dockAgent?.id,
+    recipientAgent?.id,
   );
   const running =
     dispatching ||
@@ -251,14 +271,22 @@ export function FloatingCommandDock({
     : Boolean(selectedRoom && dockAgent);
   const showMode =
     !isBuildingBroadcast &&
-    !!dockAgent &&
-    dockAgent.id === selectedRoom?.leadAgentId;
+    !!recipientAgent &&
+    recipientAgent.id === selectedRoom?.leadAgentId;
   const collaboration = useCollaborationOptions(selectedRoom);
+  const directRecipient = Boolean(
+    !isBuildingBroadcast &&
+    recipientAgent &&
+    recipientAgent.id !== selectedRoom?.leadAgentId,
+  );
+  const previewOptions =
+    everyone && selectedRoom ? everyoneOptions(selectedRoom) : collaboration;
   const hint = useCollaborationPreview(
     showMode && !preview ? selectedRoom : null,
     prompt,
-    collaboration,
+    previewOptions,
     tasks,
+    engines,
   );
   const stopId =
     !dispatching &&
@@ -267,7 +295,7 @@ export function FloatingCommandDock({
     tasks.some(
       (t) =>
         t.id === dockRuntime.taskId &&
-        t.agentId === dockAgentId &&
+        t.agentId === recipientAgent?.id &&
         t.roomId === roomId &&
         (t.status === "running" || t.status === "waiting_approval"),
     )
@@ -283,21 +311,23 @@ export function FloatingCommandDock({
     preview || !trimmed || dispatching || !hasTarget || !!hint?.error;
   const target = isBuildingBroadcast
     ? `全部主管（${visibleRoomsCount}）`
-    : (dockAgent?.name ?? "未选择成员");
+    : everyone
+      ? `全员（${selectedRoom ? collaborationWorkers(selectedRoom).length : 0}）`
+      : (recipientAgent?.name ?? "未选择成员");
   const action = enqueue
     ? "加入队列"
     : isBuildingBroadcast
       ? "群发主管"
-      : isPassThrough
+      : directRecipient
         ? "发送"
         : "派发";
   const engineWarning =
     !preview &&
     !isBuildingBroadcast &&
-    dockAgent &&
+    recipientAgent &&
     (healthFailed ||
-      (health && !health.providers[dockAgent.provider]?.available))
-      ? `${ENGINE_LABELS[dockAgent.provider]} ${healthFailed ? "离线" : "未就绪"}`
+      (health && !health.providers[recipientAgent.provider]?.available))
+      ? `${ENGINE_LABELS[recipientAgent.provider]} ${healthFailed ? "离线" : "未就绪"}`
       : null;
 
   function handleFormSubmit(e: FormEvent) {
@@ -305,7 +335,10 @@ export function FloatingCommandDock({
     if (disabled) return;
     recall.current = -1;
     composerRef.current?.focus();
-    void onSubmitPrompt(trimmed);
+    const mention = selectedRoom
+      ? parseMention(selectedRoom, trimmed)
+      : undefined;
+    void onSubmitPrompt(mention?.text ?? trimmed, mention?.to, trimmed);
   }
 
   function dismissOutput() {
@@ -380,7 +413,7 @@ export function FloatingCommandDock({
       )}
 
       <form
-        className={`studio-composer${isPassThrough ? " is-pass-through" : ""}`}
+        className={`studio-composer${directRecipient ? " is-pass-through" : ""}`}
         aria-busy={dispatching}
         onSubmit={handleFormSubmit}
       >
@@ -426,7 +459,7 @@ export function FloatingCommandDock({
                 ? `向全部 ${visibleRoomsCount} 位楼层主管发送任务…`
                 : enqueue
                   ? `给 ${target} 的下一条指令，按 Enter 加入队列…`
-                  : (isPassThrough
+                  : (directRecipient
                       ? `给 ${target} 发送指令…`
                       : collaboration.mode === "auto"
                         ? "描述任务目标，自动选择成员和协作方式…"
@@ -436,7 +469,7 @@ export function FloatingCommandDock({
           aria-label={
             isBuildingBroadcast
               ? "向全部楼层主管群发任务"
-              : isPassThrough
+              : directRecipient
                 ? `给 ${target} 的指令`
                 : "给主管的任务"
           }
@@ -488,27 +521,14 @@ export function FloatingCommandDock({
             </span>
           ) : dockAgent && selectedRoom ? (
             <>
-              <button
-                className="dock-target"
-                type="button"
-                disabled={preview}
-                onClick={() => onOpenAgentConfig(dockAgent.id)}
-                aria-label={`${target} · 配置与记忆`}
-                title={
-                  preview ? target : `打开 ${target} 的配置、Skills 与长期记忆`
-                }
-              >
-                <Character
-                  id={resolveSpriteKey(
-                    dockAgent.avatar?.sprite,
-                    dockAgent.roleType,
-                    dockAgent.provider,
-                  )}
-                  size={24}
-                />
-                <strong>{target}</strong>
-                {!preview && <Icon name="settings" size={14} />}
-              </button>
+              <RecipientMenu
+                room={selectedRoom}
+                value={recipient ?? dockAgent.id}
+                engines={engines}
+                preview={preview}
+                onChange={onRecipientChange}
+                onConfigure={onOpenAgentConfig}
+              />
               {showMode && (
                 <>
                   <span className="dock-divider" aria-hidden="true" />

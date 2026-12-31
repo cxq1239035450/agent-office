@@ -6,6 +6,7 @@ import type {
   WorktreeDiffFile,
 } from './workspace.js';
 import type { OfficeEvent } from './events.js';
+import type { EngineFailure, EngineFailureKind } from '../engines.js';
 import type {
   CollaborationOptions,
   CollaborationTrace,
@@ -66,6 +67,13 @@ export interface TaskReview {
   updatedAt: string;
 }
 
+/** A note the user left on one line of a task's diff. `line` counts in the new version of the file. */
+export interface ReviewComment {
+  path: string;
+  line?: number;
+  text: string;
+}
+
 /** Structured handoff expectations supplied when delegating or chaining a task. */
 export interface TaskHandoffMetadata {
   /** Files or path globs this worker is expected to own/edit (used to prevent sibling collisions). */
@@ -115,6 +123,19 @@ export interface TaskHandoffLineage {
   rework?: TaskLineageNode;
 }
 
+/** How one specialist involved another without going through the lead. */
+export const PEER_KINDS = ['consult', 'handoff'] as const;
+export type PeerKind = (typeof PEER_KINDS)[number];
+
+/** Set on a task that a colleague started: a read-only question or a handed-over piece of work. */
+export interface TaskPeerLink {
+  kind: PeerKind;
+  /** The asking specialist's task, which is also this task's `parentTaskId`. */
+  fromTaskId: string;
+  fromAgentId: string;
+  fromAgentName: string;
+}
+
 export interface TaskRecord {
   /** Resolved routing snapshot, not inferred from mutable preferences or prompt text. */
   collaboration?: CollaborationTrace;
@@ -158,6 +179,10 @@ export interface TaskRecord {
   changedFiles?: WorktreeDiffFile[];
   /** Effective upstream task IDs whose independently passed worktree changes were synthesized into this task's worktree baseline. */
   integratedFrom?: string[];
+  /** Present when a colleague, not the lead or the user, started this task. */
+  peer?: TaskPeerLink;
+  /** Set when the run failed because of its engine or account rather than the work itself. */
+  engineFailure?: EngineFailure;
   error?: string;
   heartbeatAt: string;
   createdAt: string;
@@ -288,6 +313,7 @@ export interface WaitForTasksResult {
           | 'handoff'
           | 'changedFiles'
           | 'integratedFrom'
+          | 'engineFailure'
         >
       > & {
         /** ID of the latest attempt (a rework replacement) whose result is reported here. */
@@ -302,7 +328,12 @@ export interface WaitForTasksResult {
 
 /** Why a dispatched task does not start right away. */
 export interface DispatchQueueNotice {
-  reason: 'agent_busy' | 'room_limit' | 'dependencies';
+  reason:
+    | 'agent_busy'
+    | 'room_limit'
+    | 'engine_limit'
+    | 'engine_cooldown'
+    | 'dependencies';
   /** Tasks ahead of this one (agent queue) or unsettled dependencies. */
   ahead: number;
   message: string;
@@ -314,6 +345,29 @@ export interface DispatchTaskResponse {
   output?: string;
   /** Present when the task waits for its agent, the room limit or dependencies. */
   queue?: DispatchQueueNotice;
+}
+
+/** Body of `POST /api/rooms/:roomId/peer`: a specialist asks or hands work to a colleague. */
+export interface PeerRequest {
+  kind: PeerKind;
+  /** The asking specialist's running task. */
+  fromTaskId: string;
+  fromAgentId: string;
+  toAgentId: string;
+  /** The question (consult) or the instruction (handoff). */
+  prompt: string;
+  expectedFiles?: string[];
+  verifyCommand?: string;
+  handoffNotes?: string;
+}
+
+/** `awaiting_user` means the room asks before work changes hands; the task starts once approved. */
+export interface PeerResponse {
+  status: 'started' | 'awaiting_user';
+  task?: TaskRecord;
+  approvalId?: string;
+  queue?: DispatchQueueNotice;
+  message: string;
 }
 
 export interface RunTaskRequest {
@@ -350,6 +404,8 @@ export interface RunTaskResult {
   /** Actual execution model reported by the CLI (used to backfill TaskRecord.model when unset). */
   model?: string;
   error?: string;
+  /** Cause an adapter recognised itself; otherwise the runtime classifies `error`. */
+  failureKind?: EngineFailureKind;
   taskId?: string;
   logPath?: string;
   worktreePath?: string;
